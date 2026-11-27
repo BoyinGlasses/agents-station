@@ -19,6 +19,7 @@ pub mod lights;
 pub mod nav;
 pub mod palette;
 pub mod people;
+pub mod portraits;
 pub mod pro_floor;
 pub mod props;
 pub mod props_detail;
@@ -75,6 +76,10 @@ pub use palette::{WorldEntity, WorldPalette};
 pub use people::{
     ChibiScale, LiveSessionWorker, LiveSyncScratch, LiveWorkerSpec, NavWalker, SUBAGENT_SCALE,
     SleepZFloater, SubagentSpec, SubagentWorker, TeamLineDash, WorkerLifecycle,
+};
+pub use portraits::{
+    PORTRAIT_CARD_SIZE, PORTRAIT_HEADSHOT_SIZE, PORTRAIT_RENDER_LAYER, PortraitCamera,
+    PortraitStudio, PortraitStudioPlugin, portrait_headshot_key, portrait_pastel_bg,
 };
 pub use pro_floor::{
     CoolerScreen, DiningTable, FoosballTable, PhoneBooth, ReceptionCounter, RestroomStall,
@@ -159,7 +164,11 @@ fn register_office_runtime(
         .insert_resource(replay::ReplayState::default())
         .insert_resource(audio::SfxEngine::new(true))
         .insert_resource(interact::PlaceCardState::default())
-        .add_plugins((shaders::OfficeShadersPlugin, sky::SkyDomePlugin))
+        .add_plugins((
+            shaders::OfficeShadersPlugin,
+            sky::SkyDomePlugin,
+            portraits::PortraitStudioPlugin,
+        ))
         .insert_resource(furniture::RocketLaunchQueue::default())
         .insert_resource(furniture::ServerRackTelemetry::default())
         .insert_resource(props_detail::PropsLiveTelemetry::default())
