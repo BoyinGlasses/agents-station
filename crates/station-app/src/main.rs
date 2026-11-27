@@ -294,12 +294,93 @@ fn build_gui_app(cli: &cli::Cli) -> App {
                     initial_lang,
                 });
         }
-        Some("hud-pro" | "hud-pro-vi") => {
-            let ui_state = station_ui::UiState::with_demo_seed(
+        Some("hud-pro" | "hud-pro-vi" | "timeline-gantt" | "settings-4tab") => {
+            let mut ui_state = station_ui::UiState::with_demo_seed(
                 station_3d::OfficeLayout::Pro,
                 station_3d::BackdropKind::City,
                 false,
             );
+            if scene == Some("timeline-gantt") {
+                ui_state.active_drawer = station_ui::ActiveDrawer::Timeline;
+                let base_ms: i64 = 1_700_000_000_000;
+                ui_state.timeline = station_ui::state::TimelineDrawerState {
+                    range: station_ui::state::TimelineRange::OneHour,
+                    loading: false,
+                    loaded_range: Some(station_ui::state::TimelineRange::OneHour),
+                    window_start_ms: base_ms,
+                    window_end_ms: base_ms + 3_600_000,
+                    work_ms: 1_920_000,
+                    wait_ms: 360_000,
+                    turn_ms: 240_000,
+                    prompts: 9,
+                    spans: vec![
+                        station_ui::state::TimelineSpanRow {
+                            session_id: "sess-claude-1".to_owned(),
+                            parent_session_id: None,
+                            project: "agents-station".to_owned(),
+                            agent: "claude".to_owned(),
+                            tool: "Plan parity".to_owned(),
+                            kind: "think".to_owned(),
+                            start_ms: base_ms + 120_000,
+                            end_ms: base_ms + 480_000,
+                        },
+                        station_ui::state::TimelineSpanRow {
+                            session_id: "sess-claude-1".to_owned(),
+                            parent_session_id: None,
+                            project: "agents-station".to_owned(),
+                            agent: "claude".to_owned(),
+                            tool: "topbar.rs".to_owned(),
+                            kind: "edit".to_owned(),
+                            start_ms: base_ms + 500_000,
+                            end_ms: base_ms + 1_380_000,
+                        },
+                        station_ui::state::TimelineSpanRow {
+                            session_id: "sess-claude-1".to_owned(),
+                            parent_session_id: None,
+                            project: "agents-station".to_owned(),
+                            agent: "claude".to_owned(),
+                            tool: "cargo test -p station-ui".to_owned(),
+                            kind: "shell".to_owned(),
+                            start_ms: base_ms + 1_420_000,
+                            end_ms: base_ms + 2_100_000,
+                        },
+                        station_ui::state::TimelineSpanRow {
+                            session_id: "sub-ui-1".to_owned(),
+                            parent_session_id: Some("sess-claude-1".to_owned()),
+                            project: "shell-inspector".to_owned(),
+                            agent: "claude".to_owned(),
+                            tool: "Read shell/mod.rs".to_owned(),
+                            kind: "read".to_owned(),
+                            start_ms: base_ms + 620_000,
+                            end_ms: base_ms + 1_260_000,
+                        },
+                        station_ui::state::TimelineSpanRow {
+                            session_id: "sess-codex-2".to_owned(),
+                            parent_session_id: None,
+                            project: "station-core".to_owned(),
+                            agent: "codex".to_owned(),
+                            tool: "Approve run".to_owned(),
+                            kind: "wait".to_owned(),
+                            start_ms: base_ms + 1_750_000,
+                            end_ms: base_ms + 2_110_000,
+                        },
+                        station_ui::state::TimelineSpanRow {
+                            session_id: "sess-codex-2".to_owned(),
+                            parent_session_id: None,
+                            project: "station-core".to_owned(),
+                            agent: "codex".to_owned(),
+                            tool: "Your turn".to_owned(),
+                            kind: "turn".to_owned(),
+                            start_ms: base_ms + 2_160_000,
+                            end_ms: base_ms + 2_400_000,
+                        },
+                    ],
+                    error: None,
+                };
+            } else if scene == Some("settings-4tab") {
+                ui_state.open_popover = Some(station_ui::state::TopBarPopover::Settings);
+                ui_state.settings_tab = 2;
+            }
             let initial_lang = cli.lang.clone().unwrap_or_else(|| {
                 if scene == Some("hud-pro-vi") {
                     "vi".to_owned()
