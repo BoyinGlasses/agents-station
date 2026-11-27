@@ -1,10 +1,12 @@
+use crate::atomic::{write_bytes_atomic, write_json_atomic};
 use crate::redact::redact;
 use crate::shared::quick_choices::{QuickChoice, quick_choices};
-use crate::state::bg_sessions::{BgProbeResult, probe_claude_bg};
+use crate::state::bg_sessions::{BgProbeResult, print_settings, probe_claude_bg};
 use crate::state::git::CREATE_NO_WINDOW;
 use crate::store::agent_rpc::{encode_rpc_request, parse_rpc_line};
 use crate::store::cli_command::{ResolvedCli, find_in_path};
 use crate::store::shots::shots_in;
+use base64::Engine;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,13 +15,17 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
 
 const MAX_TEXT: usize = 4000;
 const MAX_CONCURRENT: usize = 3;
 const MAX_PER_HOUR: usize = 12;
 const MAX_COMPLETED: usize = 30;
+const MAX_TASK_IMAGES: usize = 4;
+const MAX_TASK_IMAGE_DATA_URL_LEN: usize = 3_500_000;
+const MAX_THREADS: usize = 300;
+const THREAD_TTL_MS: u64 = 6 * 3_600_000;
 pub const MAX_TASK_OUTPUT_BYTES: u64 = 1024 * 1024;
 pub const DEFAULT_TASK_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -188,6 +194,338 @@ pub struct TaskStartRequest {
     pub agent: String,
     pub model: String,
     pub fork: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WorkRequest {
+    pub dir: String,
+    pub text: String,
+    pub agent: String,
+    pub model: String,
+    pub fork: bool,
+    pub resume_sid: Option<String>,
+    pub claude_config_dir: Option<PathBuf>,
+    pub images: Vec<String>,
+    pub use_bg: bool,
+    pub data_dir: Option<PathBuf>,
+    pub port: Option<u16>,
+    pub thread_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ThreadEntry {
+    pub sid: String,
+    pub at: u64,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamStepUpdate {
+    pub sid: Option<String>,
+    pub step: Option<String>,
+    pub result: Option<String>,
+    pub error: Option<String>,
+}
+
+fn format_step_label(name: &str, input: &Value) -> String {
+    let base_of = |key: &str| -> String {
+        input
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(|p| Path::new(p).file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_owned()
+    };
+    let clean = |s: &str, max: usize| -> String {
+        let oneliner: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        redact(&oneliner).chars().take(max).collect()
+    };
+    match name {
+        "Read" => format!("📖 Read {}", base_of("file_path")),
+        "Edit" | "MultiEdit" | "NotebookEdit" => {
+            let f = if name == "NotebookEdit" {
+                base_of("notebook_path")
+            } else {
+                base_of("file_path")
+            };
+            format!("✏️ Edit {f}")
+        }
+        "Write" => format!("📝 Write {}", base_of("file_path")),
+        "Bash" => {
+            let txt = input
+                .get("description")
+                .or_else(|| input.get("command"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            format!("▶ {}", clean(txt, 70))
+        }
+        "Grep" | "Glob" => format!(
+            "🔍 {}",
+            clean(input.get("pattern").and_then(Value::as_str).unwrap_or(""), 50)
+        ),
+        "WebSearch" => format!(
+            "🌐 {}",
+            clean(input.get("query").and_then(Value::as_str).unwrap_or(""), 60)
+        ),
+        "WebFetch" => format!(
+            "🌐 {}",
+            clean(input.get("url").and_then(Value::as_str).unwrap_or(""), 60)
+        ),
+        "Task" | "Agent" => format!(
+            "🤖 {}",
+            clean(input.get("description").and_then(Value::as_str).unwrap_or(""), 60)
+        ),
+        "TodoWrite" => "☑️ Todos".to_owned(),
+        _ => format!("⚙️ {}", clean(name, 40)),
+    }
+}
+
+pub fn parse_stream_json_line(line: &str) -> Option<StreamStepUpdate> {
+    let j: Value = serde_json::from_str(line.trim()).ok()?;
+    let typ = j.get("type").and_then(Value::as_str).unwrap_or("");
+    if let Some(z_sid) = j.get("sessionId").and_then(Value::as_str) {
+        return Some(StreamStepUpdate {
+            sid: Some(z_sid.to_owned()),
+            step: None,
+            result: (typ == "result")
+                .then(|| j.get("response").and_then(Value::as_str).unwrap_or("").to_owned()),
+            error: None,
+        });
+    }
+    if typ == "system"
+        && j.get("subtype").and_then(Value::as_str) == Some("init")
+        && let Some(sid) = j.get("session_id").and_then(Value::as_str)
+    {
+        return Some(StreamStepUpdate {
+            sid: Some(sid.to_owned()),
+            step: None,
+            result: None,
+            error: None,
+        });
+    }
+    if typ == "assistant" && j.get("parent_tool_use_id").is_none_or(Value::is_null) {
+        let blocks = j
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_array)?;
+        for b in blocks {
+            if b.get("type").and_then(Value::as_str) == Some("tool_use") {
+                let name = b.get("name").and_then(Value::as_str).unwrap_or("tool");
+                let input = b.get("input").unwrap_or(&Value::Null);
+                return Some(StreamStepUpdate {
+                    sid: None,
+                    step: Some(format_step_label(name, input)),
+                    result: None,
+                    error: None,
+                });
+            }
+        }
+    }
+    if typ == "result" {
+        let res = j
+            .get("result")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let is_err = j.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+        return Some(StreamStepUpdate {
+            sid: None,
+            step: None,
+            result: (!res.is_empty()).then_some(res.clone()),
+            error: if is_err {
+                Some(if !res.is_empty() {
+                    res
+                } else {
+                    j.get("subtype")
+                        .and_then(Value::as_str)
+                        .unwrap_or("error")
+                        .to_owned()
+                })
+            } else {
+                None
+            },
+        });
+    }
+    None
+}
+
+pub fn save_task_images(data_dir: &Path, task_id: &str, images: &[String]) -> Vec<PathBuf> {
+    static DATA_RE: OnceLock<Regex> = OnceLock::new();
+    let re = DATA_RE
+        .get_or_init(|| Regex::new(r"^data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$").unwrap());
+    let img_dir = data_dir.join("task-images");
+    let mut out = Vec::new();
+    for (idx, raw) in images.iter().take(MAX_TASK_IMAGES).enumerate() {
+        if raw.len() > MAX_TASK_IMAGE_DATA_URL_LEN {
+            continue;
+        }
+        let Some(caps) = re.captures(raw) else {
+            continue;
+        };
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&caps[2]) else {
+            continue;
+        };
+        if std::fs::create_dir_all(&img_dir).is_err() {
+            break;
+        }
+        let ext = if &caps[1] == "jpeg" { "jpg" } else { &caps[1] };
+        let path = img_dir.join(format!("{task_id}-{}.{ext}", idx + 1));
+        if write_bytes_atomic(&path, &bytes).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+            out.push(path);
+        }
+    }
+    out
+}
+
+pub fn build_work_command(
+    cli: &ResolvedCli,
+    req: &WorkRequest,
+    saved_images: &[PathBuf],
+) -> Option<TaskCommandSpec> {
+    let base_prompt: String = req.text.trim().chars().take(MAX_TEXT).collect();
+    if base_prompt.is_empty() {
+        return None;
+    }
+    let prompt = if !saved_images.is_empty() && req.agent != "zcode" {
+        let noun = if saved_images.len() > 1 {
+            "Attached images (read them)"
+        } else {
+            "Attached image (read it)"
+        };
+        let list = saved_images
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("{base_prompt}\n\n{noun}:\n{list}")
+    } else {
+        base_prompt
+    };
+    let agent = if req.agent.is_empty() {
+        "claude"
+    } else {
+        req.agent.as_str()
+    };
+    let mut args = cli.args.clone();
+    let mut stdin_payload = None;
+    match agent {
+        "claude" => {
+            if req.use_bg {
+                args.push("--bg".into());
+                if !req.model.is_empty() {
+                    args.push("--model".into());
+                    args.push(req.model.clone());
+                }
+                if let Some(sid) = req.resume_sid.as_deref().filter(|s| !s.is_empty()) {
+                    args.push("--resume".into());
+                    args.push(sid.to_owned());
+                }
+                if let Some(port) = req.port {
+                    let bin_str = cli.file.to_string_lossy().replace('\\', "/");
+                    args.push("--settings".into());
+                    args.push(crate::state::bg_sessions::bg_settings(port, &bin_str));
+                }
+                args.push("--".into());
+                args.push(prompt);
+            } else {
+                args.push("-p".into());
+                args.push(prompt);
+                args.push("--output-format".into());
+                args.push("stream-json".into());
+                args.push("--verbose".into());
+                if !req.model.is_empty() {
+                    args.push("--model".into());
+                    args.push(req.model.clone());
+                }
+                if let Some(sid) = req.resume_sid.as_deref().filter(|s| !s.is_empty()) {
+                    args.push("--resume".into());
+                    args.push(sid.to_owned());
+                    if req.fork {
+                        args.push("--fork-session".into());
+                    }
+                }
+                if let Some(port) = req.port {
+                    let bin_str = cli.file.to_string_lossy().replace('\\', "/");
+                    args.push("--settings".into());
+                    args.push(print_settings(port, "live", &bin_str));
+                }
+            }
+        }
+        "codex" | "opencode" | "antigravity" | "zcode" => {
+            if agent == "zcode" {
+                args.push("--output-format".into());
+                args.push("stream-json".into());
+                args.push("--mode".into());
+                args.push("build".into());
+                if let Some(sid) = req.resume_sid.as_deref().filter(|s| !s.is_empty()) {
+                    args.push("--resume".into());
+                    args.push(sid.to_owned());
+                }
+                for img in saved_images {
+                    args.push("--attach".into());
+                    args.push(img.display().to_string());
+                }
+                args.push("-p".into());
+                args.push("--".into());
+                args.push(prompt);
+            } else {
+                let simple = build_command_for_cli(
+                    cli,
+                    &TaskStartRequest {
+                        dir: req.dir.clone(),
+                        text: prompt,
+                        agent: agent.to_owned(),
+                        model: req.model.clone(),
+                        fork: req.fork,
+                    },
+                )?;
+                args = simple.args;
+                stdin_payload = simple.stdin_payload;
+            }
+        }
+        _ => return None,
+    }
+    Some(TaskCommandSpec {
+        program: cli.file.clone(),
+        args,
+        stdin_payload,
+    })
+}
+
+pub fn load_threads(data_dir: &Path, now_ms: u64) -> HashMap<String, ThreadEntry> {
+    let path = data_dir.join("task-threads.json");
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let entries: Vec<(String, ThreadEntry)> = serde_json::from_str(&raw).unwrap_or_default();
+    entries
+        .into_iter()
+        .filter(|(_, t)| !t.sid.is_empty() && !t.running && now_ms.saturating_sub(t.at) < THREAD_TTL_MS)
+        .take(MAX_THREADS)
+        .collect()
+}
+
+pub fn save_threads(
+    data_dir: &Path,
+    threads: &HashMap<String, ThreadEntry>,
+    now_ms: u64,
+) -> anyhow::Result<()> {
+    let mut list: Vec<(&String, &ThreadEntry)> = threads
+        .iter()
+        .filter(|(_, t)| !t.sid.is_empty() && !t.running && now_ms.saturating_sub(t.at) < THREAD_TTL_MS)
+        .collect();
+    list.sort_by(|a, b| a.1.at.cmp(&b.1.at));
+    if list.len() > MAX_THREADS {
+        let drop_n = list.len() - MAX_THREADS;
+        list.drain(..drop_n);
+    }
+    write_json_atomic(&data_dir.join("task-threads.json"), &list)
 }
 
 pub struct TaskManager {
@@ -412,6 +750,203 @@ impl TaskManager {
 
     pub fn recent_completed(&self) -> Vec<&TaskRecord> {
         self.completed.iter().collect()
+    }
+
+    pub fn dispatch_work(
+        tasks: Arc<Mutex<TaskManager>>,
+        mut req: WorkRequest,
+        now_ms: u64,
+        on_step: Option<Arc<dyn Fn(String, String) + Send + Sync>>,
+        on_done: Option<Arc<dyn Fn(TaskRecord) + Send + Sync>>,
+    ) -> Value {
+        req.text = req.text.trim().chars().take(MAX_TEXT).collect();
+        if req.agent.is_empty() {
+            req.agent = "claude".to_owned();
+        }
+        let simple = TaskStartRequest {
+            dir: req.dir.clone(),
+            text: req.text.clone(),
+            agent: req.agent.clone(),
+            model: req.model.clone(),
+            fork: req.fork,
+        };
+        let (res, task_id, spec, dir, timeout, cfg_dir, data_dir_opt, thread_key) = {
+            let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let reg = guard.validate_and_register(simple.clone(), now_ms);
+            if reg.get("ok").and_then(Value::as_bool) != Some(true) {
+                return reg;
+            }
+            let id = reg["task"]["id"].as_str().unwrap_or("").to_owned();
+            let saved_imgs = req
+                .data_dir
+                .as_deref()
+                .map(|dd| save_task_images(dd, &id, &req.images))
+                .unwrap_or_default();
+            let spec = if let Some(f) = &guard.command_override {
+                f(&simple, &id)
+            } else {
+                resolve_agent_cli(&req.agent).and_then(|cli| build_work_command(&cli, &req, &saved_imgs))
+            };
+            let Some(spec) = spec else {
+                guard.running.remove(&id);
+                guard.recent.pop_back();
+                return json!({ "ok": false, "code": "noAgent" });
+            };
+            (
+                reg,
+                id,
+                spec,
+                req.dir.clone(),
+                guard.timeout,
+                req.claude_config_dir.clone(),
+                req.data_dir.clone(),
+                req.thread_key.clone(),
+            )
+        };
+
+        let has_stdin = spec.stdin_payload.is_some();
+        let mut cmd = tokio::process::Command::new(&spec.program);
+        cmd.args(&spec.args)
+            .current_dir(&dir)
+            .stdin(if has_stdin { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(cfg) = &cfg_dir {
+            cmd.env("CLAUDE_CONFIG_DIR", cfg);
+        }
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
+                guard.running.remove(&task_id);
+                guard.recent.pop_back();
+                return json!({
+                    "ok": false,
+                    "code": "noAgent",
+                    "error": e.to_string(),
+                });
+            }
+        };
+
+        let (kill_tx, kill_rx) = oneshot::channel::<()>();
+        {
+            let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
+            guard.kill_handles.insert(task_id.clone(), kill_tx);
+        }
+
+        let tasks_bg = Arc::clone(&tasks);
+        let id_bg = task_id.clone();
+        let stdin_data = spec.stdin_payload;
+        tokio::spawn(async move {
+            let mut child = child;
+            let stdin_pipe = child.stdin.take();
+            let stdout_pipe = child.stdout.take();
+            let stderr_pipe = child.stderr.take();
+
+            let write_stdin = async move {
+                if let (Some(payload), Some(mut stdin)) = (stdin_data, stdin_pipe) {
+                    let _ = stdin.write_all(payload.as_bytes()).await;
+                    let _ = stdin.shutdown().await;
+                }
+            };
+            let tasks_step = Arc::clone(&tasks_bg);
+            let id_step = id_bg.clone();
+            let drain_out = async move {
+                let mut raw = String::new();
+                let mut stream_result: Option<String> = None;
+                let mut stream_error: Option<String> = None;
+                if let Some(out) = stdout_pipe {
+                    let mut reader = BufReader::new(out.take(MAX_TASK_OUTPUT_BYTES));
+                    let mut line = String::new();
+                    while let Ok(n) = reader.read_line(&mut line).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if let Some(upd) = parse_stream_json_line(&line) {
+                            if let Some(sid) = upd.sid
+                                && let Some(rec) = tasks_step
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .running
+                                    .get_mut(&id_step)
+                            {
+                                rec.sid = Some(sid);
+                            }
+                            if let (Some(step), Some(cb)) = (upd.step, &on_step) {
+                                cb(id_step.clone(), step);
+                            }
+                            if let Some(res_txt) = upd.result {
+                                stream_result = Some(res_txt);
+                            }
+                            if let Some(err_txt) = upd.error {
+                                stream_error = Some(err_txt);
+                            }
+                        }
+                        raw.push_str(&line);
+                        line.clear();
+                    }
+                }
+                (raw, stream_result, stream_error)
+            };
+            let drain_err = async move {
+                let mut buf = Vec::new();
+                if let Some(err) = stderr_pipe {
+                    let _ = err.take(MAX_TASK_OUTPUT_BYTES).read_to_end(&mut buf).await;
+                }
+                buf
+            };
+
+            let outcome = tokio::select! {
+                res = tokio::time::timeout(timeout, async {
+                    let (status, (), out_res, err_buf) =
+                        tokio::join!(child.wait(), write_stdin, drain_out, drain_err);
+                    (status, out_res, err_buf)
+                }) => res.ok(),
+                _ = kill_rx => None,
+            };
+
+            match outcome {
+                Some((status, (out_raw, stream_result, stream_err), err_buf)) => {
+                    let ok = status.map(|s| s.success()).unwrap_or(false) && stream_err.is_none();
+                    let err_s = stream_err.unwrap_or_else(|| String::from_utf8_lossy(&err_buf).into_owned());
+                    let out_s = stream_result.unwrap_or(out_raw);
+                    let finished = {
+                        let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.complete(&id_bg, ok, &out_s, &err_s)
+                    };
+                    if let (Some(dd), Some(key), Some(rec)) = (&data_dir_opt, &thread_key, &finished)
+                        && let Some(sid) = &rec.sid
+                    {
+                        let mut map = load_threads(dd, now_ms);
+                        map.insert(
+                            key.clone(),
+                            ThreadEntry {
+                                sid: sid.clone(),
+                                at: now_ms,
+                                running: false,
+                            },
+                        );
+                        let _ = save_threads(dd, &map, now_ms);
+                    }
+                    if let (Some(rec), Some(cb)) = (finished, on_done) {
+                        cb(rec);
+                    }
+                }
+                None => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.stop(&id_bg);
+                }
+            }
+        });
+        res
     }
 }
 
@@ -919,5 +1454,68 @@ mod tests {
             "expected echoed stdout starting with 'echo line ok', got: {:?}",
             last3.result
         );
+    }
+
+    #[test]
+    fn work_command_supports_stream_json_resume_images_and_thread_persistence() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let work_dir = dir.path().join("repo");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let cli = ResolvedCli {
+            file: PathBuf::from("claude"),
+            args: Vec::new(),
+            protocol: None,
+        };
+        let png_data = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let imgs = save_task_images(&data_dir, "t1", &[png_data.to_owned()]);
+        assert_eq!(imgs.len(), 1);
+        assert!(imgs[0].is_file());
+        let spec = build_work_command(
+            &cli,
+            &WorkRequest {
+                dir: work_dir.to_string_lossy().into_owned(),
+                text: "Fix bug".into(),
+                agent: "claude".into(),
+                model: "sonnet".into(),
+                fork: false,
+                resume_sid: Some("sid-prev".into()),
+                claude_config_dir: Some(dir.path().join("acct2")),
+                images: vec![png_data.to_owned()],
+                ..Default::default()
+            },
+            &imgs,
+        )
+        .expect("work command");
+        assert!(spec.args.contains(&"stream-json".to_owned()));
+        assert!(spec.args.contains(&"--verbose".to_owned()));
+        assert!(spec.args.contains(&"--resume".to_owned()));
+        let parsed = parse_stream_json_line(
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"src/lib.rs"}}]}}"#,
+        )
+        .unwrap();
+        assert!(parsed.step.unwrap().contains("lib.rs"));
+
+        let mut threads = HashMap::new();
+        threads.insert(
+            "dir:/repo".to_owned(),
+            ThreadEntry {
+                sid: "sid-1".to_owned(),
+                at: 29_999_000,
+                running: false,
+            },
+        );
+        threads.insert(
+            "dir:/expired".to_owned(),
+            ThreadEntry {
+                sid: "sid-old".to_owned(),
+                at: 1_000,
+                running: false,
+            },
+        );
+        save_threads(&data_dir, &threads, 30_000_000).unwrap();
+        let reloaded = load_threads(&data_dir, 30_000_000);
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(reloaded.get("dir:/repo").unwrap().sid, "sid-1");
     }
 }

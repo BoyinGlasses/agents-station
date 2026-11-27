@@ -1289,15 +1289,36 @@ pub(crate) fn spawn_task_with_card(
     state: &Arc<AppState>,
     req: crate::state::tasks::TaskStartRequest,
 ) -> Value {
+    spawn_work_with_card(
+        state,
+        crate::state::tasks::WorkRequest {
+            dir: req.dir,
+            text: req.text,
+            agent: req.agent,
+            model: req.model,
+            fork: req.fork,
+            data_dir: Some(state.data_dir.clone()),
+            port: Some(state.bound_port.load(std::sync::atomic::Ordering::Relaxed)),
+            ..Default::default()
+        },
+    )
+}
+
+pub(crate) fn spawn_work_with_card(
+    state: &Arc<AppState>,
+    req: crate::state::tasks::WorkRequest,
+) -> Value {
     let ts = now_ms();
-    let work_agent = req.agent.clone();
+    let work_agent = if req.agent.is_empty() {
+        "claude".to_owned()
+    } else {
+        req.agent.clone()
+    };
     let dir_name = std::path::Path::new(&req.dir)
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(&work_agent)
         .to_owned();
-    // Create and broadcast the work card BEFORE spawning so fast-exiting children
-    // can never race ahead of `card_id` registration.
     let card_id = {
         let mut office = state.office.lock().unwrap_or_else(|e| e.into_inner());
         let card = office.chat.work_card(
@@ -1312,10 +1333,41 @@ pub(crate) fn spawn_task_with_card(
         id
     };
 
+    let step_acc: Arc<std::sync::Mutex<(Vec<String>, usize)>> =
+        Arc::new(std::sync::Mutex::new((Vec::new(), 0)));
+    let state_step = Arc::clone(state);
+    let cid_step = card_id.clone();
+    let step_acc_cb = Arc::clone(&step_acc);
+    let on_step: Arc<dyn Fn(String, String) + Send + Sync> = Arc::new(move |tid, step| {
+        let (steps, n) = {
+            let mut g = step_acc_cb.lock().unwrap_or_else(|e| e.into_inner());
+            g.0.push(step);
+            if g.0.len() > 40 {
+                g.0.remove(0);
+            }
+            g.1 += 1;
+            (g.0.clone(), g.1)
+        };
+        let mut office = state_step.office.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = office
+            .chat
+            .set_work(&cid_step, json!({ "task": tid, "steps": steps, "n": n }))
+        {
+            let m_clone = m.clone();
+            let _ = office.save_chat();
+            office.broadcast(json!({ "k": "chat", "op": "work", "id": cid_step, "m": m_clone }));
+        }
+    });
+
     let state_done = Arc::clone(state);
     let cid_done = card_id.clone();
+    let step_acc_done = Arc::clone(&step_acc);
     let on_done: Arc<dyn Fn(crate::state::tasks::TaskRecord) + Send + Sync> =
         Arc::new(move |rec| {
+            let (steps, n) = {
+                let g = step_acc_done.lock().unwrap_or_else(|e| e.into_inner());
+                (g.0.clone(), g.1)
+            };
             let mut updated_card = None;
             {
                 let mut office = state_done.office.lock().unwrap_or_else(|e| e.into_inner());
@@ -1325,6 +1377,8 @@ pub(crate) fn spawn_task_with_card(
                     json!({
                         "state": st,
                         "task": rec.id,
+                        "steps": steps,
+                        "n": n,
                         "result": rec.result,
                         "error": rec.error,
                         "shots": rec.shots,
@@ -1338,7 +1392,6 @@ pub(crate) fn spawn_task_with_card(
                     office.broadcast(json!({ "k": "chat", "op": "work", "id": cid_done, "m": m }));
                 }
             }
-            // Drain any queued steer note targeting this task or its session.
             let queued = {
                 let mut sq = state_done
                     .steer_queue
@@ -1364,10 +1417,11 @@ pub(crate) fn spawn_task_with_card(
             }
         });
 
-    let res = crate::state::tasks::start_and_spawn(
+    let res = crate::state::tasks::TaskManager::dispatch_work(
         Arc::clone(&state.tasks),
         req,
         ts,
+        Some(on_step),
         Some(on_done),
     );
     if res.get("ok").and_then(Value::as_bool) == Some(true) {
@@ -1572,18 +1626,61 @@ pub async fn post_tasks(
     if !local && !is_dir_allowed_for_remote(&state, &dir) {
         return Err(StatusCode::FORBIDDEN);
     }
-    let req = crate::state::tasks::TaskStartRequest {
+    let images: Vec<String> = body
+        .get("images")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let agent = body
+        .get("agent")
+        .and_then(Value::as_str)
+        .unwrap_or("claude")
+        .to_owned();
+    let claude_config_dir = if agent == "claude" {
+        state
+            .claude_accounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .view()
+            .get("dir")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+    } else {
+        None
+    };
+    let use_bg = body.get("bg").and_then(Value::as_bool).unwrap_or_else(|| {
+        state
+            .prefs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get("phoneTasksBg")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    });
+    let thread_key = sid
+        .map(str::to_owned)
+        .or_else(|| (!dir.is_empty()).then(|| format!("dir:{dir}")));
+    let req = crate::state::tasks::WorkRequest {
         dir,
         text: body.get("text").and_then(Value::as_str).unwrap_or("").to_owned(),
-        agent: body
-            .get("agent")
-            .and_then(Value::as_str)
-            .unwrap_or("claude")
-            .to_owned(),
+        agent,
         model: body.get("model").and_then(Value::as_str).unwrap_or("").to_owned(),
         fork: body.get("fork").and_then(Value::as_bool).unwrap_or(false),
+        resume_sid: sid.map(str::to_owned),
+        claude_config_dir,
+        images,
+        use_bg,
+        data_dir: Some(state.data_dir.clone()),
+        port: Some(state.bound_port.load(std::sync::atomic::Ordering::Relaxed)),
+        thread_key,
     };
-    Ok(Json(spawn_task_with_card(&state, req)))
+    Ok(Json(spawn_work_with_card(&state, req)))
 }
 
 pub async fn post_tasks_allow(
