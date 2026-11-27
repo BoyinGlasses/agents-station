@@ -16,11 +16,131 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use station_canvas2d::street_surfaces::draw_lamp_pool_tex;
-use station_canvas2d::{Canvas2d, FontEngine, RgbaSurface, TextAlign};
+use station_canvas2d::{Canvas2d, FontEngine, RgbaSurface};
+use std::collections::HashSet;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 pub const COUNTRY_FIREFLY_COUNT: usize = 260;
 pub const BEACH_PALM_COUNT: usize = 70;
+pub const BEACH_SEA_UV_SCALE: Vec2 = Vec2::splat(0.06);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaddyDikeEdge {
+    pub col: usize,
+    pub row: usize,
+    pub horizontal: bool,
+}
+
+/// Generates unique shared grid borders for a `cols x rows` paddy grid so adjacent borders never Z-fight.
+pub fn build_shared_paddy_dikes(cols: usize, rows: usize) -> Vec<PaddyDikeEdge> {
+    let mut out = Vec::with_capacity((cols + 1) * rows + cols * (rows + 1));
+    for r in 0..rows {
+        for c in 0..=cols {
+            out.push(PaddyDikeEdge {
+                col: c,
+                row: r,
+                horizontal: false,
+            });
+        }
+    }
+    for r in 0..=rows {
+        for c in 0..cols {
+            out.push(PaddyDikeEdge {
+                col: c,
+                row: r,
+                horizontal: true,
+            });
+        }
+    }
+    out
+}
+
+/// Open-ended cone lateral wall (`y = +height/2` apex -> `y = -height/2` open base, zero bottom cap).
+pub fn open_cone_mesh(radius: f32, height: f32, segs: usize) -> Mesh {
+    let segs = segs.max(6);
+    let hh = height * 0.5;
+    let slope_y = radius / height.max(1e-4);
+    let mut positions = Vec::with_capacity((segs + 1) * 2);
+    let mut normals = Vec::with_capacity((segs + 1) * 2);
+    let mut uvs = Vec::with_capacity((segs + 1) * 2);
+    let mut indices = Vec::with_capacity(segs * 6);
+
+    for s in 0..=segs {
+        let u = s as f32 / segs as f32;
+        let a = u * TAU;
+        let (sa, ca) = a.sin_cos();
+        let n = Vec3::new(ca, slope_y, sa).normalize_or_zero().to_array();
+        positions.push([0.0, hh, 0.0]);
+        normals.push(n);
+        uvs.push([u, 0.0]);
+        positions.push([ca * radius, -hh, sa * radius]);
+        normals.push(n);
+        uvs.push([u, 1.0]);
+    }
+    for s in 0..segs as u32 {
+        let top0 = s * 2;
+        let bot0 = top0 + 1;
+        let top1 = top0 + 2;
+        let bot1 = top0 + 3;
+        indices.extend_from_slice(&[top0, bot1, bot0, top0, top1, bot1]);
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// Open-top hemispherical bowl mesh (`y = 0` rim -> `y = -radius * 0.5` bottom) for *thuyền thúng*.
+pub fn hemisphere_bowl_mesh(radius: f32, segs: usize, rings: usize) -> Mesh {
+    let segs = segs.max(8);
+    let rings = rings.max(3);
+    let mut positions = Vec::with_capacity((rings + 1) * (segs + 1));
+    let mut normals = Vec::with_capacity((rings + 1) * (segs + 1));
+    let mut uvs = Vec::with_capacity((rings + 1) * (segs + 1));
+    let mut indices = Vec::with_capacity(rings * segs * 6);
+
+    for r in 0..=rings {
+        let v = r as f32 / rings as f32;
+        let theta = FRAC_PI_2 + v * FRAC_PI_2;
+        let (st, ct) = theta.sin_cos();
+        for s in 0..=segs {
+            let u = s as f32 / segs as f32;
+            let phi = u * TAU;
+            let (sp, cp) = phi.sin_cos();
+            let pos = Vec3::new(st * cp * radius, ct * radius * 0.5, st * sp * radius);
+            let nrm = Vec3::new(st * cp, ct, st * sp).normalize_or_zero();
+            positions.push(pos.to_array());
+            normals.push(nrm.to_array());
+            uvs.push([u, v]);
+        }
+    }
+    let stride = (segs + 1) as u32;
+    for r in 0..rings as u32 {
+        for s in 0..segs as u32 {
+            let a = r * stride + s;
+            let b = a + 1;
+            let c = a + stride;
+            let d = c + 1;
+            indices.extend_from_slice(&[a, b, d, a, d, c]);
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
 
 /* ---------- Animated & Night-Sync Components ---------- */
 
@@ -217,19 +337,22 @@ fn draw_water_tex(base_hex: &str, ripple_hex: &str, seed: u32) -> RgbaSurface {
     let (rr, rg, rb) = parse_hex_rgb(ripple_hex);
     c.fill([br, bg, bb, 255]);
     let mut rng = CityRng::new(seed);
-    for _ in 0..42 {
+    for _ in 0..48 {
         let x0 = rng.range(0.0, 256.0);
         let y0 = rng.range(0.0, 256.0);
-        let w = rng.range(16.0, 42.0);
-        let alpha = (rng.range(0.14, 0.36) * 255.0) as u8;
+        let w = rng.range(18.0, 46.0);
+        let alpha = (rng.range(0.25, 0.70) * 255.0) as u8;
         let col = [rr, rg, rb, alpha];
-        for s in 0..10 {
-            let t0 = s as f32 / 10.0;
-            let t1 = (s + 1) as f32 / 10.0;
+        let lift = rng.range(2.0, 4.0);
+        for s in 0..16 {
+            let t0 = s as f32 / 16.0;
+            let t1 = (s + 1) as f32 / 16.0;
+            // Cubic bezier arch across `(0,0) -> (0.5, -lift) -> (1,0)`
+            let bez = |t: f32| 2.0 * (1.0 - t) * t * lift;
             let px0 = (x0 + t0 * w).rem_euclid(256.0);
             let px1 = (x0 + t1 * w).rem_euclid(256.0);
-            let py0 = y0 - (t0 * PI).sin() * 2.5;
-            let py1 = y0 - (t1 * PI).sin() * 2.5;
+            let py0 = y0 - bez(t0);
+            let py1 = y0 - bez(t1);
             if (px1 - px0).abs() < 48.0 {
                 c.stroke_line(px0, py0, px1, py1, 1.5, col);
             }
@@ -247,49 +370,64 @@ fn draw_field_furrow_tex() -> RgbaSurface {
     c.into_surface()
 }
 
-fn draw_village_gate_sign(fonts: &mut FontEngine) -> RgbaSurface {
+fn draw_village_gate_sign(_fonts: &mut FontEngine) -> RgbaSurface {
+    // Traditional crimson & gold village gate crest medallion without "LÀNG VĂN HÓA" text
     let mut c = Canvas2d::new(256, 64);
     c.fill([168, 42, 34, 255]);
     c.fill_rect(4.0, 4.0, 248.0, 56.0, [218, 178, 72, 255]);
     c.fill_rect(8.0, 8.0, 240.0, 48.0, [148, 34, 28, 255]);
-    fonts.draw_text(
-        &mut c,
-        "LÀNG VĂN HÓA",
-        128.0,
-        20.0,
-        24.0,
-        [252, 232, 168, 255],
-        TextAlign::Center,
-        Some(228.0),
-        true,
-        false,
-    );
+    c.stroke_rect(14.0, 14.0, 228.0, 36.0, 2.0, [238, 198, 92, 255]);
     c.into_surface()
 }
 
-fn draw_foam_grad_tex() -> RgbaSurface {
-    let mut rgba = vec![0u8; 64 * 32 * 4];
-    for y in 0..32 {
-        let v = y as f32 / 31.0;
-        let a = if v < 0.55 {
-            (v / 0.55) * 0.92
+pub struct FoamGradTex {
+    pub surface: RgbaSurface,
+}
+
+impl FoamGradTex {
+    pub fn pixel_alpha(&self, x: u32, y: u32) -> u8 {
+        if x >= self.surface.width || y >= self.surface.height {
+            return 0;
+        }
+        let idx = ((y * self.surface.width + x) * 4 + 3) as usize;
+        self.surface.rgba.get(idx).copied().unwrap_or(0)
+    }
+}
+
+/// Clamped `u`-axis breaking surf foam gradient (`u = 0` sea edge -> `0.55` crest -> `1.0` sand edge).
+pub fn draw_foam_grad_tex(w: u32, h: u32) -> FoamGradTex {
+    let w = w.max(4);
+    let h = h.max(2);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for x in 0..w {
+        let u = x as f32 / (w - 1) as f32;
+        let a = if u <= 0.0 || u >= 1.0 {
+            0.0
+        } else if u < 0.55 {
+            (u / 0.55) * 0.92
         } else {
-            ((1.0 - v) / 0.45) * 0.92
+            ((1.0 - u) / 0.45) * 0.92
         };
-        let ab = (a.clamp(0.0, 1.0) * 255.0) as u8;
-        for x in 0..64 {
-            let ripple = ((x as f32 * 0.35).sin() * 0.08 + 0.92).clamp(0.0, 1.0);
-            let idx = (y * 64 + x) * 4;
+        for y in 0..h {
+            let ripple = if x == 0 || x + 1 == w {
+                0.0
+            } else {
+                ((y as f32 * 0.35).sin() * 0.08 + 0.92).clamp(0.0, 1.0)
+            };
+            let ab = (a * ripple * 255.0).round().clamp(0.0, 255.0) as u8;
+            let idx = ((y * w + x) * 4) as usize;
             rgba[idx] = 255;
             rgba[idx + 1] = 255;
             rgba[idx + 2] = 255;
-            rgba[idx + 3] = (ab as f32 * ripple) as u8;
+            rgba[idx + 3] = ab;
         }
     }
-    RgbaSurface {
-        width: 64,
-        height: 32,
-        rgba,
+    FoamGradTex {
+        surface: RgbaSurface {
+            width: w,
+            height: h,
+            rgba,
+        },
     }
 }
 
@@ -462,18 +600,53 @@ fn push_prism(b: &mut StreetMeshBuilder, center: Vec3, w: f32, h: f32, d: f32, r
     b.push_quad(br, bl, bt, bt, bnrm, uv, col);
 }
 
-/// Outward-wound organic limestone karst hill (`shared.js:58-64`).
+/// Outward-wound multi-octave ridge-displaced limestone karst dome (`shared.js:58-64`).
 fn push_karst(b: &mut StreetMeshBuilder, x: f32, z: f32, r: f32, h: f32, hex: &str) {
-    // Base organic karst dome + cap
-    b.push_sphere(Vec3::new(x, GY - h * 0.08, z), Vec3::new(r, h, r * 0.92), hex);
+    let col = linear_rgba(hex);
+    let seed = x * 0.37 + z * 0.51;
+    let rings = 6usize;
+    let segs = 12usize;
+    let mut ring_pts: Vec<Vec<Vec3>> = Vec::with_capacity(rings + 1);
+    for ri in 0..=rings {
+        let v = ri as f32 / rings as f32;
+        let phi = (1.0 - v) * FRAC_PI_2;
+        let (sp, cp) = phi.sin_cos();
+        let mut pts = Vec::with_capacity(segs + 1);
+        for si in 0..=segs {
+            let u = si as f32 / segs as f32;
+            let theta = u * TAU;
+            let (st, ct) = theta.sin_cos();
+            let ridge = (theta * 3.0 + seed).sin().abs() * 0.20
+                + (theta * 7.0 - v * 4.0 + seed * 1.7).cos() * 0.10
+                + (v * 5.0 + theta * 2.0).sin() * 0.08;
+            let radial = r * sp * (1.0 + ridge * (1.0 - v * 0.5));
+            let y_off = h * (cp + ridge * 0.14 * v);
+            pts.push(Vec3::new(x + ct * radial, GY - h * 0.06 + y_off, z + st * radial * 0.92));
+        }
+        ring_pts.push(pts);
+    }
+    for ri in 0..rings {
+        for si in 0..segs {
+            let p00 = ring_pts[ri][si];
+            let p10 = ring_pts[ri][si + 1];
+            let p11 = ring_pts[ri + 1][si + 1];
+            let p01 = ring_pts[ri + 1][si];
+            let n = (p10 - p00).cross(p01 - p00).normalize_or_zero();
+            b.push_quad(
+                p00,
+                p10,
+                p11,
+                p01,
+                if n.length_squared() > 1e-4 { n } else { Vec3::Y },
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                col,
+            );
+        }
+    }
+    // Mossy summit cap
     b.push_sphere(
-        Vec3::new(x + r * 0.22, GY + h * 0.45, z - r * 0.14),
-        Vec3::new(r * 0.65, h * 0.58, r * 0.65),
-        hex,
-    );
-    b.push_sphere(
-        Vec3::new(x + r * 0.14, GY + h * 0.78, z),
-        Vec3::new(r * 0.46, h * 0.24, r * 0.46),
+        Vec3::new(x + r * 0.08, GY + h * 0.80, z - r * 0.05),
+        Vec3::new(r * 0.44, h * 0.20, r * 0.44),
         "#6E9455",
     );
 }
@@ -555,15 +728,17 @@ fn push_horizontal_ring(
     }
 }
 
-/// Hollow open-top woven *thuyền thúng* basket boat (`beach.js:48-53`) with visible dark tarred
-/// interior floor and wooden thwart seat spanning across the open bowl.
+/// Hollow open-top curved hemispherical *thuyền thúng* basket boat (`beach.js:48-53`).
 fn push_basket_boat(b: &mut StreetMeshBuilder, x: f32, y: f32, z: f32) {
-    // Open-top woven exterior & dark interior hull walls (zero top cap!)
-    b.push_cyl_open(Vec3::new(x, y + 0.30, z), 1.08, 0.72, 0.52, 16, "#5B4532", "#443223");
+    // Stepped hemispherical curved exterior & tarred interior hull walls (zero top cap!)
+    let bands = [(0.56_f32, 0.78, 0.12, 0.16), (0.78, 0.98, 0.26, 0.18), (0.98, 1.10, 0.44, 0.18)];
+    for (r0, r1, y_off, h) in bands {
+        b.push_cyl_open(Vec3::new(x, y + y_off, z), r1, r0, h, 16, "#5B4532", "#443223");
+    }
     // Dark tarred interior bottom floor inside the open bowl
-    b.push_cyl(Vec3::new(x, y + 0.14, z), 0.74, 0.72, 0.05, 16, "#2D2118");
+    b.push_cyl(Vec3::new(x, y + 0.08, z), 0.58, 0.56, 0.05, 16, "#2D2118");
     // Blue woven gunwale rim framing the open top
-    push_horizontal_ring(b, Vec3::new(x, y + 0.56, z), 1.08, 0.08, 16, "#2E6FA8");
+    push_horizontal_ring(b, Vec3::new(x, y + 0.54, z), 1.10, 0.08, 18, "#2E6FA8");
     // Wooden thwart seat plank visibly spanning the open dark bowl
     b.push_box(Vec3::new(x, y + 0.48, z), Vec3::new(1.94, 0.06, 0.24), "#96724D");
 }
@@ -945,8 +1120,11 @@ pub fn spawn_countryside_backdrop(
         })
     };
 
+    let mut emitted_dikes: HashSet<(bool, i32, i32)> = HashSet::new();
+    let mut gx_idx = 0i32;
     let mut gx = -100.0_f32;
     while gx < 64.0 {
+        let mut gz_idx = 0i32;
         let mut gz = -100.0_f32;
         while gz < 60.0 {
             let w = 9.0 - 0.4;
@@ -978,39 +1156,64 @@ pub fn spawn_countryside_backdrop(
                         let hz = d * 0.5;
                         let uv_x = w / 1.2;
                         let uv_z = d / 1.2;
+                        let c_rgba = linear_rgba(col);
+                        let yt = y + 0.03;
+                        let yb = y - 0.03;
                         crops.push_quad(
-                            Vec3::new(cx - hx, y + 0.03, cz + hz),
-                            Vec3::new(cx + hx, y + 0.03, cz + hz),
-                            Vec3::new(cx + hx, y + 0.03, cz - hz),
-                            Vec3::new(cx - hx, y + 0.03, cz - hz),
+                            Vec3::new(cx - hx, yt, cz + hz),
+                            Vec3::new(cx + hx, yt, cz + hz),
+                            Vec3::new(cx + hx, yt, cz - hz),
+                            Vec3::new(cx - hx, yt, cz - hz),
                             Vec3::Y,
                             [[0.0, 0.0], [uv_x, 0.0], [uv_x, uv_z], [0.0, uv_z]],
-                            linear_rgba(col),
+                            c_rgba,
                         );
-                        // Rice clump tufts on nearby paddies (merged into greens -> 1 draw call!)
-                        if kind < 0.92 && (cx - 2.0).hypot(cz - 2.0) < 44.0 {
-                            for _ in 0..14 {
+                        // 0.06 m crop volume perimeter sides
+                        for (a, b, n) in [
+                            (Vec3::new(cx - hx, yb, cz + hz), Vec3::new(cx + hx, yb, cz + hz), Vec3::Z),
+                            (Vec3::new(cx + hx, yb, cz - hz), Vec3::new(cx - hx, yb, cz - hz), Vec3::NEG_Z),
+                            (Vec3::new(cx + hx, yb, cz + hz), Vec3::new(cx + hx, yb, cz - hz), Vec3::X),
+                            (Vec3::new(cx - hx, yb, cz - hz), Vec3::new(cx - hx, yb, cz + hz), Vec3::NEG_X),
+                        ] {
+                            crops.push_quad(
+                                a,
+                                b,
+                                b + Vec3::Y * 0.06,
+                                a + Vec3::Y * 0.06,
+                                n,
+                                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                                c_rgba,
+                            );
+                        }
+                        // 26 rice clump tufts on nearby paddies (`countryside.js:54`)
+                        if kind < 0.92 && (cx - 2.0).hypot(cz - 2.0) < 46.0 {
+                            for _ in 0..26 {
                                 let rx = cx + rng.range(-hx + 0.4, hx - 0.4);
                                 let rz = cz + rng.range(-hz + 0.4, hz - 0.4);
                                 let rh = rng.range(0.38, 0.62);
-                                greens.push_cyl(Vec3::new(rx, GY + 0.07 + rh * 0.5, rz), 0.02, 0.12, rh, 4, col);
+                                greens.push_cyl(Vec3::new(rx, GY + 0.07 + rh * 0.5, rz), 0.02, 0.13, rh, 5, col);
                             }
                         }
                     }
-                    // Raised dirt embankments/dykes around every field
-                    for (ox, oz, lw, ld) in [
-                        (0.0, -d * 0.5 - 0.2, w + 0.4, 0.42),
-                        (0.0, d * 0.5 + 0.2, w + 0.4, 0.42),
-                        (-w * 0.5 - 0.2, 0.0, 0.42, d),
-                        (w * 0.5 + 0.2, 0.0, 0.42, d),
-                    ] {
-                        dikes.push_box(Vec3::new(cx + ox, GY + 0.12, cz + oz), Vec3::new(lw, 0.24, ld), "#7C9A4B");
+                    // Deduplicated shared grid embankments so adjacent borders never Z-fight
+                    let edges = [
+                        (true, gx_idx, gz_idx, 0.0, -d * 0.5 - 0.2, w + 0.4, 0.42),
+                        (true, gx_idx, gz_idx + 1, 0.0, d * 0.5 + 0.2, w + 0.4, 0.42),
+                        (false, gx_idx, gz_idx, -w * 0.5 - 0.2, 0.0, 0.42, d),
+                        (false, gx_idx + 1, gz_idx, w * 0.5 + 0.2, 0.0, 0.42, d),
+                    ];
+                    for (horiz, ec, er, ox, oz, lw, ld) in edges {
+                        if emitted_dikes.insert((horiz, ec, er)) {
+                            dikes.push_box(Vec3::new(cx + ox, GY + 0.12, cz + oz), Vec3::new(lw, 0.24, ld), "#7C9A4B");
+                        }
                     }
                 }
             }
             gz += 7.5;
+            gz_idx += 1;
         }
         gx += 9.0;
+        gx_idx += 1;
     }
 
     let field_img = ba.upload_repeating_image(images, draw_field_furrow_tex());
@@ -1026,7 +1229,7 @@ pub fn spawn_countryside_backdrop(
     crops.spawn(commands, meshes, ba, crop_mat);
 
     let flood_img = ba.upload_repeating_image(images, draw_water_tex("#9CC6D6", "#E8F6FA", 714));
-    let flood_mat = ba.textured_tiled(materials, flood_img, Vec2::splat(0.18), "#FFFFFF", 0.08);
+    let flood_mat = ba.textured_tiled(materials, flood_img, Vec2::splat(0.05), "#FFFFFF", 0.08);
     if let Some(fe) = floods.spawn(commands, meshes, ba, flood_mat) {
         commands.entity(fe).insert(CountryWater {
             scroll_speed: Vec2::new(0.004, 0.0),
@@ -1352,11 +1555,11 @@ pub fn spawn_countryside_backdrop(
         }
     }
 
-    // 9. Grazing water buffalo (articulated body, 4 legs, tail, ears, curved horns, bobbing head)
-    let buf_body_mesh = ba.add_mesh(meshes, Mesh::from(Cuboid::new(2.2, 1.1, 1.05)));
+    // 9. Grazing water buffalo (`countryside.js:132-142` rounded body/head + curved horns)
+    let buf_body_mesh = ba.add_mesh(meshes, crate::palette::rounded_box_mesh(2.2, 1.1, 1.05, 0.35, 2));
     let buf_leg_mesh = ba.add_mesh(meshes, Mesh::from(Cylinder::new(0.12, 0.80)));
     let buf_tail_mesh = ba.add_mesh(meshes, Mesh::from(Cylinder::new(0.03, 0.62)));
-    let buf_head_mesh = ba.add_mesh(meshes, Mesh::from(Cuboid::new(0.75, 0.55, 0.60)));
+    let buf_head_mesh = ba.add_mesh(meshes, crate::palette::rounded_box_mesh(0.75, 0.55, 0.60, 0.18, 2));
     let buf_ear_mesh = ba.add_mesh(meshes, Mesh::from(Cuboid::new(0.18, 0.10, 0.24)));
     let mut horn_b = StreetMeshBuilder::default();
     for &k in &[-1.0_f32, 1.0] {
@@ -1480,8 +1683,8 @@ pub fn spawn_countryside_backdrop(
         );
     }
 
-    // 11. 3 kids flying colorful diamond kites with live kite strings (`countryside.js:147-160`)
-    let string_mesh = ba.add_mesh(meshes, Mesh::from(Cylinder::new(0.015, 1.0)));
+    // 11. 3 `0.6x` ChibiRig-proportioned kids flying colorful diamond kites (`countryside.js:147-160`)
+    let string_mesh = ba.add_mesh(meshes, Mesh::from(Cylinder::new(0.008, 1.0)));
     let string_mat = ba.mat_blend(materials, "#F4F1E8", 0.72, 0.5, true);
     let kite_mat = ba.add_material(
         materials,
@@ -1494,23 +1697,45 @@ pub fn spawn_countryside_backdrop(
         },
     );
     let mut kids_b = StreetMeshBuilder::default();
-    for &(ks, kd, col) in &[(-34.0_f32, -20.0_f32, "#E8473F"), (30.0, -34.0, "#F2B33D"), (-6.0, -46.0, "#3E8EDE")] {
+    for (idx, &(ks, kd, col)) in [(-34.0_f32, -20.0_f32, "#E8473F"), (30.0, -34.0, "#F2B33D"), (-6.0, -46.0, "#3E8EDE")]
+        .iter()
+        .enumerate()
+    {
         let (kx, kz) = sd_to_xz(ks, kd);
         if !tall_ok(excl, kx, kz, 2.0) {
             continue;
         }
-        // Chibi-proportioned kid figure rotated to face their kite (`-3π/4`)
+        // `0.6x` sculpted Chibi proportions (eyes + blush cheeks + plain/bob/ponytail hair + raised hand)
         let rot = Quat::from_rotation_y(-PI * 0.75);
-        let kp = |lx: f32, ly: f32, lz: f32| Vec3::new(kx, GY + ly, kz) + rot * Vec3::new(lx, 0.0, lz);
-        kids_b.push_cyl_rot(kp(-0.11, 0.22, 0.0), 0.07, 0.07, 0.44, 6, rot, "#2F3B52");
-        kids_b.push_cyl_rot(kp(0.11, 0.22, 0.0), 0.07, 0.07, 0.44, 6, rot, "#2F3B52");
-        kids_b.push_cyl_rot(kp(0.0, 0.64, 0.0), 0.18, 0.21, 0.46, 8, rot, col);
-        kids_b.push_sphere(kp(0.0, 1.08, 0.0), Vec3::splat(0.24), "#F5D0B5");
-        kids_b.push_sphere(kp(0.0, 1.15, -0.04), Vec3::new(0.25, 0.22, 0.25), "#2B2420");
-        // Raised right arm holding string toward the kite
-        let shoulder = kp(0.16, 0.78, 0.04);
-        let hand = kp(0.22, 1.05, 0.20);
-        kids_b.push_bar(shoulder, hand, 0.055, 5, col);
+        let sc = 0.6_f32;
+        let kp = |lx: f32, ly: f32, lz: f32| {
+            Vec3::new(kx, GY + ly * sc, kz) + rot * Vec3::new(lx * sc, 0.0, lz * sc)
+        };
+        kids_b.push_cyl_rot(kp(-0.14, 0.34, 0.0), 0.11 * sc, 0.12 * sc, 0.68 * sc, 7, rot, "#2F3B52");
+        kids_b.push_cyl_rot(kp(0.14, 0.34, 0.0), 0.11 * sc, 0.12 * sc, 0.68 * sc, 7, rot, "#2F3B52");
+        kids_b.push_cyl_rot(kp(0.0, 0.96, 0.0), 0.24 * sc, 0.30 * sc, 0.68 * sc, 10, rot, col);
+        kids_b.push_sphere(kp(0.0, 1.56, 0.0), Vec3::splat(0.40 * sc), "#F5D0B5");
+        kids_b.push_sphere(kp(0.0, 1.65, -0.05), Vec3::new(0.42 * sc, 0.38 * sc, 0.41 * sc), "#2B2420");
+        match idx % 3 {
+            1 => {
+                kids_b.push_sphere(kp(-0.34, 1.48, 0.0), Vec3::new(0.13 * sc, 0.24 * sc, 0.18 * sc), "#2B2420");
+                kids_b.push_sphere(kp(0.34, 1.48, 0.0), Vec3::new(0.13 * sc, 0.24 * sc, 0.18 * sc), "#2B2420");
+            }
+            2 => {
+                kids_b.push_sphere(kp(0.0, 1.72, -0.44), Vec3::new(0.16 * sc, 0.22 * sc, 0.16 * sc), "#2B2420");
+            }
+            _ => {}
+        }
+        // Facial features + blush cheeks
+        kids_b.push_sphere(kp(-0.14, 1.56, 0.37), Vec3::splat(0.055 * sc), "#1E1A18");
+        kids_b.push_sphere(kp(0.14, 1.56, 0.37), Vec3::splat(0.055 * sc), "#1E1A18");
+        kids_b.push_sphere(kp(-0.22, 1.47, 0.35), Vec3::splat(0.07 * sc), "#F3A3A3");
+        kids_b.push_sphere(kp(0.22, 1.47, 0.35), Vec3::splat(0.07 * sc), "#F3A3A3");
+        // Left relaxed arm + raised right `hand` pose holding string toward the kite
+        kids_b.push_bar(kp(-0.28, 1.18, 0.0), kp(-0.34, 0.80, 0.05), 0.08 * sc, 6, col);
+        let shoulder = kp(0.28, 1.18, 0.04);
+        let hand = kp(0.38, 1.75, 0.30);
+        kids_b.push_bar(shoulder, hand, 0.08 * sc, 6, col);
 
         let base_pos = Vec3::new(kx - 9.0, GY + rng.range(17.0, 22.0), kz - 9.0);
         let ph = rng.range(0.0, 6.0);
@@ -1611,7 +1836,7 @@ pub fn spawn_beach_backdrop(
         StandardMaterial {
             base_color: srgb_hex(if night { "#7C93B8" } else { "#FFFFFF" }),
             base_color_texture: Some(sea_img),
-            uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(16.0)),
+            uv_transform: bevy::math::Affine2::from_scale(BEACH_SEA_UV_SCALE),
             perceptual_roughness: 0.14,
             metallic: 0.14,
             ..default()
@@ -1678,7 +1903,7 @@ pub fn spawn_beach_backdrop(
         Transform::IDENTITY,
     ));
 
-    let foam_img = ba.upload_repeating_image(images, draw_foam_grad_tex());
+    let foam_img = ba.upload_clamped_u_repeat_v_image(images, draw_foam_grad_tex(128, 32).surface);
     let foam_mesh = ba.add_mesh(meshes, build_ribbon_mesh(&shore_pts, 1.8, GY - 0.07, "#FFFFFF"));
     for k in 0..2 {
         let foam_mat = ba.add_material(
@@ -1737,8 +1962,8 @@ pub fn spawn_beach_backdrop(
         let umb_c = *rng.pick(&["#E8473F", "#F2B33D", "#3E8EDE", "#2BB3A3", "#F07FA8"]);
         let towel_c = *rng.pick(&["#3E8EDE", "#F2B33D", "#E8473F"]);
         solid.push_cyl(Vec3::new(x, GY + 1.25, z), 0.05, 0.05, 2.5, 6, "#EDEDED");
-        // Striped canopy (alternating color & cream cap)
-        solid.push_cyl(Vec3::new(x, GY + 2.48, z), 0.12, 1.50, 0.68, 10, umb_c);
+        // Open-ended umbrella canopy (zero underside cap disc)
+        solid.push_cyl_open(Vec3::new(x, GY + 2.48, z), 0.12, 1.50, 0.68, 12, umb_c, umb_c);
         solid.push_cyl(Vec3::new(x, GY + 2.84, z), 0.04, 0.26, 0.12, 8, "#FFFFFF");
         for &k in &[-1.0_f32, 1.0] {
             solid.push_box_rot(
@@ -1873,7 +2098,7 @@ pub fn spawn_beach_backdrop(
             ..default()
         },
     );
-    let beam_cone = ba.add_mesh(meshes, Mesh::from(Cone::new(2.6, 34.0)));
+    let beam_cone = ba.add_mesh(meshes, open_cone_mesh(2.6, 34.0, 20));
     commands
         .spawn((
             WorldEntity,
@@ -2088,6 +2313,7 @@ pub struct CountryBeachNightMats<'w, 's> {
     beach_shore_q: Query<'w, 's, &'static MeshMaterial3d<StandardMaterial>, With<BeachShore>>,
     beach_shallow_q: Query<'w, 's, &'static MeshMaterial3d<StandardMaterial>, With<BeachShallow>>,
     beach_lamp_q: Query<'w, 's, &'static MeshMaterial3d<StandardMaterial>, With<BeachLighthouseLamp>>,
+    cam_q: Query<'w, 's, &'static GlobalTransform, With<crate::camera::MainOfficeCamera>>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -2353,26 +2579,41 @@ pub fn animate_countryside_and_beach_system(
         }
     }
 
-    // 9. Animate 260 fireflies in-place at night (zero heap allocations!)
+    // 9. Animate 260 fireflies in-place at night as camera-facing billboards (zero heap allocs!)
     if is_night
         && let Some(mesh_assets) = meshes.as_deref_mut()
     {
+        let (bb_right, bb_up) = night_mats
+            .cam_q
+            .iter()
+            .next()
+            .map(|cam_tf| (cam_tf.right().as_vec3(), cam_tf.up().as_vec3()))
+            .unwrap_or_else(|| {
+                (
+                    Vec3::new(1.0, 0.0, -1.0).normalize(),
+                    Vec3::new(-0.35, 0.87, -0.35).normalize(),
+                )
+            });
         for (ff, _) in &fireflies_q {
             if let Some(mesh) = mesh_assets.get_mut(&ff.mesh) {
                 let r = 0.085_f32;
+                let dr = bb_right * r;
+                let du = bb_up * r;
                 if let Some(VertexAttributeValues::Float32x3(pos)) =
                     mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
                     && pos.len() == ff.base_positions.len() * 4
                 {
                     for (i, (&base, &ph)) in ff.base_positions.iter().zip(&ff.phases).enumerate() {
-                        let px = base.x + (t * 0.3 + ph).sin() * 0.8;
-                        let py = base.y + (t * 0.5 + ph * 2.0).sin() * 0.4;
-                        let pz = base.z + (t * 0.27 + ph).cos() * 0.8;
+                        let center = Vec3::new(
+                            base.x + (t * 0.3 + ph).sin() * 0.8,
+                            base.y + (t * 0.5 + ph * 2.0).sin() * 0.4,
+                            base.z + (t * 0.27 + ph).cos() * 0.8,
+                        );
                         let k = i * 4;
-                        pos[k] = [px - r, py - r, pz];
-                        pos[k + 1] = [px + r, py - r, pz];
-                        pos[k + 2] = [px + r, py + r, pz];
-                        pos[k + 3] = [px - r, py + r, pz];
+                        pos[k] = (center - dr - du).to_array();
+                        pos[k + 1] = (center + dr - du).to_array();
+                        pos[k + 2] = (center + dr + du).to_array();
+                        pos[k + 3] = (center - dr + du).to_array();
                     }
                 }
                 if let Some(VertexAttributeValues::Float32x4(cols)) =
@@ -2670,5 +2911,19 @@ mod tests {
                 "LighthouseBeam cone base must flare outward to 34m (got {base:?})"
             );
         }
+    }
+
+    #[test]
+    fn beach_sea_uv_is_0_06_foam_fades_along_u_clamped_and_paddy_dikes_do_not_overlap() {
+        assert!((BEACH_SEA_UV_SCALE.x - 0.06).abs() < 1e-6);
+        let foam = draw_foam_grad_tex(64, 16);
+        assert_eq!(foam.pixel_alpha(0, 8), 0);
+        assert!(foam.pixel_alpha(32, 8) > 180);
+        let dikes = build_shared_paddy_dikes(4, 3);
+        assert_eq!(
+            dikes.len(),
+            (4 + 1) * 3 + 4 * (3 + 1),
+            "shared grid edges must spawn once, never duplicated"
+        );
     }
 }

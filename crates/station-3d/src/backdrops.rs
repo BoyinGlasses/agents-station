@@ -361,6 +361,28 @@ impl BackdropAssets {
         handle
     }
 
+    /// Uploads a mipmapped surf-foam GPU texture clamped along `u` (across ribbon width)
+    /// and repeating along `v` (along shoreline) so breaking waves never form perpendicular stripes.
+    pub fn upload_clamped_u_repeat_v_image(
+        &mut self,
+        images: &mut Assets<Image>,
+        surface: RgbaSurface,
+    ) -> Handle<Image> {
+        let mut img = image_with_mipmaps(&surface.rgba, surface.width, surface.height, false, 8);
+        img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::ClampToEdge,
+            address_mode_v: ImageAddressMode::Repeat,
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            mipmap_filter: ImageFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..default()
+        });
+        let handle = images.add(img);
+        self.owned_images.push(handle.clone());
+        handle
+    }
+
     pub fn textured(
         &mut self,
         images: &mut Assets<Image>,
