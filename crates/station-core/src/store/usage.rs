@@ -10,7 +10,7 @@ const CHUNK_BYTES: usize = 1024 * 1024;
 const MAX_CACHED_FILES: usize = 128;
 const MAX_SEEN_PER_FILE: usize = 400;
 
-fn price_of(model: &str) -> Option<(f64, f64, f64)> {
+pub(crate) fn price_of(model: &str) -> Option<(f64, f64, f64)> {
     let m = model.to_ascii_lowercase();
     if m.contains("fable-5-1") || m.contains("mythos-5-1") {
         Some((10.0, 50.0, 0.25))
