@@ -468,8 +468,8 @@ struct FacadeStyle {
 const FACADE_STYLES: [FacadeStyle; 4] = [
     FacadeStyle {
         win: [0.05, 0.30, 0.95, 0.95],
-        glass_top: "#B8D3E0",
-        glass_bot: "#2A4458",
+        glass_top: "#C8E1EE",
+        glass_bot: "#486B84",
         wall: "#DCE3E8",
         frame: None,
         strips: true,
@@ -478,8 +478,8 @@ const FACADE_STYLES: [FacadeStyle; 4] = [
     },
     FacadeStyle {
         win: [0.28, 0.33, 0.72, 0.84],
-        glass_top: "#9EB3C4",
-        glass_bot: "#232D38",
+        glass_top: "#B8D0E0",
+        glass_bot: "#435E73",
         wall: "#F4F1EB",
         frame: Some("#FFFFFF"),
         strips: false,
@@ -488,8 +488,8 @@ const FACADE_STYLES: [FacadeStyle; 4] = [
     },
     FacadeStyle {
         win: [0.25, 0.30, 0.75, 0.80],
-        glass_top: "#94A9BA",
-        glass_bot: "#1F252C",
+        glass_top: "#B2C9DA",
+        glass_bot: "#3E5569",
         wall: "#FFFFFF",
         frame: Some("#E9E2D6"),
         strips: false,
@@ -498,8 +498,8 @@ const FACADE_STYLES: [FacadeStyle; 4] = [
     },
     FacadeStyle {
         win: [0.12, 0.30, 0.88, 0.88],
-        glass_top: "#AFC6D6",
-        glass_bot: "#263441",
+        glass_top: "#BED7E6",
+        glass_bot: "#466278",
         wall: "#EFEFEF",
         frame: None,
         strips: false,
@@ -507,6 +507,40 @@ const FACADE_STYLES: [FacadeStyle; 4] = [
         balcony: true,
     },
 ];
+
+/// Daytime slate-sky glass facade tile (style 0) used across glass curtain-wall towers.
+pub fn draw_day_building_facade_atlas() -> RgbaSurface {
+    draw_facade_day_tile(0)
+}
+
+/// Computes average linear BT.709 luminance across daytime glass window panes (`[0.05..0.95, 0.30..0.95]`).
+pub fn sample_window_pane_luma(surf: &RgbaSurface) -> f32 {
+    let srgb_to_lin = |c: u8| -> f32 {
+        let s = c as f32 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let x0 = ((0.08 * surf.width as f32).round() as u32).min(surf.width.saturating_sub(1));
+    let x1 = ((0.92 * surf.width as f32).round() as u32).min(surf.width);
+    let y0 = ((0.06 * surf.height as f32).round() as u32).min(surf.height.saturating_sub(1));
+    let y1 = ((0.68 * surf.height as f32).round() as u32).min(surf.height);
+    let mut sum = 0.0_f64;
+    let mut count = 0u64;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let idx = ((y * surf.width + x) * 4) as usize;
+            let l = 0.2126 * srgb_to_lin(surf.rgba[idx])
+                + 0.7152 * srgb_to_lin(surf.rgba[idx + 1])
+                + 0.0722 * srgb_to_lin(surf.rgba[idx + 2]);
+            sum += l as f64;
+            count += 1;
+        }
+    }
+    if count == 0 { 0.0 } else { (sum / count as f64) as f32 }
+}
 
 /// Exact Oracle `city.js:41-60` 64×64 one-floor, one-bay daytime facade module.
 pub fn draw_facade_day_tile(style: usize) -> RgbaSurface {
@@ -531,6 +565,14 @@ pub fn draw_facade_day_tile(style: usize) -> RgbaSurface {
     let wh = fy(y0) - fy(y1);
     let wx = fx(x0);
     let ww = fx(x1) - fx(x0);
+    let top_rgba = hex(st.glass_top);
+    let bot_rgba = hex(st.glass_bot);
+    let mid_rgba = [
+        ((top_rgba[0] as u16 + bot_rgba[0] as u16) / 2) as u8,
+        ((top_rgba[1] as u16 + bot_rgba[1] as u16) / 2) as u8,
+        ((top_rgba[2] as u16 + bot_rgba[2] as u16) / 2) as u8,
+        255,
+    ];
     c.linear_gradient_rect(
         wx,
         wy,
@@ -538,11 +580,7 @@ pub fn draw_facade_day_tile(style: usize) -> RgbaSurface {
         wh,
         (0.0, wy),
         (0.0, wy + wh),
-        &[
-            (0.0, hex(st.glass_top)),
-            (0.45, hex(st.glass_bot)),
-            (1.0, hex(st.glass_bot)),
-        ],
+        &[(0.0, top_rgba), (0.60, mid_rgba), (1.0, bot_rgba)],
     );
     if let Some(frame_hex) = st.frame {
         let fc = hex(frame_hex);
@@ -561,10 +599,11 @@ pub fn draw_facade_day_tile(style: usize) -> RgbaSurface {
     c.into_surface()
 }
 
-/// Compact Oracle `city.js:62-80` 256×512 (16×32 bay) night-lit building window emissive atlas.
+/// Full-res `city.js:62-80` 512×1024 (16×32 bay, 32×32px cell) night-lit building window emissive atlas
+/// reserving cell `(col=0, r=31)` pure black (`#000000`) so roof-cap `cap_uv1` never glows at night.
 pub fn draw_facade_night_atlas(style: usize) -> RgbaSurface {
     let st = &FACADE_STYLES[style % FACADE_STYLES.len()];
-    let mut c = Canvas2d::new(256, 512);
+    let mut c = Canvas2d::new(512, 1024);
     c.fill(hex("#000000"));
     let [x0, y0, x1, y1] = st.win;
     let mut seed = 91_731u32.wrapping_add((style as u32).wrapping_mul(17_389));
@@ -579,6 +618,11 @@ pub fn draw_facade_night_atlas(style: usize) -> RgbaSurface {
         };
         let mut run = 0u32;
         for col in 0..16u32 {
+            // Reserved roof-cap UV_1 anchor cell (`0.02/16, 0.02/32`) must stay unlit black
+            if col == 0 && r == 31 {
+                run = 0;
+                continue;
+            }
             let mut on = lcg_next(&mut seed) < p;
             if st.strips {
                 if run > 0 {
@@ -612,13 +656,13 @@ pub fn draw_facade_night_atlas(style: usize) -> RgbaSurface {
                 (base[2] as f32 * alpha) as u8,
                 255,
             ];
-            let cx = (col * 16) as f32;
-            let cy = ((31 - r) * 16) as f32;
+            let cx = (col * 32) as f32;
+            let cy = ((31 - r) * 32) as f32;
             c.fill_rect(
-                cx + x0 * 16.0,
-                cy + (1.0 - y1) * 16.0,
-                (x1 - x0) * 16.0,
-                (y1 - y0) * 16.0,
+                cx + x0 * 32.0,
+                cy + (1.0 - y1) * 32.0,
+                (x1 - x0) * 32.0,
+                (y1 - y0) * 32.0,
                 lit,
             );
         }
@@ -973,7 +1017,7 @@ mod tests {
             assert!(day.non_background_ratio(hex("#000000")) > 0.5);
 
             let night = draw_facade_night_atlas(style);
-            assert_eq!((night.width, night.height), (256, 512));
+            assert_eq!((night.width, night.height), (512, 1024));
             assert!(night.non_background_ratio(hex("#000000")) > 0.01);
         }
 
@@ -996,5 +1040,18 @@ mod tests {
         let cd_atlas = draw_traffic_countdown_atlas();
         assert_eq!((cd_atlas.width, cd_atlas.height), (512, 192));
         assert!(cd_atlas.non_background_ratio(hex("#050505")) > 0.08);
+    }
+
+    #[test]
+    fn day_windows_are_blue_slate_not_crushed_black_and_night_atlas_is_512x1024_with_dark_roof_strip() {
+        let facade = draw_day_building_facade_atlas();
+        let avg_luma = sample_window_pane_luma(&facade);
+        assert!(
+            avg_luma > 0.22,
+            "daytime window glass luma ({avg_luma}) must reflect sky slate, not crush to black"
+        );
+        let night = draw_facade_night_atlas(0);
+        assert_eq!((night.width, night.height), (512, 1024));
+        assert_eq!(&night.rgba[0..4], &[0, 0, 0, 255], "reserved roof-cap corner must stay unlit black");
     }
 }
