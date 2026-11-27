@@ -1271,6 +1271,7 @@ pub struct TrophySyncParams<'w, 's> {
 pub struct BoardLiveParams<'w, 's> {
     pub fonts: Option<ResMut<'w, SharedFontEngine>>,
     pub images: Option<ResMut<'w, Assets<Image>>>,
+    pub sfx: Option<ResMut<'w, crate::audio::SfxEngine>>,
     pub q_quota_scr: Query<'w, 's, &'static mut QuotaBoardScreen>,
     pub q_tests_scr: Query<'w, 's, &'static mut TestsBoardScreen>,
     pub q_lamps: Query<
@@ -1337,6 +1338,7 @@ pub fn update_workflow_life_system(
     >,
     mut boards: BoardLiveParams,
     mut trophy_sync: TrophySyncParams,
+    mut prev_incident: Local<bool>,
 ) {
     let dt = time.delta_secs().clamp(0.0, 0.25);
 
@@ -1422,6 +1424,12 @@ pub fn update_workflow_life_system(
     if let Some(inc) = incidents.as_deref_mut() {
         inc.sim_secs += dt;
         let active = inc.is_active();
+        if active && !*prev_incident
+            && let Some(eng) = boards.sfx.as_deref_mut()
+        {
+            eng.play_sfx(crate::audio::SfxKind::Siren);
+        }
+        *prev_incident = active;
         if let Some(l) = life.as_deref_mut() {
             l.incident_active = active;
         }

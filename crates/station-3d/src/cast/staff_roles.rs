@@ -450,6 +450,7 @@ pub fn step_staff_roles_system(
     chibi_cache: Option<Res<ChibiMeshCache>>,
     mut palette: Option<ResMut<WorldPalette>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut sfx: Option<ResMut<crate::audio::SfxEngine>>,
     live_workers_q: Query<&LiveSessionWorker, Without<OfficeStaffNpc>>,
     mut staff_q: Query<(
         Entity,
@@ -618,6 +619,9 @@ pub fn step_staff_roles_system(
                             npc.round_step = 2;
                             npc.dwell_secs = 1.8;
                             state.hr_clock_in_count += 1;
+                            if let Some(eng) = sfx.as_deref_mut() {
+                                eng.play_sfx(crate::audio::SfxKind::Beep);
+                            }
                         }
                     } else {
                         npc.round_step = 0;

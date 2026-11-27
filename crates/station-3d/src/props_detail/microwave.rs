@@ -690,6 +690,7 @@ pub struct MicrowaveLiveParams<'w, 's> {
     fonts: Option<ResMut<'w, SharedFontEngine>>,
     images: Option<ResMut<'w, Assets<Image>>>,
     steam_mats: Option<ResMut<'w, Assets<CupSteamMaterial>>>,
+    sfx: Option<ResMut<'w, crate::audio::SfxEngine>>,
     lids: Query<
         'w,
         's,
@@ -807,6 +808,9 @@ pub fn animate_microwaves_system(
                 o.stage = MicrowaveStage::Done;
                 o.time_left = 0.0;
                 o.open_goal = 1.0;
+                if let Some(eng) = aux.sfx.as_deref_mut() {
+                    eng.play_sfx(crate::audio::SfxKind::Micro);
+                }
             }
         } else {
             o.smell = (o.smell - dt / 45.0).max(0.0);

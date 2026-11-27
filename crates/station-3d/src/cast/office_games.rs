@@ -269,6 +269,7 @@ pub fn step_office_games_system(
     mut palette: Option<ResMut<WorldPalette>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     mut prop_ev: EventReader<PropActivated>,
+    mut sfx: Option<ResMut<crate::audio::SfxEngine>>,
     mut workers_q: Query<
         (
             Entity,
@@ -570,6 +571,10 @@ pub fn step_office_games_system(
         state.karaoke_stage = KaraokeStage::Singing;
         state.karaoke_elapsed = 0.0;
     } else if state.karaoke_stage == KaraokeStage::Singing {
+        let song = &KARAOKE_SONGS[state.karaoke_song_index % KARAOKE_SONGS.len()];
+        if let Some(eng) = sfx.as_deref_mut() {
+            eng.play_karaoke_phrase(song, state.karaoke_elapsed, false);
+        }
         state.karaoke_elapsed += dt;
         if state.karaoke_elapsed >= 4.0 {
             let seed = clock
@@ -581,6 +586,9 @@ pub fn step_office_games_system(
             state.karaoke_songs_sung += 1;
             state.karaoke_stage = KaraokeStage::Scored;
             state.karaoke_elapsed = 0.0;
+            if let Some(eng) = sfx.as_deref_mut() {
+                eng.play_sfx(crate::audio::SfxKind::Clap);
+            }
         }
     } else if state.karaoke_stage == KaraokeStage::Scored {
         state.karaoke_elapsed += dt;

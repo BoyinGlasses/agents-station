@@ -714,6 +714,7 @@ pub fn update_drill_and_lift_system(
     replay: Option<Res<ReplayState>>,
     nav: Option<Res<NavGraph>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut sfx: Option<ResMut<crate::audio::SfxEngine>>,
     mut q: DrillLiftQueries,
 ) {
     let dt = time.delta_secs().clamp(0.0, 0.25);
@@ -748,6 +749,9 @@ pub fn update_drill_and_lift_system(
                     // One-shot evacuation dispatch (zero per-frame Dijkstra allocations)
                     if !d.evac_dispatched {
                         d.evac_dispatched = true;
+                        if let Some(eng) = sfx.as_deref_mut() {
+                            eng.play_sfx(crate::audio::SfxKind::Alarm);
+                        }
                         if let Some(graph) = nav.as_deref() {
                             if let Some(spot) = graph.desk_spot(0) {
                                 let path = compute_evacuation_path(graph, spot.pos);

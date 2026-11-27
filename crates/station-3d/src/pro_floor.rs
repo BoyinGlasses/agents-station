@@ -1216,9 +1216,11 @@ pub fn sync_restroom_stalls_system(
     mut stalls_q: Query<&mut RestroomStall>,
     mut tf_q: Query<&mut Transform>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut sfx: Option<ResMut<crate::audio::SfxEngine>>,
 ) {
     let dt = time.delta_secs().clamp(0.0, 0.1);
     for mut stall in &mut stalls_q {
+        let was_occupied = stall.occupied;
         let zc = 5.45 + stall.index as f32 * 1.3 + 0.65;
         let worker_in_stall = workers_q.iter().any(|(chibi, walker_opt)| {
             !walker_opt.is_some_and(|w| w.is_walking())
@@ -1231,6 +1233,11 @@ pub fn sync_restroom_stalls_system(
         } else if stall.worker_occupied {
             stall.occupied = false;
             stall.worker_occupied = false;
+        }
+        if was_occupied && !stall.occupied
+            && let Some(eng) = sfx.as_deref_mut()
+        {
+            eng.play_sfx(crate::audio::SfxKind::Water);
         }
 
         let target = if stall.occupied { 0.0_f32 } else { 1.0_f32 };

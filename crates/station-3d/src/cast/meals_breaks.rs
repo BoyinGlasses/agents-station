@@ -214,6 +214,7 @@ pub fn step_meals_breaks_system(
     mut palette: Option<ResMut<WorldPalette>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     mut prop_ev: EventReader<PropActivated>,
+    mut sfx: Option<ResMut<crate::audio::SfxEngine>>,
     mut workers_q: Query<
         (
             Entity,
@@ -446,6 +447,9 @@ pub fn step_meals_breaks_system(
                         routine.stage = 1;
                         routine.dwell_secs = 5.0;
                         routine.desired_prop = Some(prop);
+                        if let Some(eng) = sfx.as_deref_mut() {
+                            eng.play_sfx(crate::audio::SfxKind::Brew);
+                        }
                     } else {
                         state.breaks_served += 1;
                         send_home(
@@ -504,6 +508,11 @@ pub fn step_meals_breaks_system(
                 if !walker.is_walking() && routine.dwell_secs <= 0.0 {
                     if routine.slot == ErrandKind::Shredder as u8 {
                         trigger_shredder = true;
+                    } else if (routine.slot == ErrandKind::WaterCooler as u8
+                        || routine.slot == ErrandKind::PlantWater as u8)
+                        && let Some(eng) = sfx.as_deref_mut()
+                    {
+                        eng.play_sfx(crate::audio::SfxKind::Water);
                     }
                     state.errands_completed += 1;
                     send_home(

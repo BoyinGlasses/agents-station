@@ -142,6 +142,7 @@ pub fn step_street_outings_system(
     chibi_cache: Option<Res<ChibiMeshCache>>,
     mut palette: Option<ResMut<WorldPalette>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut sfx: Option<ResMut<crate::audio::SfxEngine>>,
     mut workers_q: Query<
         (
             Entity,
@@ -314,6 +315,11 @@ pub fn step_street_outings_system(
                     if routine.stage == 0 {
                         routine.stage = 1;
                         routine.dwell_secs = 4.0;
+                        if state.outing_shop == Some(OutingShopKind::Mixue)
+                            && let Some(eng) = sfx.as_deref_mut()
+                        {
+                            eng.play_sfx(crate::audio::SfxKind::Mixue);
+                        }
                     } else {
                         state.outings_completed += 1;
                         send_home(
@@ -407,6 +413,11 @@ pub fn step_street_outings_system(
                     if routine.stage == 0 {
                         routine.stage = 1;
                         routine.dwell_secs = 4.0;
+                        if state.outing_shop == Some(OutingShopKind::Mixue)
+                            && let Some(eng) = sfx.as_deref_mut()
+                        {
+                            eng.play_sfx(crate::audio::SfxKind::Mixue);
+                        }
                     } else {
                         state.evswap_completed += 1;
                         send_home(
@@ -531,6 +542,9 @@ pub fn step_street_outings_system(
                     state.photobooth_flashes_fired =
                         state.photobooth_flashes_fired.saturating_add(1);
                     state.photobooth_flash_intensity = 1.0;
+                    if let Some(eng) = sfx.as_deref_mut() {
+                        eng.play_sfx(crate::audio::SfxKind::Shutter);
+                    }
                     if state.photobooth_flashes_fired >= 4 {
                         state.photobooth_stage = PhotoboothStage::Printed;
                         state.photobooth_strips_printed += 1;
