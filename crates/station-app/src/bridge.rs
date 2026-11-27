@@ -6739,11 +6739,12 @@ fn drive_pending_photo_capture(
 
 fn timelapse_dimensions(shape: ClipShape) -> (u32, u32) {
     match shape {
-        ClipShape::Square => (360, 360),
-        ClipShape::Tall => (360, 640),
+        ClipShape::Square => (1080, 1080),
+        ClipShape::Tall => (1080, 1920),
     }
 }
 
+#[cfg(not(windows))]
 fn write_timelapse_wav_if_enabled(path: &std::path::Path) -> bool {
     let wav = crate::clip_music::generate_lofi_wav(15.0, station_3d::audio::SAMPLE_RATE);
     let ok = std::fs::write(path, &wav).is_ok();
@@ -6751,6 +6752,140 @@ fn write_timelapse_wav_if_enabled(path: &std::path::Path) -> bool {
     ok
 }
 
+fn paint_timelapse_overlay_frame(
+    w: u32,
+    h: u32,
+    frame_idx: u32,
+    total_frames: u32,
+    sessions_count: usize,
+    fonts: &mut station_canvas2d::FontEngine,
+) -> Vec<u8> {
+    let mut c = station_canvas2d::Canvas2d::new(w, h);
+    let prog = (frame_idx as f32 / total_frames.saturating_sub(1).max(1) as f32).clamp(0.0, 1.0);
+    let is_intro = prog < 0.2;
+    let is_outro = prog >= 0.82;
+    let dusk = prog >= 0.66;
+
+    let top = if dusk {
+        station_canvas2d::hex("#0D1322")
+    } else {
+        station_canvas2d::hex("#1C2B48")
+    };
+    let bot = if dusk {
+        station_canvas2d::hex("#080C15")
+    } else {
+        station_canvas2d::hex("#121A2C")
+    };
+    c.linear_gradient_rect(
+        0.0,
+        0.0,
+        w as f32,
+        h as f32,
+        (0.0, 0.0),
+        (0.0, h as f32),
+        &[(0.0, top), (1.0, bot)],
+    );
+
+    // Architectural desk grid silhouette moving smoothly across camera orbit
+    let theta = prog * std::f32::consts::TAU * 0.35;
+    let cx0 = w as f32 * 0.5 + theta.cos() * (w as f32 * 0.08);
+    let cy0 = h as f32 * 0.52 + theta.sin() * (h as f32 * 0.04);
+    for row in 0..3 {
+        for col in 0..3 {
+            let bx = cx0 + (col as f32 - 1.0) * (w as f32 * 0.19);
+            let by = cy0 + (row as f32 - 1.0) * (h as f32 * 0.14);
+            c.round_rect(
+                bx - 48.0,
+                by - 24.0,
+                96.0,
+                48.0,
+                10.0,
+                if dusk { [34, 46, 70, 230] } else { [54, 72, 102, 235] },
+            );
+            c.fill_circle(bx, by - 4.0, 14.0, station_canvas2d::hex("#EF8A5F"));
+        }
+    }
+
+    let hour = 8 + (prog * 15.0).round() as u32;
+    let clock = format!("{hour:02}:00");
+    c.round_rect(28.0, 28.0, 140.0, 44.0, 22.0, [14, 19, 27, 220]);
+    fonts.draw_text(
+        &mut c,
+        &clock,
+        98.0,
+        38.0,
+        24.0,
+        station_canvas2d::hex("#FFD166"),
+        station_canvas2d::TextAlign::Center,
+        None,
+        true,
+        true,
+    );
+
+    let caption = if is_intro {
+        format!("Agents Station · {sessions_count} sessions")
+    } else if is_outro {
+        "Agents Station · Day in review".to_owned()
+    } else {
+        format!("Agents Station · Live Timelapse ({sessions_count})")
+    };
+    c.round_rect(
+        w as f32 * 0.5 - 240.0,
+        h as f32 - 86.0,
+        480.0,
+        48.0,
+        14.0,
+        [14, 19, 27, 210],
+    );
+    fonts.draw_text(
+        &mut c,
+        &caption,
+        w as f32 * 0.5,
+        h as f32 - 72.0,
+        20.0,
+        station_canvas2d::hex("#E8ECF4"),
+        station_canvas2d::TextAlign::Center,
+        Some(w as f32 - 48.0),
+        true,
+        false,
+    );
+    c.into_surface().rgba
+}
+
+/// Encodes a clean H.264+AAC MP4 timelapse on Windows (zero external binaries).
+pub fn export_headless_timelapse_mp4(
+    mp4_path: &std::path::Path,
+    shape: ClipShape,
+    music: bool,
+    sessions_count: usize,
+    total_frames: u32,
+    assets_dir: &std::path::Path,
+) -> anyhow::Result<()> {
+    let (w, h) = timelapse_dimensions(shape);
+    let mut fonts = station_canvas2d::FontEngine::from_assets_dir(assets_dir);
+    let mut enc = crate::mp4_mux::MfMp4Encoder::create(
+        mp4_path,
+        w,
+        h,
+        30,
+        station_3d::audio::SAMPLE_RATE,
+    )?;
+    for f in 0..total_frames.max(1) {
+        let rgba = paint_timelapse_overlay_frame(w, h, f, total_frames, sessions_count, &mut fonts);
+        enc.write_rgba_frame(&rgba, f as u64)?;
+    }
+    let dur_secs = (total_frames.max(1) as f32 / 30.0).max(0.5);
+    let pcm = if music {
+        crate::clip_music::synthesize_lofi_stereo_48k(dur_secs, 7)
+    } else {
+        vec![0i16; (dur_secs * 48_000.0).round() as usize * 2]
+    };
+    enc.write_audio_pcm_i16(&pcm, 0)?;
+    enc.finish()?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
 fn write_headless_timelapse_gif(
     gif_path: &std::path::Path,
     shape: ClipShape,
@@ -6776,60 +6911,8 @@ fn write_headless_timelapse_gif(
 
     const FRAMES: u32 = 15;
     for f in 0..FRAMES {
-        let mut c = station_canvas2d::Canvas2d::new(w, h);
-        let dusk = f >= 10;
-        let top = if dusk {
-            station_canvas2d::hex("#101628")
-        } else {
-            station_canvas2d::hex("#1C2740")
-        };
-        let bot = if dusk {
-            station_canvas2d::hex("#0A0E19")
-        } else {
-            station_canvas2d::hex("#121A2C")
-        };
-        c.linear_gradient_rect(
-            0.0,
-            0.0,
-            w as f32,
-            h as f32,
-            (0.0, 0.0),
-            (0.0, h as f32),
-            &[(0.0, top), (1.0, bot)],
-        );
-        let prog = f as f32 / (FRAMES - 1) as f32;
-        let hour = 8 + (prog * 15.0).round() as u32;
-        let clock = format!("{hour:02}:00");
-        c.round_rect(14.0, 14.0, 88.0, 30.0, 15.0, [14, 19, 27, 200]);
-        fonts.draw_text(
-            &mut c,
-            &clock,
-            58.0,
-            19.0,
-            16.0,
-            station_canvas2d::hex("#FFD166"),
-            station_canvas2d::TextAlign::Center,
-            None,
-            true,
-            true,
-        );
-        let cx = w as f32 * (0.2 + 0.6 * prog);
-        let cy = h as f32 * 0.55;
-        c.fill_circle(cx, cy, 26.0, station_canvas2d::hex("#EF8A5F"));
-        fonts.draw_text(
-            &mut c,
-            &format!("Agents Station · {}", ui.sessions.len()),
-            w as f32 * 0.5,
-            h as f32 - 34.0,
-            14.0,
-            station_canvas2d::hex("#E8ECF4"),
-            station_canvas2d::TextAlign::Center,
-            Some(w as f32 - 24.0),
-            true,
-            false,
-        );
-        let surf = c.into_surface();
-        let Some(rgba) = image::RgbaImage::from_raw(surf.width, surf.height, surf.rgba) else {
+        let rgba_raw = paint_timelapse_overlay_frame(w, h, f, FRAMES, ui.sessions.len(), fonts);
+        let Some(rgba) = image::RgbaImage::from_raw(w, h, rgba_raw) else {
             return false;
         };
         let frame = image::Frame::from_parts(
@@ -6845,6 +6928,70 @@ fn write_headless_timelapse_gif(
     true
 }
 
+#[cfg(windows)]
+fn spawn_timelapse_encoder_worker(
+    shape: ClipShape,
+    music: bool,
+    mp4_path: PathBuf,
+    _wav_path: Option<PathBuf>,
+    title: String,
+    toast_tx: mpsc::Sender<(String, String)>,
+    cancel_flag: Arc<std::sync::atomic::AtomicBool>,
+) -> Option<std::sync::mpsc::SyncSender<Image>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Image>(2);
+    let (tw, th) = timelapse_dimensions(shape);
+    std::thread::Builder::new()
+        .name("station-timelapse-mp4-encoder".to_owned())
+        .spawn(move || {
+            let Ok(mut enc) = crate::mp4_mux::MfMp4Encoder::create(
+                &mp4_path,
+                tw,
+                th,
+                30,
+                station_3d::audio::SAMPLE_RATE,
+            ) else {
+                return;
+            };
+            let mut frame_idx = 0u64;
+            for raw_img in rx {
+                if cancel_flag.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
+                if let Ok(dyn_img) = raw_img.try_into_dynamic() {
+                    let resized =
+                        dyn_img.resize_to_fill(tw, th, image::imageops::FilterType::Triangle);
+                    let rgba = resized.to_rgba8();
+                    let _ = enc.write_rgba_frame(rgba.as_raw(), frame_idx);
+                    frame_idx += 1;
+                }
+            }
+            if cancel_flag.load(std::sync::atomic::Ordering::Acquire) {
+                drop(enc);
+                let _ = std::fs::remove_file(&mp4_path);
+                return;
+            }
+            let dur_secs = (frame_idx.max(1) as f32 / 30.0).max(0.5);
+            let pcm = if music {
+                crate::clip_music::synthesize_lofi_stereo_48k(dur_secs, 7)
+            } else {
+                vec![0i16; (dur_secs * 48_000.0).round() as usize * 2]
+            };
+            let _ = enc.write_audio_pcm_i16(&pcm, 0);
+            let ok = enc.finish().is_ok();
+            if ok {
+                let name = mp4_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("timelapse.mp4")
+                    .to_owned();
+                let _ = toast_tx.try_send((title, format!("shots/{name}")));
+            }
+        })
+        .ok()?;
+    Some(tx)
+}
+
+#[cfg(not(windows))]
 fn spawn_timelapse_encoder_worker(
     shape: ClipShape,
     music: bool,
@@ -6910,13 +7057,15 @@ fn drive_pending_timelapse_capture(
     time: Res<Time>,
     mut ui: ResMut<UiState>,
     mut pending: ResMut<PendingTimelapseCapture>,
+    mut rig: Option<ResMut<station_3d::camera::CameraRig>>,
+    mut lighting: Option<ResMut<station_3d::lights::LightingState>>,
 ) {
     let Some(job) = pending.0.as_mut() else {
         return;
     };
 
     if job.captured_frames >= job.total_frames {
-        // Dropping `frame_tx` closes the bounded channel so the encoder thread flushes GIF + WAV cleanly.
+        // Dropping `frame_tx` closes the bounded channel so the MP4 encoder flushes cleanly.
         let _ = pending.0.take();
         ui.timelapse_recording = false;
         ui.timelapse_progress = 1.0;
@@ -6935,7 +7084,13 @@ fn drive_pending_timelapse_capture(
     };
     job.elapsed_since_last = 0.0;
     job.captured_frames += 1;
-    let frac = (job.captured_frames as f32 / job.total_frames as f32).clamp(0.0, 1.0);
+    let frac = (job.captured_frames as f32 / job.total_frames.max(1) as f32).clamp(0.0, 1.0);
+    if let Some(r) = rig.as_deref_mut() {
+        r.yaw += 0.012;
+    }
+    if let Some(l) = lighting.as_deref_mut() {
+        l.night = frac >= 0.66;
+    }
     ui.timelapse_progress = frac;
     ui.timelapse_elapsed_sec = (frac * 15.0).round() as u32;
 
@@ -6946,9 +7101,51 @@ fn drive_pending_timelapse_capture(
         });
 }
 
+fn load_or_render_wrapped_hero_shot(
+    shots_dir: &std::path::Path,
+    assets_dir: &std::path::Path,
+    sessions_count: usize,
+) -> Option<station_canvas2d::RgbaSurface> {
+    if let Ok(entries) = std::fs::read_dir(shots_dir) {
+        let mut latest: Option<(std::time::SystemTime, PathBuf)> = None;
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.starts_with("shot-") && n.ends_with(".png"))
+                && let Ok(meta) = entry.metadata()
+                && let Ok(mod_t) = meta.modified()
+                && latest.as_ref().is_none_or(|(bt, _)| mod_t > *bt)
+            {
+                latest = Some((mod_t, p));
+            }
+        }
+        if let Some((_, best_path)) = latest
+            && let Ok(img) = image::open(&best_path)
+        {
+            let resized = img.resize_to_fill(960, 470, image::imageops::FilterType::Triangle);
+            let rgba = resized.to_rgba8();
+            return Some(station_canvas2d::RgbaSurface {
+                width: 960,
+                height: 470,
+                rgba: rgba.into_raw(),
+            });
+        }
+    }
+    let mut fonts = station_canvas2d::FontEngine::from_assets_dir(assets_dir);
+    let rgba = paint_timelapse_overlay_frame(960, 470, 20, 60, sessions_count, &mut fonts);
+    Some(station_canvas2d::RgbaSurface {
+        width: 960,
+        height: 470,
+        rgba,
+    })
+}
+
 fn build_wrapped_card_input(
     ui: &UiState,
     i18n: &I18nStore,
+    shots_dir: Option<&std::path::Path>,
+    assets_dir: Option<&std::path::Path>,
 ) -> station_canvas2d::WrappedCardInput {
     let w = &ui.wrapped;
     let date_range = station_ui::drawers::modals::format_wrapped_date_range(w, i18n);
@@ -6967,6 +7164,10 @@ fn build_wrapped_card_input(
     );
     let highlights =
         station_ui::drawers::modals::format_wrapped_highlights(w, ui.streamer_mode, i18n);
+    let office_shot = match (shots_dir, assets_dir) {
+        (Some(sd), Some(ad)) => load_or_render_wrapped_hero_shot(sd, ad, w.sessions as usize),
+        _ => None,
+    };
 
     station_canvas2d::WrappedCardInput {
         brand_title: "Agents Station".to_owned(),
@@ -6983,7 +7184,7 @@ fn build_wrapped_card_input(
         ],
         highlights,
         footer: i18n.tr("wrapped.footer"),
-        office_shot: None,
+        office_shot,
     }
 }
 
@@ -8799,10 +9000,11 @@ fn process_ui_actions(
                     ClipShape::Tall => "9x16",
                 };
                 let ts = now_ms();
-                let gif_name = format!("timelapse-15s-{shape_tag}-{ts}.gif");
-                let gif_path = shots_dir.join(&gif_name);
+                let ext = if cfg!(windows) { "mp4" } else { "gif" };
+                let out_name = format!("timelapse-15s-{shape_tag}-{ts}.{ext}");
+                let out_path = shots_dir.join(&out_name);
                 let wav_name = format!("timelapse-15s-{shape_tag}-{ts}.wav");
-                let wav_path = music.then(|| shots_dir.join(&wav_name));
+                let wav_path = (!cfg!(windows) && music).then(|| shots_dir.join(&wav_name));
 
                 if !aux.primary_win_q.is_empty()
                     && let Some(pending_tl) = aux.pending_timelapse.as_deref_mut()
@@ -8811,7 +9013,7 @@ fn process_ui_actions(
                     if let Some(frame_tx) = spawn_timelapse_encoder_worker(
                         shape,
                         music,
-                        gif_path,
+                        out_path,
                         wav_path,
                         i18n.tr("ui.clip.button"),
                         bridge.toast_tx.clone(),
@@ -8821,29 +9023,44 @@ fn process_ui_actions(
                         ui.timelapse_progress = 0.0;
                         ui.timelapse_elapsed_sec = 0;
                         pending_tl.0 = Some(PendingTimelapseJob {
-                            total_frames: 15,
+                            total_frames: if cfg!(windows) { 450 } else { 15 },
                             captured_frames: 0,
-                            frame_interval_sec: 1.0,
-                            elapsed_since_last: 1.0,
+                            frame_interval_sec: if cfg!(windows) { 1.0 / 30.0 } else { 1.0 },
+                            elapsed_since_last: if cfg!(windows) { 1.0 / 30.0 } else { 1.0 },
                             frame_tx: Some(frame_tx),
                             cancel_flag,
                         });
                     }
                 } else {
-                    let gif_ok = write_headless_timelapse_gif(
-                        &gif_path,
+                    #[cfg(windows)]
+                    let detail = match export_headless_timelapse_mp4(
+                        &out_path,
                         shape,
-                        &ui,
-                        world_params.shared_fonts.as_deref_mut(),
+                        music,
+                        ui.sessions.len(),
+                        60,
                         &bridge.assets_dir,
-                    );
-                    let wav_ok = wav_path
-                        .as_deref()
-                        .is_some_and(write_timelapse_wav_if_enabled);
-                    let detail = if gif_ok && wav_ok {
-                        format!("shots/{gif_name} + shots/{wav_name}")
-                    } else {
-                        format!("shots/{gif_name}")
+                    ) {
+                        Ok(()) => format!("shots/{out_name}"),
+                        Err(_) => i18n.tr("ui.photo.failed"),
+                    };
+                    #[cfg(not(windows))]
+                    let detail = {
+                        let gif_ok = write_headless_timelapse_gif(
+                            &out_path,
+                            shape,
+                            &ui,
+                            world_params.shared_fonts.as_deref_mut(),
+                            &bridge.assets_dir,
+                        );
+                        let wav_ok = wav_path
+                            .as_deref()
+                            .is_some_and(write_timelapse_wav_if_enabled);
+                        if gif_ok && wav_ok {
+                            format!("shots/{out_name} + shots/{wav_name}")
+                        } else {
+                            format!("shots/{out_name}")
+                        }
                     };
                     ui.push_toast(i18n.tr("ui.clip.button"), detail);
                 }
@@ -9774,8 +9991,13 @@ fn process_ui_actions(
                 }
             },
             UiAction::ExportWrappedPng { copy_clipboard } => {
-                let input = build_wrapped_card_input(&ui, &i18n);
                 let shots_dir = bridge.data_dir.join("shots");
+                let input = build_wrapped_card_input(
+                    &ui,
+                    &i18n,
+                    Some(&shots_dir),
+                    Some(&bridge.assets_dir),
+                );
                 let assets_dir = bridge.assets_dir.clone();
                 let date_tag = sanitize_wrapped_date_tag(&ui.wrapped.to);
                 let toast_title = i18n.tr("ui.wrapped.title");
@@ -13890,20 +14112,36 @@ mod tests {
             .flatten()
             .map(|e| e.path())
             .collect();
-        let gif_file = files
-            .iter()
-            .find(|p| p.extension().and_then(|s| s.to_str()) == Some("gif"))
-            .expect("timelapse GIF must be written to data/shots/");
-        let gif_bytes = std::fs::read(gif_file).unwrap();
-        assert!(gif_bytes.starts_with(b"GIF89a") || gif_bytes.starts_with(b"GIF87a"));
+        #[cfg(windows)]
+        {
+            let mp4_file = files
+                .iter()
+                .find(|p| p.extension().and_then(|s| s.to_str()) == Some("mp4"))
+                .expect("timelapse MP4 must be written to data/shots/");
+            let mp4_bytes = std::fs::read(mp4_file).unwrap();
+            assert!(mp4_bytes.len() > 4096);
+            assert_eq!(&mp4_bytes[4..8], b"ftyp");
+            assert!(mp4_bytes.windows(4).any(|w| w == b"moov"));
+            assert!(mp4_bytes.windows(4).any(|w| w == b"avc1"));
+            assert!(mp4_bytes.windows(4).any(|w| w == b"mp4a"));
+        }
+        #[cfg(not(windows))]
+        {
+            let gif_file = files
+                .iter()
+                .find(|p| p.extension().and_then(|s| s.to_str()) == Some("gif"))
+                .expect("timelapse GIF must be written to data/shots/");
+            let gif_bytes = std::fs::read(gif_file).unwrap();
+            assert!(gif_bytes.starts_with(b"GIF89a") || gif_bytes.starts_with(b"GIF87a"));
 
-        let wav_file = files
-            .iter()
-            .find(|p| p.extension().and_then(|s| s.to_str()) == Some("wav"))
-            .expect("timelapse lo-fi WAV must be written to data/shots/");
-        let wav_bytes = std::fs::read(wav_file).unwrap();
-        assert_eq!(&wav_bytes[0..4], b"RIFF");
-        assert_eq!(&wav_bytes[8..12], b"WAVE");
+            let wav_file = files
+                .iter()
+                .find(|p| p.extension().and_then(|s| s.to_str()) == Some("wav"))
+                .expect("timelapse lo-fi WAV must be written to data/shots/");
+            let wav_bytes = std::fs::read(wav_file).unwrap();
+            assert_eq!(&wav_bytes[0..4], b"RIFF");
+            assert_eq!(&wav_bytes[8..12], b"WAVE");
+        }
     }
 
     #[test]

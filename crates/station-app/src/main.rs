@@ -675,6 +675,21 @@ fn main() -> anyhow::Result<()> {
         return run_tray_parent(&cli);
     }
 
+    if cli.capture_scene.as_deref() == Some("timelapse-mp4") {
+        let out_path = cli
+            .out
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("artifacts/timelapse-1080p.mp4"));
+        return bridge::export_headless_timelapse_mp4(
+            &out_path,
+            station_ui::state::ClipShape::Square,
+            true,
+            6,
+            90,
+            &resolve_assets_dir(),
+        );
+    }
+
     if cli.capture_scene.is_some() || is_gui {
         let mut app = build_gui_app(&cli);
         app.run();
