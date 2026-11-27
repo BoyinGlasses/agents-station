@@ -101,6 +101,7 @@ pub struct OfficeLifeState {
     pub weather_city: String,
     pub weather_code: Option<u32>,
     pub temp_c: Option<f32>,
+    pub cloud: f32,
     pub rain_intensity: f32,
     pub storm: bool,
     pub nap_active: bool,
@@ -117,6 +118,7 @@ impl Default for OfficeLifeState {
             weather_city: "hcm".to_owned(),
             weather_code: Some(1),
             temp_c: Some(31.0),
+            cloud: 0.0,
             rain_intensity: 0.0,
             storm: false,
             nap_active: false,
@@ -131,8 +133,24 @@ impl Default for OfficeLifeState {
 
 impl OfficeLifeState {
     pub fn apply_open_meteo(&mut self, code: u32, temp_c: f32) {
+        let inferred_cloud = if code >= 95 {
+            1.0
+        } else if (51..=82).contains(&code) || code == 45 || code == 48 {
+            0.85
+        } else if code == 3 {
+            0.9
+        } else if code == 1 || code == 2 {
+            0.35
+        } else {
+            0.0
+        };
+        self.apply_open_meteo_with_cloud(code, temp_c, inferred_cloud);
+    }
+
+    pub fn apply_open_meteo_with_cloud(&mut self, code: u32, temp_c: f32, cloud: f32) {
         self.weather_code = Some(code);
         self.temp_c = Some(temp_c);
+        self.cloud = cloud.clamp(0.0, 1.0);
         self.storm = code >= 95;
         self.rain_intensity = if code >= 95 {
             1.0

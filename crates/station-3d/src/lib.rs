@@ -139,6 +139,7 @@ fn register_office_runtime(
         .insert_resource(backdrop)
         .insert_resource(quality::OfficeQualityState::default())
         .insert_resource(lights::LightingState::new(night))
+        .insert_resource(lights::RoomLampOccupancyState::default())
         .insert_resource(life::OfficeLifeState::default())
         .insert_resource(demo::DemoSimState::default())
         .insert_resource(replay::ReplayState::default())
@@ -165,6 +166,7 @@ fn register_office_runtime(
             (
                 quality::sync_quality_system.before(lights::LightingSyncSet),
                 lights::sync_lighting_system.in_set(lights::LightingSyncSet),
+                lights::update_room_lamps_system.after(lights::LightingSyncSet),
                 desks::animate_desks_system,
                 furniture::animate_furniture_system,
                 props::animate_props_system.before(lights::LightingSyncSet),

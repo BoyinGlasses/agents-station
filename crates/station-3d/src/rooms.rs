@@ -597,7 +597,10 @@ fn spawn_terrace(
     let hq = spec.layout.is_hq();
     let slab_m = palette.mat(materials, "#2B3038", 0.85, 0.05);
     let metal_m = palette.mat(materials, "#2B2F36", 0.35, 0.65);
-    let bulb_m = palette.emissive(materials, "#EDE6D6", 0.85);
+    let bulb_m = palette.owned_emissive(materials, "#EDE6D6", 0.0);
+    if let Some(m) = materials.get_mut(&bulb_m) {
+        m.emissive = LinearRgba::BLACK;
+    }
 
     let (pos, sz, repeat) = if hq {
         (Vec3::new(3.4, -0.42, 10.1), Vec3::new(24.6, 0.3, 37.2), Vec2::new(14.0, 22.0))
@@ -657,7 +660,19 @@ fn spawn_terrace(
     };
     for (bx, bz) in bollards {
         spawn_cyl(commands, palette, metal_m.clone(), Vec3::new(bx, 0.0, bz), 0.2, 0.55);
-        spawn_cyl(commands, palette, bulb_m.clone(), Vec3::new(bx, 0.3, bz), 0.17, 0.08);
+        let bulb_ent = spawn_cyl(
+            commands,
+            palette,
+            bulb_m.clone(),
+            Vec3::new(bx, 0.3, bz),
+            0.17,
+            0.08,
+        );
+        commands.entity(bulb_ent).insert(crate::lights::NightOnlyBulb {
+            material: bulb_m.clone(),
+            off_color: crate::palette::srgb_hex("#EDE6D6"),
+            on_emissive: LinearRgba::new(3.4, 2.6, 1.45, 1.0),
+        });
     }
 
     // Corner planters with soil + trees/bushes (`terrace.js:57-61, 93-94`)

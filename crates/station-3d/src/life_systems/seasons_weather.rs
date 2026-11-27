@@ -24,6 +24,16 @@ pub struct WeatherVisualState {
     pub lightning_flash: f32,
     pub next_flash_at: f32,
     pub sim_secs: f32,
+    pub pending_thunder_at: Option<f32>,
+}
+
+/// Oracle double-pulse lightning profile matching `weather.js:74`.
+pub fn lightning_pulse_strength(flash_left: f32) -> f32 {
+    if flash_left > 0.22 || (flash_left > 0.08 && flash_left < 0.14) {
+        1.0
+    } else {
+        0.0
+    }
 }
 
 #[derive(Component, Debug, Clone, Copy)]
@@ -709,6 +719,7 @@ pub fn update_seasons_and_weather_system(
     life: Option<Res<OfficeLifeState>>,
     mut wx: Option<ResMut<WeatherVisualState>>,
     mut nav: Option<ResMut<NavGraph>>,
+    mut sfx: Option<ResMut<crate::audio::SfxEngine>>,
     mut q_rain: Query<
         (&RainDrop, &mut Transform, &mut Visibility),
         (
@@ -765,7 +776,18 @@ pub fn update_seasons_and_weather_system(
             }
             if w.sim_secs >= w.next_flash_at {
                 w.lightning_flash = 0.35;
-                w.next_flash_at = w.sim_secs + 12.0;
+                let seed = (w.sim_secs * 100.0) as u32;
+                let delay = 0.6 + 0.8 * hash_f32(seed);
+                w.pending_thunder_at = Some(w.sim_secs + delay);
+                w.next_flash_at = w.sim_secs + 8.0 + 14.0 * hash_f32(seed.wrapping_add(17));
+            }
+        }
+        if let Some(at) = w.pending_thunder_at
+            && w.sim_secs >= at
+        {
+            w.pending_thunder_at = None;
+            if let Some(ref mut audio) = sfx {
+                audio.play_sfx(crate::audio::SfxKind::Thunder);
             }
         }
         if w.lightning_flash > 0.0 {

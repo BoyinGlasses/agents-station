@@ -727,7 +727,10 @@ pub fn spawn_pro_floor(
     let pb_glass = palette.glass(materials, "#CFE3F2", 0.18);
     let pb_shelf = palette.mat(materials, "#B88A5E", 0.55, 0.0);
     let pb_stool = palette.mat(materials, "#E8742A", 0.9, 0.0);
-    let pb_light = palette.emissive(materials, "#EDE6D6", 0.9);
+    let pb_light = palette.owned_emissive(materials, "#EDE6D6", 0.0);
+    if let Some(m) = materials.get_mut(&pb_light) {
+        m.emissive = LinearRgba::BLACK;
+    }
     for (idx, pz) in [4.72_f32, 6.0].iter().enumerate() {
         let bx = -0.75_f32;
         let base_ent = spawn_box(commands, palette, metal.clone(), Vec3::new(bx, 0.04, *pz), Vec3::new(1.0, 0.08, 1.15));
@@ -742,7 +745,18 @@ pub fn spawn_pro_floor(
         spawn_cyl(commands, palette, metal.clone(), Vec3::new(bx + 0.5, 1.1, pz + 0.4), 0.032, 0.42);
         spawn_box(commands, palette, pb_shelf.clone(), Vec3::new(bx - 0.22, 0.98, *pz), Vec3::new(0.42, 0.04, 0.36));
         spawn_cyl(commands, palette, pb_stool.clone(), Vec3::new(bx + 0.05, 0.225, *pz), 0.32, 0.45);
-        spawn_box(commands, palette, pb_light.clone(), Vec3::new(bx, 2.13, *pz), Vec3::new(0.5, 0.03, 0.5));
+        let light_ent = spawn_box(
+            commands,
+            palette,
+            pb_light.clone(),
+            Vec3::new(bx, 2.13, *pz),
+            Vec3::new(0.5, 0.03, 0.5),
+        );
+        commands.entity(light_ent).insert(crate::lights::NightOnlyBulb {
+            material: pb_light.clone(),
+            off_color: crate::palette::srgb_hex("#EDE6D6"),
+            on_emissive: LinearRgba::new(2.2, 1.8, 1.25, 1.0),
+        });
     }
 
     // 4-drawer metallic filing cabinet (`pro/floor.js:316-318`)
