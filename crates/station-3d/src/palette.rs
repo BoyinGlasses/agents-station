@@ -30,6 +30,7 @@ pub struct WorldPalette {
     pub cabinet_rounded: Handle<Mesh>,
     pub planter_rounded: Handle<Mesh>,
     pub unit_rug_rounded: Handle<Mesh>,
+    pub trophy_meshes: [Handle<Mesh>; 5],
     materials: HashMap<MaterialKey, Handle<StandardMaterial>>,
     owned_meshes: Vec<Handle<Mesh>>,
     owned_materials: Vec<Handle<StandardMaterial>>,
@@ -143,6 +144,16 @@ impl WorldPalette {
             cabinet_rounded: meshes.add(rounded_box_mesh(3.0, 0.07, 0.84, 0.018, 2)),
             planter_rounded: meshes.add(rounded_box_mesh(1.0, 0.5, 1.0, 0.05, 2)),
             unit_rug_rounded: meshes.add(rug_mesh(1.0, 1.0, 0.08, 1.0)),
+            trophy_meshes: {
+                use crate::life_systems::workflow_life::{TrophyShape, build_trophy_mesh};
+                [
+                    meshes.add(build_trophy_mesh(TrophyShape::Cup)),
+                    meshes.add(build_trophy_mesh(TrophyShape::Star)),
+                    meshes.add(build_trophy_mesh(TrophyShape::Book)),
+                    meshes.add(build_trophy_mesh(TrophyShape::Rocket)),
+                    meshes.add(build_trophy_mesh(TrophyShape::Medal)),
+                ]
+            },
             materials: HashMap::new(),
             owned_meshes: Vec::new(),
             owned_materials: Vec::new(),
@@ -313,7 +324,7 @@ impl WorldPalette {
             metal_q: 25,
             emissive: false,
             unlit: false,
-            double_sided: false,
+            double_sided: true,
         };
         if let Some(h) = self.materials.get(&key) {
             return h.clone();
@@ -323,6 +334,44 @@ impl WorldPalette {
             alpha_mode: AlphaMode::Blend,
             perceptual_roughness: 0.08,
             metallic: 0.25,
+            cull_mode: None,
+            double_sided: true,
+            ..default()
+        });
+        self.materials.insert(key, h.clone());
+        h
+    }
+
+    /// Matte translucent frosted partition glass (`perceptual_roughness = 0.60`, `metallic = 0.0`).
+    pub fn frost_glass(
+        &mut self,
+        assets: &mut Assets<StandardMaterial>,
+        hex: &str,
+        alpha: f32,
+    ) -> Handle<StandardMaterial> {
+        let (r, g, b) = parse_hex_rgb(hex);
+        let a = (alpha.clamp(0.02, 0.98) * 255.0).round() as u8;
+        let key = MaterialKey {
+            r,
+            g,
+            b,
+            a,
+            rough_q: 60,
+            metal_q: 0,
+            emissive: false,
+            unlit: false,
+            double_sided: true,
+        };
+        if let Some(h) = self.materials.get(&key) {
+            return h.clone();
+        }
+        let h = assets.add(StandardMaterial {
+            base_color: Color::srgba_u8(r, g, b, a),
+            alpha_mode: AlphaMode::Blend,
+            perceptual_roughness: 0.60,
+            metallic: 0.0,
+            cull_mode: None,
+            double_sided: true,
             ..default()
         });
         self.materials.insert(key, h.clone());
@@ -712,6 +761,11 @@ impl WorldPalette {
             &self.cabinet_rounded,
             &self.planter_rounded,
             &self.unit_rug_rounded,
+            &self.trophy_meshes[0],
+            &self.trophy_meshes[1],
+            &self.trophy_meshes[2],
+            &self.trophy_meshes[3],
+            &self.trophy_meshes[4],
         ] {
             meshes.remove(h);
         }

@@ -11,7 +11,9 @@ use crate::life::OfficeLifeState;
 use crate::palette::{
     WorldEntity, WorldPalette, spawn_box_rot, spawn_cyl, spawn_cyl_rot, spawn_quad, spawn_sphere,
 };
+use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
+use bevy::render::mesh::{Indices, PrimitiveTopology};
 use station_canvas2d::boards_and_social::{PhotostripInput, StripPerson, draw_photostrip};
 use station_canvas2d::{Canvas2d, FontEngine, RgbaSurface, TextAlign, hex};
 use std::collections::HashMap;
@@ -382,9 +384,221 @@ pub struct TestLampLed {
     pub mat: Handle<StandardMaterial>,
 }
 
-#[derive(Component, Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrophyShape {
+    Cup = 0,
+    Star = 1,
+    Book = 2,
+    Rocket = 3,
+    Medal = 4,
+}
+
+pub fn trophy_shape_for_kind(kind: &str) -> TrophyShape {
+    match kind {
+        "star" => TrophyShape::Star,
+        "book" => TrophyShape::Book,
+        "rocket" => TrophyShape::Rocket,
+        "medal" => TrophyShape::Medal,
+        _ => TrophyShape::Cup,
+    }
+}
+
+fn push_mesh_box(
+    pos: &mut Vec<[f32; 3]>,
+    norm: &mut Vec<[f32; 3]>,
+    uv: &mut Vec<[f32; 2]>,
+    idx: &mut Vec<u32>,
+    xform: Mat4,
+    half: Vec3,
+) {
+    let corners = [
+        ([-1.0, -1.0, 1.0], [1.0, -1.0, 1.0], [1.0, 1.0, 1.0], [-1.0, 1.0, 1.0], [0.0, 0.0, 1.0]),
+        ([1.0, -1.0, -1.0], [-1.0, -1.0, -1.0], [-1.0, 1.0, -1.0], [1.0, 1.0, -1.0], [0.0, 0.0, -1.0]),
+        ([1.0, -1.0, 1.0], [1.0, -1.0, -1.0], [1.0, 1.0, -1.0], [1.0, 1.0, 1.0], [1.0, 0.0, 0.0]),
+        ([-1.0, -1.0, -1.0], [-1.0, -1.0, 1.0], [-1.0, 1.0, 1.0], [-1.0, 1.0, -1.0], [-1.0, 0.0, 0.0]),
+        ([-1.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, -1.0], [-1.0, 1.0, -1.0], [0.0, 1.0, 0.0]),
+        ([-1.0, -1.0, -1.0], [1.0, -1.0, -1.0], [1.0, -1.0, 1.0], [-1.0, -1.0, 1.0], [0.0, -1.0, 0.0]),
+    ];
+    let nmat = Mat3::from_mat4(xform).inverse().transpose();
+    for (p0, p1, p2, p3, n) in corners {
+        let base = pos.len() as u32;
+        let wn = (nmat * Vec3::from_array(n)).normalize_or_zero().to_array();
+        for (p, uvv) in [(p0, [0.0, 0.0]), (p1, [1.0, 0.0]), (p2, [1.0, 1.0]), (p3, [0.0, 1.0])] {
+            let wp = xform.transform_point3(Vec3::from_array(p) * half);
+            pos.push(wp.to_array());
+            norm.push(wn);
+            uv.push(uvv);
+        }
+        idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+fn push_mesh_cyl(
+    pos: &mut Vec<[f32; 3]>,
+    norm: &mut Vec<[f32; 3]>,
+    uv: &mut Vec<[f32; 2]>,
+    idx: &mut Vec<u32>,
+    xform: Mat4,
+    r_top: f32,
+    r_bot: f32,
+    height: f32,
+    segs: usize,
+) {
+    let nmat = Mat3::from_mat4(xform).inverse().transpose();
+    let hy = height * 0.5;
+    let base = pos.len() as u32;
+    let dy = r_bot - r_top;
+    for i in 0..=segs {
+        let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let (s, c) = a.sin_cos();
+        let sn = Vec3::new(c * height, dy, s * height).normalize_or_zero();
+        let wn = (nmat * sn).normalize_or_zero().to_array();
+        let u = i as f32 / segs as f32;
+        pos.push(xform.transform_point3(Vec3::new(c * r_bot, -hy, s * r_bot)).to_array());
+        norm.push(wn);
+        uv.push([u, 0.0]);
+        pos.push(xform.transform_point3(Vec3::new(c * r_top, hy, s * r_top)).to_array());
+        norm.push(wn);
+        uv.push([u, 1.0]);
+    }
+    for i in 0..segs {
+        let b0 = base + (i * 2) as u32;
+        idx.extend_from_slice(&[b0, b0 + 2, b0 + 1, b0 + 1, b0 + 2, b0 + 3]);
+    }
+    for (y, rr, ny) in [(hy, r_top, 1.0_f32), (-hy, r_bot, -1.0)] {
+        if rr <= 1e-4 {
+            continue;
+        }
+        let c_idx = pos.len() as u32;
+        let wn = (nmat * Vec3::new(0.0, ny, 0.0)).normalize_or_zero().to_array();
+        pos.push(xform.transform_point3(Vec3::new(0.0, y, 0.0)).to_array());
+        norm.push(wn);
+        uv.push([0.5, 0.5]);
+        for i in 0..segs {
+            let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+            let (s, c) = a.sin_cos();
+            pos.push(xform.transform_point3(Vec3::new(c * rr, y, s * rr)).to_array());
+            norm.push(wn);
+            uv.push([0.5 + c * 0.5, 0.5 + s * 0.5]);
+        }
+        for i in 0..segs {
+            let i0 = c_idx + 1 + i as u32;
+            let i1 = c_idx + 1 + ((i + 1) % segs) as u32;
+            if ny > 0.0 {
+                idx.extend_from_slice(&[c_idx, i1, i0]);
+            } else {
+                idx.extend_from_slice(&[c_idx, i0, i1]);
+            }
+        }
+    }
+}
+
+/// Builds one of the 5 sculpted Golden Oracle `trophies.js:28-46` figurine meshes
+/// (`Cup`, `Star`, `Book`, `Rocket`, `Medal`), sitting on `y = 0` and facing `+Z`.
+pub fn build_trophy_mesh(shape: TrophyShape) -> Mesh {
+    let mut pos = Vec::new();
+    let mut norm = Vec::new();
+    let mut uv = Vec::new();
+    let mut idx = Vec::new();
+
+    match shape {
+        TrophyShape::Cup => {
+            push_mesh_cyl(&mut pos, &mut norm, &mut uv, &mut idx, Mat4::from_translation(Vec3::new(0.0, 0.012, 0.0)), 0.036, 0.046, 0.024, 16);
+            push_mesh_cyl(&mut pos, &mut norm, &mut uv, &mut idx, Mat4::from_translation(Vec3::new(0.0, 0.055, 0.0)), 0.011, 0.015, 0.062, 12);
+            push_mesh_cyl(&mut pos, &mut norm, &mut uv, &mut idx, Mat4::from_translation(Vec3::new(0.0, 0.132, 0.0)), 0.064, 0.024, 0.095, 18);
+            for sx in [-1.0_f32, 1.0] {
+                push_mesh_box(&mut pos, &mut norm, &mut uv, &mut idx, Mat4::from_translation(Vec3::new(sx * 0.072, 0.145, 0.0)), Vec3::new(0.014, 0.034, 0.010));
+            }
+        }
+        TrophyShape::Star => {
+            push_mesh_cyl(&mut pos, &mut norm, &mut uv, &mut idx, Mat4::from_translation(Vec3::new(0.0, 0.045, 0.0)), 0.010, 0.016, 0.09, 10);
+            let cy = 0.145_f32;
+            let hz = 0.011_f32;
+            let mut ring = Vec::with_capacity(10);
+            for i in 0..10 {
+                let a = (i as f32 / 10.0) * std::f32::consts::TAU;
+                let r = if i % 2 == 0 { 0.062 } else { 0.027 };
+                ring.push((a.sin() * r, cy + a.cos() * r));
+            }
+            for (z, nz) in [(hz, 1.0_f32), (-hz, -1.0)] {
+                let c = pos.len() as u32;
+                pos.push([0.0, cy, z]);
+                norm.push([0.0, 0.0, nz]);
+                uv.push([0.5, 0.5]);
+                for &(x, y) in &ring {
+                    pos.push([x, y, z]);
+                    norm.push([0.0, 0.0, nz]);
+                    uv.push([0.5 + x * 6.0, 0.5 + (y - cy) * 6.0]);
+                }
+                for i in 0..10 {
+                    let i0 = c + 1 + i as u32;
+                    let i1 = c + 1 + ((i + 1) % 10) as u32;
+                    if nz > 0.0 {
+                        idx.extend_from_slice(&[c, i1, i0]);
+                    } else {
+                        idx.extend_from_slice(&[c, i0, i1]);
+                    }
+                }
+            }
+            for i in 0..10 {
+                let (x0, y0) = ring[i];
+                let (x1, y1) = ring[(i + 1) % 10];
+                let sn = Vec3::new(y1 - y0, -(x1 - x0), 0.0).normalize_or_zero().to_array();
+                let b = pos.len() as u32;
+                for (p, uvv) in [
+                    ([x0, y0, -hz], [0.0, 0.0]),
+                    ([x1, y1, -hz], [1.0, 0.0]),
+                    ([x1, y1, hz], [1.0, 1.0]),
+                    ([x0, y0, hz], [0.0, 1.0]),
+                ] {
+                    pos.push(p);
+                    norm.push(sn);
+                    uv.push(uvv);
+                }
+                idx.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+            }
+        }
+        TrophyShape::Book => {
+            push_mesh_cyl(&mut pos, &mut norm, &mut uv, &mut idx, Mat4::from_translation(Vec3::new(0.0, 0.028, 0.0)), 0.013, 0.018, 0.056, 10);
+            push_mesh_box(&mut pos, &mut norm, &mut uv, &mut idx, Mat4::from_translation(Vec3::new(0.0, 0.062, 0.0)), Vec3::new(0.010, 0.008, 0.050));
+            for sx in [-1.0_f32, 1.0] {
+                let xf = Mat4::from_translation(Vec3::new(sx * 0.036, 0.072, 0.0)) * Mat4::from_rotation_z(sx * 0.34);
+                push_mesh_box(&mut pos, &mut norm, &mut uv, &mut idx, xf, Vec3::new(0.038, 0.006, 0.050));
+            }
+        }
+        TrophyShape::Rocket => {
+            push_mesh_cyl(&mut pos, &mut norm, &mut uv, &mut idx, Mat4::from_translation(Vec3::new(0.0, 0.060, 0.0)), 0.022, 0.026, 0.11, 14);
+            push_mesh_cyl(&mut pos, &mut norm, &mut uv, &mut idx, Mat4::from_translation(Vec3::new(0.0, 0.140, 0.0)), 0.001, 0.023, 0.05, 14);
+            for k in 0..3 {
+                let a = (k as f32 / 3.0) * std::f32::consts::TAU;
+                let xf = Mat4::from_rotation_y(a) * Mat4::from_translation(Vec3::new(0.0, 0.030, 0.030));
+                push_mesh_box(&mut pos, &mut norm, &mut uv, &mut idx, xf, Vec3::new(0.004, 0.024, 0.016));
+            }
+        }
+        TrophyShape::Medal => {
+            for sx in [-1.0_f32, 1.0] {
+                push_mesh_box(&mut pos, &mut norm, &mut uv, &mut idx, Mat4::from_translation(Vec3::new(sx * 0.014, 0.135, -0.008)) * Mat4::from_rotation_z(-sx * 0.32), Vec3::new(0.009, 0.038, 0.004));
+            }
+            push_mesh_cyl(&mut pos, &mut norm, &mut uv, &mut idx, Mat4::from_translation(Vec3::new(0.0, 0.082, 0.0)) * Mat4::from_rotation_x(FRAC_PI_2), 0.038, 0.038, 0.012, 20);
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, norm);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    mesh.insert_indices(Indices::U32(idx));
+    mesh
+}
+
+#[derive(Component, Debug, Clone)]
 pub struct TrophyCabinetSlot {
     pub index: usize,
+    pub figurine: Entity,
+    pub mat: Handle<StandardMaterial>,
 }
 
 #[derive(Component, Debug, Clone, Copy)]
@@ -780,34 +994,64 @@ pub fn spawn_workflow_life(
         let cab_rot = Quat::from_rotation_y(FRAC_PI_2);
         let cab_at = |lx: f32, ly: f32, lz: f32| cab_pos + cab_rot * Vec3::new(lx, ly, lz);
         let walnut = pal.mat(materials, "#4A3628", 0.5, 0.0);
+        let cab_door_m = pal.mat(materials, "#5A4232", 0.55, 0.0);
+        let cab_metal_m = pal.mat(materials, "#2B2F36", 0.35, 0.65);
         let back_m = pal.matte(materials, "#E9E2D6");
+        let shelf_m = pal.glass(materials, "#CFE3EE", 0.35);
         let glass_m = pal.glass(materials, "#D8ECF7", 0.14);
+        let led_strip_m = pal.owned_emissive(materials, "#EDE6D6", 0.0);
+        if let Some(m) = materials.get_mut(&led_strip_m) {
+            m.emissive = LinearRgba::BLACK;
+        }
 
+        // Lower cupboard + 2 doors + handles (`trophies.js:106-108`)
         spawn_box_rot(commands, pal, walnut.clone(), cab_at(0.0, 0.25, 0.0), Vec3::new(1.02, 0.50, 0.44), cab_rot);
+        for sx in [-1.0_f32, 1.0] {
+            spawn_box_rot(commands, pal, cab_door_m.clone(), cab_at(sx * 0.25, 0.26, 0.222), Vec3::new(0.48, 0.42, 0.012), cab_rot);
+            spawn_box_rot(commands, pal, cab_metal_m.clone(), cab_at(sx * 0.04, 0.30, 0.235), Vec3::new(0.03, 0.12, 0.02), cab_rot);
+        }
+        // Cabinet frame sides, top, back, shelves, interior LED strip, glass door + center mullion (`trophies.js:109-117`)
         for sx in [-1.0_f32, 1.0] {
             spawn_box_rot(commands, pal, walnut.clone(), cab_at(sx * 0.49, 1.25, 0.0), Vec3::new(0.04, 1.50, 0.44), cab_rot);
         }
         spawn_box_rot(commands, pal, walnut.clone(), cab_at(0.0, 2.02, 0.0), Vec3::new(1.02, 0.06, 0.46), cab_rot);
         spawn_box_rot(commands, pal, back_m, cab_at(0.0, 1.25, -0.20), Vec3::new(0.96, 1.48, 0.02), cab_rot);
         for sy in [1.41_f32, 0.97] {
-            spawn_box_rot(commands, pal, glass_m.clone(), cab_at(0.0, sy, 0.0), Vec3::new(0.94, 0.02, 0.38), cab_rot);
+            spawn_box_rot(commands, pal, shelf_m.clone(), cab_at(0.0, sy, 0.0), Vec3::new(0.94, 0.02, 0.38), cab_rot);
         }
+        let led_ent = spawn_box_rot(commands, pal, led_strip_m.clone(), cab_at(0.0, 1.97, 0.15), Vec3::new(0.90, 0.012, 0.03), cab_rot);
+        commands.entity(led_ent).insert(crate::lights::NightOnlyBulb {
+            material: led_strip_m,
+            off_color: crate::palette::srgb_hex("#EDE6D6"),
+            on_emissive: LinearRgba::new(2.2, 1.8, 1.25, 1.0),
+        });
         spawn_box_rot(commands, pal, glass_m, cab_at(0.0, 1.25, 0.215), Vec3::new(0.94, 1.48, 0.01), cab_rot);
+        spawn_box_rot(commands, pal, cab_metal_m, cab_at(0.0, 1.25, 0.222), Vec3::new(0.012, 1.48, 0.02), cab_rot);
 
         // 9 trophy figurine slots across 3 shelves (3 per shelf)
         let shelf_ys = [1.42_f32, 0.98, 0.54];
         for slot in 0..MAX_TROPHY_SLOTS {
             let lx = ((slot % 3) as f32 - 1.0) * 0.30;
             let sy = shelf_ys[slot / 3];
-            let tm = match slot % 3 {
-                0 => gold_m.clone(),
-                1 => silver_m.clone(),
-                _ => bronze_m.clone(),
+            let init_col = match slot % 3 {
+                0 => "#E9B949",
+                1 => "#D3D8DF",
+                _ => "#C9885A",
             };
-            commands
+            let tm = pal.add_owned_material(
+                materials,
+                StandardMaterial {
+                    base_color: crate::palette::srgb_hex(init_col),
+                    metallic: 0.82,
+                    perceptual_roughness: 0.26,
+                    ..default()
+                },
+            );
+            let init_mesh = pal.trophy_meshes[slot % 5].clone();
+            let mut fig_entity = Entity::PLACEHOLDER;
+            let slot_root = commands
                 .spawn((
                     WorldEntity,
-                    TrophyCabinetSlot { index: slot },
                     Transform::from_translation(cab_at(lx, sy, 0.01)).with_rotation(cab_rot),
                     Visibility::Hidden,
                 ))
@@ -816,31 +1060,33 @@ pub fn spawn_workflow_life(
                         WorldEntity,
                         Mesh3d(pal.unit_box.clone()),
                         MeshMaterial3d(base_wood.clone()),
-                        Transform::from_xyz(0.0, 0.03, 0.0).with_scale(Vec3::new(0.14, 0.06, 0.11)),
+                        Transform::from_xyz(0.0, 0.036, 0.0).with_scale(Vec3::new(0.18, 0.072, 0.14)),
                     ));
-                    p.spawn((
-                        WorldEntity,
-                        Mesh3d(pal.unit_cyl.clone()),
-                        MeshMaterial3d(tm.clone()),
-                        Transform::from_xyz(0.0, 0.14, 0.0).with_scale(Vec3::new(0.11, 0.16, 0.11)),
-                    ));
-                    p.spawn((
-                        WorldEntity,
-                        Mesh3d(pal.unit_sphere.clone()),
-                        MeshMaterial3d(tm),
-                        Transform::from_xyz(0.0, 0.25, 0.0).with_scale(Vec3::splat(0.11)),
-                    ));
-                });
+                    fig_entity = p
+                        .spawn((
+                            WorldEntity,
+                            Mesh3d(init_mesh),
+                            MeshMaterial3d(tm.clone()),
+                            Transform::from_xyz(0.0, 0.072, 0.0).with_scale(Vec3::splat(1.45)),
+                        ))
+                        .id();
+                })
+                .id();
+            commands.entity(slot_root).insert(TrophyCabinetSlot {
+                index: slot,
+                figurine: fig_entity,
+                mat: tm,
+            });
         }
 
-        // Brass opening plaque over the director's sofa
+        // Brass opening plaque over the director's sofa (hidden until earned!)
         let plaque_m = pal.textured_lit(images, materials, draw_opening_plaque(fonts), 0.35);
         commands
             .spawn((
                 WorldEntity,
                 TrophyPlaque,
                 Transform::from_xyz(-7.94, 1.62, -4.10).with_rotation(Quat::from_rotation_y(FRAC_PI_2)),
-                Visibility::Visible,
+                Visibility::Hidden,
             ))
             .with_children(|p| {
                 p.spawn((
@@ -858,22 +1104,38 @@ pub fn spawn_workflow_life(
             });
     } else {
         // Cozy: shelf trophies along `spec.shelf`
+        let _ = (&gold_m, &silver_m, &bronze_m);
         let [sx, sz, _] = spec.shelf;
         for slot in 0..MAX_TROPHY_SLOTS.min(5) {
-            let tm = match slot % 3 {
-                0 => gold_m.clone(),
-                1 => silver_m.clone(),
-                _ => bronze_m.clone(),
+            let init_col = match slot % 3 {
+                0 => "#E9B949",
+                1 => "#D3D8DF",
+                _ => "#C9885A",
             };
-            let t = spawn_cyl(
-                commands,
-                pal,
-                tm,
-                Vec3::new(sx - 0.7 + slot as f32 * 0.34, 2.42, sz),
-                0.14,
-                0.22,
+            let tm = pal.add_owned_material(
+                materials,
+                StandardMaterial {
+                    base_color: crate::palette::srgb_hex(init_col),
+                    metallic: 0.82,
+                    perceptual_roughness: 0.26,
+                    ..default()
+                },
             );
-            commands.entity(t).insert((TrophyCabinetSlot { index: slot }, Visibility::Hidden));
+            let fig_entity = commands
+                .spawn((
+                    WorldEntity,
+                    Mesh3d(pal.trophy_meshes[slot % 5].clone()),
+                    MeshMaterial3d(tm.clone()),
+                    Transform::from_xyz(sx - 0.7 + slot as f32 * 0.34, 2.31, sz)
+                        .with_scale(Vec3::splat(1.45)),
+                    Visibility::Hidden,
+                ))
+                .id();
+            commands.entity(fig_entity).insert(TrophyCabinetSlot {
+                index: slot,
+                figurine: fig_entity,
+                mat: tm,
+            });
         }
     }
 
@@ -972,6 +1234,47 @@ pub fn sync_photostrips_from_shots_dir(
     loaded
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct TrophySyncParams<'w, 's> {
+    pub pal: Option<Res<'w, WorldPalette>>,
+    pub trophies: Option<ResMut<'w, TrophiesShelfState>>,
+    pub q_trophies: Query<
+        'w,
+        's,
+        (&'static TrophyCabinetSlot, &'static mut Visibility),
+        (
+            Without<PostboxLetterTip>,
+            Without<PostmanActor>,
+            Without<QuotaBoardRoot>,
+            Without<TrophyPlaque>,
+        ),
+    >,
+    pub q_fig_mesh: Query<
+        'w,
+        's,
+        &'static mut Mesh3d,
+        (
+            Without<TrophyCabinetSlot>,
+            Without<PostboxLetterTip>,
+            Without<PostmanActor>,
+            Without<QuotaBoardRoot>,
+            Without<TrophyPlaque>,
+        ),
+    >,
+    pub q_plaque: Query<
+        'w,
+        's,
+        &'static mut Visibility,
+        (
+            With<TrophyPlaque>,
+            Without<PostboxLetterTip>,
+            Without<PostmanActor>,
+            Without<QuotaBoardRoot>,
+            Without<TrophyCabinetSlot>,
+        ),
+    >,
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_workflow_life_system(
     time: Res<Time>,
@@ -979,7 +1282,6 @@ pub fn update_workflow_life_system(
     mut incidents: Option<ResMut<IncidentState>>,
     mut quota: Option<ResMut<QuotaBoardState>>,
     mut tests: Option<ResMut<TestsBoardState>>,
-    mut trophies: Option<ResMut<TrophiesShelfState>>,
     mut life: Option<ResMut<OfficeLifeState>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     mut q_door: Query<
@@ -1022,25 +1324,7 @@ pub fn update_workflow_life_system(
         ),
     >,
     q_lamps: Query<&TestLampLed>,
-    mut q_trophies: Query<
-        (&TrophyCabinetSlot, &mut Visibility),
-        (
-            Without<PostboxLetterTip>,
-            Without<PostmanActor>,
-            Without<QuotaBoardRoot>,
-            Without<TrophyPlaque>,
-        ),
-    >,
-    mut q_plaque: Query<
-        &mut Visibility,
-        (
-            With<TrophyPlaque>,
-            Without<PostboxLetterTip>,
-            Without<PostmanActor>,
-            Without<QuotaBoardRoot>,
-            Without<TrophyCabinetSlot>,
-        ),
-    >,
+    mut trophy_sync: TrophySyncParams,
 ) {
     let dt = time.delta_secs().clamp(0.0, 0.25);
 
@@ -1207,15 +1491,33 @@ pub fn update_workflow_life_system(
     }
 
     // 5. Live Trophies shelf visibility sync
-    if let Some(tr) = trophies.as_deref_mut() {
+    let trophy_meshes = trophy_sync.pal.as_deref().map(|p| p.trophy_meshes.clone());
+    if let Some(tr) = trophy_sync.trophies.as_deref_mut() {
         let count = tr.entries.len();
         if let Some(l) = life.as_deref_mut() {
             l.earned_trophies = count;
         }
         if tr.dirty {
             tr.dirty = false;
-            for (slot, mut vis) in &mut q_trophies {
+            for (slot, mut vis) in &mut trophy_sync.q_trophies {
                 let want = if slot.index < count {
+                    if let Some(entry) = tr.entries.get(slot.index) {
+                        if let Some(ref meshes) = trophy_meshes {
+                            let shape = trophy_shape_for_kind(entry.kind) as usize;
+                            if let Ok(mut mesh3d) = trophy_sync.q_fig_mesh.get_mut(slot.figurine) {
+                                mesh3d.0 = meshes[shape].clone();
+                            }
+                        }
+                        if let Some(mats) = materials.as_deref_mut()
+                            && let Some(m) = mats.get_mut(&slot.mat)
+                        {
+                            m.base_color = match entry.tier {
+                                3 => crate::palette::srgb_hex("#E9B949"),
+                                2 => crate::palette::srgb_hex("#D3D8DF"),
+                                _ => crate::palette::srgb_hex("#C9885A"),
+                            };
+                        }
+                    }
                     Visibility::Visible
                 } else {
                     Visibility::Hidden
@@ -1229,7 +1531,7 @@ pub fn update_workflow_life_system(
             } else {
                 Visibility::Hidden
             };
-            for mut vis in &mut q_plaque {
+            for mut vis in &mut trophy_sync.q_plaque {
                 if *vis != plaque_vis {
                     *vis = plaque_vis;
                 }
