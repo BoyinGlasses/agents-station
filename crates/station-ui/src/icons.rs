@@ -40,10 +40,41 @@ pub enum IconKind {
     Sparkle,
     Door,
     Music,
+    Clipboard,
+    Bell,
+    Chevron,
+    More,
+    Zzz,
+    Plug,
+    Palette,
+    Bulb,
+    Paw,
+    Leaf,
+    Clock,
+    Coin,
+    Smile,
+    At,
+    Send,
+    Video,
+    Call,
+    Image,
+    Pin,
+    Back,
+    Reply,
+    Undo,
+    Menu,
+    Panel,
+    Clip,
+    Card,
+    Chart,
+    Pinbar,
+    Checks,
+    Format,
+    Mic,
 }
 
 impl IconKind {
-    pub const ALL: [IconKind; 37] = [
+    pub const ALL: [IconKind; 68] = [
         IconKind::Logo,
         IconKind::Home,
         IconKind::Monitor,
@@ -81,6 +112,37 @@ impl IconKind {
         IconKind::Sparkle,
         IconKind::Door,
         IconKind::Music,
+        IconKind::Clipboard,
+        IconKind::Bell,
+        IconKind::Chevron,
+        IconKind::More,
+        IconKind::Zzz,
+        IconKind::Plug,
+        IconKind::Palette,
+        IconKind::Bulb,
+        IconKind::Paw,
+        IconKind::Leaf,
+        IconKind::Clock,
+        IconKind::Coin,
+        IconKind::Smile,
+        IconKind::At,
+        IconKind::Send,
+        IconKind::Video,
+        IconKind::Call,
+        IconKind::Image,
+        IconKind::Pin,
+        IconKind::Back,
+        IconKind::Reply,
+        IconKind::Undo,
+        IconKind::Menu,
+        IconKind::Panel,
+        IconKind::Clip,
+        IconKind::Card,
+        IconKind::Chart,
+        IconKind::Pinbar,
+        IconKind::Checks,
+        IconKind::Format,
+        IconKind::Mic,
     ];
 }
 
@@ -131,6 +193,12 @@ impl<'a> Canvas<'a> {
         let mapped = pts.iter().map(|&(x, y)| self.pt(x, y)).collect();
         self.painter
             .add(Shape::closed_line(mapped, self.stroke));
+    }
+
+    fn polygon_filled(&self, pts: &[(f32, f32)]) {
+        let mapped = pts.iter().map(|&(x, y)| self.pt(x, y)).collect();
+        self.painter
+            .add(Shape::convex_polygon(mapped, self.color, Stroke::NONE));
     }
 
     fn rect_stroke(&self, x: f32, y: f32, w: f32, h: f32, r: f32) {
@@ -397,7 +465,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
             c.line(5.0, 12.0, 19.0, 12.0);
         }
         IconKind::Play => {
-            c.polygon_stroke(&[(6.0, 4.0), (19.5, 12.0), (6.0, 20.0)]);
+            c.polygon_filled(&[(7.0, 4.0), (20.0, 12.0), (7.0, 20.0)]);
         }
         IconKind::Pause => {
             c.rect_filled(6.0, 4.5, 4.0, 15.0, CornerRadius::same(1));
@@ -445,6 +513,193 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
             c.polyline(&[(9.0, 17.5), (9.0, 6.0), (19.0, 4.0), (19.0, 15.5)]);
             c.circle_stroke(6.5, 18.0, 2.5);
             c.circle_stroke(16.5, 16.0, 2.5);
+        }
+        IconKind::Clipboard => {
+            c.rect_stroke(8.0, 2.0, 8.0, 4.0, 1.0);
+            c.polyline(&[
+                (16.0, 4.0),
+                (20.0, 4.0),
+                (20.0, 22.0),
+                (4.0, 22.0),
+                (4.0, 4.0),
+                (8.0, 4.0),
+            ]);
+        }
+        IconKind::Bell => {
+            c.arc(12.0, 8.0, 6.0, 6.0, std::f32::consts::PI, std::f32::consts::TAU, 12);
+            c.polyline(&[(6.0, 8.0), (3.0, 17.0), (21.0, 17.0), (18.0, 8.0)]);
+            c.arc(12.0, 20.0, 2.0, 2.0, 0.0, std::f32::consts::PI, 8);
+        }
+        IconKind::Chevron => {
+            c.polyline(&[(9.0, 18.0), (15.0, 12.0), (9.0, 6.0)]);
+        }
+        IconKind::More => {
+            c.circle_filled(5.0, 12.0, 1.4);
+            c.circle_filled(12.0, 12.0, 1.4);
+            c.circle_filled(19.0, 12.0, 1.4);
+        }
+        IconKind::Zzz => {
+            c.polyline(&[(4.0, 8.0), (9.0, 8.0), (4.0, 14.0), (9.0, 14.0)]);
+            c.polyline(&[(13.0, 4.0), (17.0, 4.0), (13.0, 9.0), (17.0, 9.0)]);
+            c.polyline(&[(15.0, 14.0), (20.0, 14.0), (15.0, 20.0), (20.0, 20.0)]);
+        }
+        IconKind::Plug => {
+            c.line(12.0, 22.0, 12.0, 17.0);
+            c.line(9.0, 8.0, 9.0, 2.0);
+            c.line(15.0, 8.0, 15.0, 2.0);
+            c.polyline(&[(6.0, 8.0), (18.0, 8.0), (18.0, 13.0)]);
+            c.arc(12.0, 13.0, 6.0, 4.5, 0.0, std::f32::consts::PI, 10);
+            c.line(6.0, 13.0, 6.0, 8.0);
+        }
+        IconKind::Palette => {
+            c.circle_stroke(12.0, 12.0, 9.5);
+            c.circle_filled(13.5, 6.5, 1.3);
+            c.circle_filled(17.5, 10.5, 1.3);
+            c.circle_filled(8.5, 7.5, 1.3);
+            c.circle_filled(6.5, 12.5, 1.3);
+        }
+        IconKind::Bulb => {
+            c.arc(12.0, 9.0, 6.5, 6.5, -0.4, std::f32::consts::PI + 0.4, 14);
+            c.polyline(&[(9.0, 15.0), (9.0, 17.5), (15.0, 17.5), (15.0, 15.0)]);
+            c.line(9.0, 18.5, 15.0, 18.5);
+            c.line(10.0, 22.0, 14.0, 22.0);
+        }
+        IconKind::Paw => {
+            c.circle_filled(5.5, 10.0, 1.9);
+            c.circle_filled(9.5, 5.5, 1.9);
+            c.circle_filled(14.5, 5.5, 1.9);
+            c.circle_filled(18.5, 10.0, 1.9);
+            c.polygon_stroke(&[
+                (12.0, 11.5),
+                (17.5, 15.5),
+                (15.5, 20.5),
+                (12.0, 19.5),
+                (8.5, 20.5),
+                (6.5, 15.5),
+            ]);
+        }
+        IconKind::Leaf => {
+            c.polygon_stroke(&[(4.0, 20.0), (6.0, 10.0), (19.0, 2.5), (19.5, 14.0), (11.0, 20.0)]);
+            c.line(2.5, 21.0, 13.0, 12.0);
+        }
+        IconKind::Clock => {
+            c.circle_stroke(12.0, 12.0, 9.0);
+            c.polyline(&[(12.0, 7.0), (12.0, 12.0), (15.5, 14.0)]);
+        }
+        IconKind::Coin => {
+            c.circle_stroke(12.0, 12.0, 9.0);
+            c.polyline(&[(15.0, 9.0), (9.5, 9.0), (9.5, 12.0), (14.5, 12.0), (14.5, 15.0), (9.0, 15.0)]);
+            c.line(12.0, 6.5, 12.0, 17.5);
+        }
+        IconKind::Smile => {
+            c.circle_stroke(12.0, 12.0, 9.0);
+            c.arc(12.0, 13.0, 4.0, 3.0, 0.2, std::f32::consts::PI - 0.2, 8);
+            c.circle_filled(9.0, 9.5, 1.1);
+            c.circle_filled(15.0, 9.5, 1.1);
+        }
+        IconKind::At => {
+            c.circle_stroke(12.0, 12.0, 4.0);
+            c.arc(12.0, 12.0, 9.5, 9.5, 0.3, std::f32::consts::TAU - 0.3, 18);
+            c.polyline(&[(16.0, 8.0), (16.0, 15.0), (19.0, 16.5), (21.5, 14.0)]);
+        }
+        IconKind::Send => {
+            c.polygon_stroke(&[(22.0, 2.0), (15.0, 22.0), (11.0, 13.0), (2.0, 9.0)]);
+            c.line(22.0, 2.0, 11.0, 13.0);
+        }
+        IconKind::Video => {
+            c.rect_stroke(2.0, 6.0, 14.0, 12.0, 2.0);
+            c.polygon_stroke(&[(16.0, 12.0), (22.0, 8.0), (22.0, 16.0)]);
+        }
+        IconKind::Call => {
+            c.polyline(&[
+                (5.0, 4.0),
+                (9.0, 4.0),
+                (10.0, 8.5),
+                (8.0, 10.5),
+                (13.5, 16.0),
+                (15.5, 14.0),
+                (20.0, 15.0),
+                (20.0, 19.0),
+                (16.0, 20.5),
+                (8.0, 16.0),
+                (3.5, 8.0),
+                (5.0, 4.0),
+            ]);
+        }
+        IconKind::Image => {
+            c.rect_stroke(3.0, 3.0, 18.0, 18.0, 2.0);
+            c.circle_stroke(9.0, 9.0, 2.0);
+            c.polyline(&[(5.0, 21.0), (16.0, 10.0), (21.0, 15.0)]);
+        }
+        IconKind::Pin => {
+            c.line(12.0, 17.0, 12.0, 22.0);
+            c.polygon_stroke(&[(9.0, 4.0), (15.0, 4.0), (15.0, 10.8), (18.0, 14.0), (18.0, 16.5), (6.0, 16.5), (6.0, 14.0), (9.0, 10.8)]);
+        }
+        IconKind::Back => {
+            c.polyline(&[(15.0, 18.0), (9.0, 12.0), (15.0, 6.0)]);
+        }
+        IconKind::Reply => {
+            c.polyline(&[(9.0, 14.0), (4.0, 9.0), (9.0, 4.0)]);
+            c.polyline(&[(4.0, 9.0), (15.0, 9.0), (19.5, 12.5), (19.5, 17.5), (15.0, 20.0), (11.0, 20.0)]);
+        }
+        IconKind::Undo => {
+            c.polyline(&[(3.0, 7.0), (3.0, 13.0), (9.0, 13.0)]);
+            c.arc(12.0, 14.0, 9.0, 7.0, -std::f32::consts::PI, 0.35, 12);
+        }
+        IconKind::Menu => {
+            c.line(4.0, 6.0, 20.0, 6.0);
+            c.line(4.0, 12.0, 20.0, 12.0);
+            c.line(4.0, 18.0, 20.0, 18.0);
+        }
+        IconKind::Panel => {
+            c.rect_stroke(3.0, 3.0, 18.0, 18.0, 2.0);
+            c.line(15.0, 3.0, 15.0, 21.0);
+        }
+        IconKind::Clip => {
+            c.polyline(&[
+                (21.0, 11.0),
+                (12.0, 20.0),
+                (6.5, 19.0),
+                (5.0, 13.5),
+                (13.5, 5.0),
+                (17.5, 5.5),
+                (18.0, 9.5),
+                (10.0, 17.5),
+                (12.0, 14.0),
+                (18.5, 7.5),
+            ]);
+        }
+        IconKind::Card => {
+            c.rect_stroke(3.0, 5.0, 18.0, 14.0, 2.0);
+            c.circle_stroke(9.0, 11.0, 2.0);
+            c.polyline(&[(6.0, 16.0), (9.0, 14.0), (12.0, 16.0)]);
+            c.line(14.0, 10.0, 18.0, 10.0);
+            c.line(14.0, 13.0, 17.0, 13.0);
+        }
+        IconKind::Chart => {
+            c.line(4.0, 20.0, 4.0, 10.0);
+            c.line(10.0, 20.0, 10.0, 4.0);
+            c.line(16.0, 20.0, 16.0, 13.0);
+            c.line(22.0, 20.0, 2.0, 20.0);
+        }
+        IconKind::Pinbar => {
+            c.circle_stroke(12.5, 11.5, 8.0);
+            c.line(9.0, 10.0, 15.0, 10.0);
+            c.line(9.0, 14.0, 13.0, 14.0);
+        }
+        IconKind::Checks => {
+            c.polyline(&[(2.0, 13.0), (6.0, 17.0), (16.0, 7.0)]);
+            c.polyline(&[(10.0, 15.0), (12.0, 17.0), (22.0, 7.0)]);
+        }
+        IconKind::Format => {
+            c.polyline(&[(4.0, 20.0), (10.0, 4.0), (11.0, 4.0), (17.0, 20.0)]);
+            c.line(6.5, 14.0, 14.5, 14.0);
+            c.polygon_stroke(&[(15.0, 20.0), (21.0, 14.0), (19.0, 12.0), (13.0, 18.0)]);
+        }
+        IconKind::Mic => {
+            c.rect_stroke(9.0, 2.0, 6.0, 12.0, 3.0);
+            c.arc(12.0, 11.0, 7.0, 6.0, 0.0, std::f32::consts::PI, 12);
+            c.line(12.0, 17.0, 12.0, 22.0);
         }
     }
 }
@@ -537,7 +792,7 @@ mod tests {
 
     #[test]
     fn paint_icon_emits_vector_shapes_for_every_icon_kind_variant() {
-        assert_eq!(IconKind::ALL.len(), 37);
+        assert_eq!(IconKind::ALL.len(), 68);
         let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(16.0, 16.0));
         for kind in IconKind::ALL {
             let ctx = egui::Context::default();
@@ -553,6 +808,15 @@ mod tests {
                 "IconKind::{kind:?} emitted zero vector shapes"
             );
         }
+    }
+
+    #[test]
+    fn icon_catalog_has_all_68_icons() {
+        assert!(
+            IconKind::ALL.len() >= 68,
+            "expected >= 68 Oracle icons, got {}",
+            IconKind::ALL.len()
+        );
     }
 
     #[test]
