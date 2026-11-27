@@ -500,6 +500,35 @@ impl WorldPalette {
         self.owned_materials.retain(|h| h.id() != old_id);
     }
 
+    /// Re-inserts a freshly rendered `RgbaSurface` in-place under an existing `StandardMaterial`'s
+    /// `base_color_texture` `Handle<Image>` ID (`RENDER_WORLD`), avoiding handle allocations or leaks.
+    pub fn update_material_surface(
+        mat_handle: &Handle<StandardMaterial>,
+        materials: &Assets<StandardMaterial>,
+        images: &mut Assets<Image>,
+        surface: RgbaSurface,
+    ) -> bool {
+        let Some(mat) = materials.get(mat_handle) else {
+            return false;
+        };
+        let Some(tex_handle) = mat.base_color_texture.clone() else {
+            return false;
+        };
+        let new_img = Image::new(
+            Extent3d {
+                width: surface.width.max(1),
+                height: surface.height.max(1),
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            surface.rgba,
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        images.insert(&tex_handle, new_img);
+        true
+    }
+
     pub fn textured_unlit(
         &mut self,
         images: &mut Assets<Image>,
