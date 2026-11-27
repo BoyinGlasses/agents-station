@@ -354,6 +354,29 @@ pub fn draw_accounts_panel(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nSt
                                             });
                                         }
                                     }
+                                    if !entry.has_credentials
+                                        || entry.note.to_ascii_lowercase().contains("expired")
+                                    {
+                                        let renew_btn = egui::Button::new(
+                                            heading_bold(i18n.tr("mac.plan.renew"), 10.5)
+                                                .color(AMBER),
+                                        )
+                                        .fill(CARD_2)
+                                        .stroke(Stroke::new(1.0_f32, AMBER))
+                                        .corner_radius(CornerRadius::same(6));
+                                        if ui.add(renew_btn).clicked() {
+                                            let body = if provider == AiProviderTab::Claude {
+                                                json!({ "name": entry.slug })
+                                            } else {
+                                                json!({ "id": entry.slug })
+                                            };
+                                            state.push_action(UiAction::AiAccountMutate {
+                                                provider,
+                                                action: "renew".to_owned(),
+                                                body,
+                                            });
+                                        }
+                                    }
                                 });
                             });
                         }

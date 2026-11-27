@@ -1188,6 +1188,12 @@ fn parse_feed_from_json(val: &Value) -> Vec<FeedEntry> {
                 .and_then(Value::as_str)
                 .unwrap_or("info");
             Some(FeedEntry {
+                session_id: f
+                    .get("sess")
+                    .or_else(|| f.get("sid"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
                 ts_label: format_hhmm_ms(ts),
                 agent: f.get("name").and_then(Value::as_str)?.to_owned(),
                 message: f.get("label").and_then(Value::as_str)?.to_owned(),
@@ -4979,6 +4985,7 @@ fn sync_office_core_to_ui(
             .rev()
             .take(30)
             .map(|f| FeedEntry {
+                session_id: f.sess.clone(),
                 ts_label: format_hhmm_ms(f.ts),
                 agent: f.name.clone(),
                 message: f.label.clone(),
@@ -6333,6 +6340,7 @@ fn apply_replay_snapshot_to_ui(rep: &station_3d::replay::ReplayState, ui: &mut U
             };
             let is_fail = e.event_type == "fail" || e.event_type == "testfail";
             FeedEntry {
+                session_id: e.session_id.clone(),
                 ts_label: format_hhmm_ms(e.ts),
                 agent: if e.project.is_empty() {
                     e.agent.clone()
@@ -6411,6 +6419,7 @@ fn step_demo_simulation_system(
         ui.feed.insert(
             0,
             FeedEntry {
+                session_id: ev.session_id.clone(),
                 ts_label,
                 agent: ev.project.clone(),
                 kind: normalize_feed_kind(&ev.event_type).to_owned(),

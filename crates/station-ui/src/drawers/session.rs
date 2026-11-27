@@ -46,6 +46,11 @@ fn status_i18n_key(status: &str) -> &'static str {
     }
 }
 
+/// Matches an activity feed entry strictly to `selected_sid` matching `session-drawer.js`.
+pub fn event_belongs_to_session(ev_sid: &str, selected_sid: &str) -> bool {
+    !ev_sid.is_empty() && ev_sid == selected_sid
+}
+
 fn file_basename(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
@@ -581,7 +586,7 @@ fn draw_log_bubble(
 fn draw_steps_tab(
     ui: &mut egui::Ui,
     sess: &SessionCard,
-    state: &UiState,
+    state: &mut UiState,
     i18n: &I18nStore,
 ) {
     // 1. Todo checklist (done/total)
@@ -634,14 +639,19 @@ fn draw_steps_tab(
         ui.add_space(8.0);
     }
 
-    // 2. Recent tool steps for this session
+    // 2. Recent tool steps strictly scoped to this session_id (falling back to name/agent only if legacy un-tagged)
     let steps: Vec<_> = state
         .feed
         .iter()
         .filter(|e| {
-            e.agent.eq_ignore_ascii_case(&sess.agent)
-                || e.agent.eq_ignore_ascii_case(&sess.project)
+            if !e.session_id.is_empty() {
+                event_belongs_to_session(&e.session_id, &sess.id)
+            } else {
+                e.agent.eq_ignore_ascii_case(&sess.agent)
+                    || e.agent.eq_ignore_ascii_case(&sess.project)
+            }
         })
+        .cloned()
         .collect();
 
     if steps.is_empty() {
@@ -653,37 +663,56 @@ fn draw_steps_tab(
         heading_bold(i18n.tr_count("drawer.steps", steps.len()), 11.0).color(MUTED),
     );
     ui.add_space(4.0);
-    for ev in steps {
-        egui::Frame::NONE
-            .fill(CARD)
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(9, 6))
-            .stroke(Stroke::new(1.0_f32, LINE))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let col = match ev.level.as_str() {
-                        "err" => RED,
-                        "warn" => AMBER,
-                        "ok" => GREEN,
-                        _ => BLUE,
-                    };
-                    status_dot(ui, col, 3.0);
-                    let msg = if state.streamer_mode {
-                        i18n.tr("station.streamerRedacted")
-                    } else {
-                        ev.message.clone()
-                    };
-                    ui.label(
-                        RichText::new(msg)
-                            .font(FontId::new(11.0, FontFamily::Monospace))
-                            .color(INK),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(&ev.ts_label).size(9.5).color(FAINT));
+    let streamer = state.streamer_mode;
+    for (s_idx, ev) in steps.iter().enumerate() {
+        ui.push_id(("sess_step", s_idx), |ui| {
+            egui::Frame::NONE
+                .fill(CARD)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(9, 6))
+                .stroke(Stroke::new(1.0_f32, LINE))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let col = match ev.level.as_str() {
+                            "err" => RED,
+                            "warn" => AMBER,
+                            "ok" => GREEN,
+                            _ => BLUE,
+                        };
+                        status_dot(ui, col, 3.0);
+                        let msg = if streamer {
+                            i18n.tr("station.streamerRedacted")
+                        } else {
+                            ev.message.clone()
+                        };
+                        ui.label(
+                            RichText::new(&msg)
+                                .font(FontId::new(11.0, FontFamily::Monospace))
+                                .color(INK),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !streamer {
+                                let copy_btn = egui::Button::new(
+                                    RichText::new(i18n.tr("common.copy")).size(9.5).color(MUTED),
+                                )
+                                .fill(CARD_2)
+                                .stroke(Stroke::new(1.0_f32, LINE))
+                                .corner_radius(CornerRadius::same(5))
+                                .min_size(vec2(0.0, 18.0));
+                                if ui.add(copy_btn).clicked() {
+                                    state.push_action(UiAction::CopyToClipboard {
+                                        text: ev.message.clone(),
+                                        toast_title: i18n.tr("common.copied"),
+                                        toast_body: ev.ts_label.clone(),
+                                    });
+                                }
+                            }
+                            ui.label(RichText::new(&ev.ts_label).size(9.5).color(FAINT));
+                        });
                     });
                 });
-            });
+        });
         ui.add_space(4.0);
     }
 }
@@ -1509,5 +1538,15 @@ mod tests {
             ActiveDrawer::None,
             "Esc must close an empty SessionDrawer"
         );
+    }
+
+    #[test]
+    fn session_activity_filters_by_sid_not_agent_and_thai_i18n_has_zero_missing_keys() {
+        assert!(event_belongs_to_session("claude-sess-1", "claude-sess-1"));
+        assert!(!event_belongs_to_session("claude-sess-2", "claude-sess-1"));
+        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let i18n = I18nStore::load_from_assets(&assets, "th");
+        let missing_th = i18n.missing_keys_compared_to("en", "th");
+        assert!(missing_th.is_empty(), "th.json missing keys: {missing_th:?}");
     }
 }

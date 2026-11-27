@@ -666,6 +666,7 @@ pub struct PhoneModalState {
 
 #[derive(Debug, Clone, Default)]
 pub struct FeedEntry {
+    pub session_id: String,
     pub ts_label: String,
     pub agent: String,
     pub message: String,
@@ -1672,6 +1673,7 @@ impl UiState {
             },
             feed: vec![
                 FeedEntry {
+                    session_id: "sess-claude-1".to_owned(),
                     ts_label: "16:44".to_owned(),
                     agent: "claude".to_owned(),
                     message: "Edit crates/station-ui/src/shell/topbar.rs".to_owned(),
@@ -1680,6 +1682,7 @@ impl UiState {
                     attention: false,
                 },
                 FeedEntry {
+                    session_id: "sess-codex-2".to_owned(),
                     ts_label: "16:43".to_owned(),
                     agent: "codex".to_owned(),
                     message: "cargo test -p station-core --no-fail-fast".to_owned(),
@@ -1688,6 +1691,7 @@ impl UiState {
                     attention: true,
                 },
                 FeedEntry {
+                    session_id: "sess-claude-1".to_owned(),
                     ts_label: "16:42".to_owned(),
                     agent: "claude".to_owned(),
                     message: "shell-inspector · cargo test -p station-ui".to_owned(),
@@ -1696,6 +1700,7 @@ impl UiState {
                     attention: false,
                 },
                 FeedEntry {
+                    session_id: "sess-ag-3".to_owned(),
                     ts_label: "16:41".to_owned(),
                     agent: "antigravity".to_owned(),
                     message: "Read crates/station-3d/src/palette.rs".to_owned(),
