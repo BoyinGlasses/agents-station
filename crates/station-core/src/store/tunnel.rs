@@ -106,6 +106,49 @@ pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
 }
 
 /// Extracts a Cloudflare Quick Tunnel URL (`https://<slug>.trycloudflare.com`) from `cloudflared` output.
+pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> bool {
+    use sha2::{Digest, Sha256};
+
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let digest = Sha256::digest(bytes);
+    let mut actual = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut actual, "{b:02x}");
+    }
+    crate::auth::constant_time_eq(&actual, &expected)
+}
+
+pub async fn download_and_verify_cloudflared(
+    dest: &Path,
+    url: &str,
+    expected_sha256: &str,
+) -> anyhow::Result<PathBuf> {
+    let resp = reqwest::Client::new()
+        .get(url)
+        .timeout(std::time::Duration::from_secs(60))
+        .send()
+        .await?
+        .error_for_status()?;
+    let bytes = resp.bytes().await?;
+    if !verify_sha256(&bytes, expected_sha256) {
+        anyhow::bail!("cloudflared SHA-256 checksum mismatch");
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    crate::atomic::write_bytes_atomic(dest, &bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(dest.to_path_buf())
+}
+
 pub fn parse_trycloudflare_url(line: &str) -> Option<String> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
@@ -690,5 +733,17 @@ mod tests {
             state.tunnel.snapshot(),
             Arc::strong_count(&state)
         );
+    }
+
+    #[test]
+    fn verify_sha256_validates_exact_hex_digest() {
+        assert!(verify_sha256(
+            b"hello",
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        ));
+        assert!(!verify_sha256(
+            b"hello",
+            "0000000000000000000000000000000000000000000000000000000000000000"
+        ));
     }
 }
