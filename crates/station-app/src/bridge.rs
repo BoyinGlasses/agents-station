@@ -4989,7 +4989,12 @@ fn sync_office_core_to_ui(
     }
 }
 
-fn sync_in_process_telemetry(app_state: &AppState, ui: &mut UiState, refresh_sys: bool) {
+fn sync_in_process_telemetry(
+    app_state: &AppState,
+    ui: &mut UiState,
+    refresh_sys: bool,
+    cast_events: Option<&mut station_3d::CastEvents>,
+) {
     ui.pairing_pin = app_state.auth.current_pin();
 
     let now = now_ms();
@@ -5078,6 +5083,17 @@ fn sync_in_process_telemetry(app_state: &AppState, ui: &mut UiState, refresh_sys
             obj.insert("auto".to_owned(), json!({ "hours": auto_hours }));
         }
         merge_mac_drawer_telemetry(&mut ui.mac_drawer, parse_mac_drawer_from_json(&sys_val));
+        if let Some(ce) = cast_events {
+            if !ui.demo_running {
+                ce.battery_present = snap.battery.is_some();
+                if let Some(b) = snap.battery {
+                    ce.battery_pct = b.pct;
+                    ce.battery_charging = b.charging;
+                }
+            } else {
+                ce.battery_present = true;
+            }
+        }
     }
 }
 
@@ -5090,6 +5106,7 @@ struct LiveLifeSyncParams<'w> {
     quota: Option<ResMut<'w, station_3d::QuotaBoardState>>,
     your_turn: Option<ResMut<'w, station_3d::YourTurnState>>,
     rocket_queue: Option<ResMut<'w, station_3d::RocketLaunchQueue>>,
+    cast_events: Option<ResMut<'w, station_3d::CastEvents>>,
 }
 
 fn forward_live_event_to_life(
@@ -5587,7 +5604,12 @@ fn sync_live_state_to_ui(
                     bridge_ref.last_seen_feed_id = max_id;
                 }
             }
-            sync_in_process_telemetry(app_state, &mut ui, refresh_sys);
+            sync_in_process_telemetry(
+                app_state,
+                &mut ui,
+                refresh_sys,
+                life_params.cast_events.as_deref_mut(),
+            );
             if refresh_sys {
                 bridge_ref.sys_refresh_due = false;
             }
@@ -6403,6 +6425,7 @@ fn step_demo_simulation_system(
     }
     if let Some(ce) = cast_events.as_deref_mut() {
         let (pct, chg) = station_3d::demo_battery(demo.sim_secs / 60.0);
+        ce.battery_present = true;
         ce.battery_pct = pct;
         ce.battery_charging = chg;
     }
