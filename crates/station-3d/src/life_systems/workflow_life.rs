@@ -9,15 +9,21 @@
 use crate::layout::LayoutSpec;
 use crate::life::OfficeLifeState;
 use crate::palette::{
-    WorldEntity, WorldPalette, spawn_box_rot, spawn_cyl, spawn_cyl_rot, spawn_quad, spawn_sphere,
+    WorldEntity, WorldPalette, spawn_box_rot, spawn_cyl, spawn_cyl_rot, spawn_quad,
 };
+use crate::SharedFontEngine;
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::mesh::{Indices, PrimitiveTopology};
-use station_canvas2d::boards_and_social::{PhotostripInput, StripPerson, draw_photostrip};
+use station_canvas2d::boards_and_social::{
+    PhotostripInput, StripPerson, TestRowSnap, draw_photostrip, draw_quota_board_live,
+    draw_tests_board_live,
+};
 use station_canvas2d::{Canvas2d, FontEngine, RgbaSurface, TextAlign, hex};
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
 use std::f32::consts::{FRAC_PI_2, PI};
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 
 /// Mirrors `station_core::store::trophies::MILESTONES` without forcing `station-3d` to mmap `station-core`.
@@ -379,6 +385,19 @@ pub struct IncidentAlarmLight;
 pub struct QuotaBoardRoot;
 
 #[derive(Component, Debug, Clone)]
+pub struct QuotaBoardScreen {
+    pub screen_mat: Handle<StandardMaterial>,
+    pub last_sec: i32,
+    pub last_blink: bool,
+}
+
+#[derive(Component, Debug, Clone)]
+pub struct TestsBoardScreen {
+    pub screen_mat: Handle<StandardMaterial>,
+    pub last_hash: u64,
+}
+
+#[derive(Component, Debug, Clone)]
 pub struct TestLampLed {
     pub row: usize,
     pub mat: Handle<StandardMaterial>,
@@ -628,89 +647,6 @@ fn draw_post_sign(fonts: &mut FontEngine) -> RgbaSurface {
     c.into_surface()
 }
 
-fn draw_quota_board(fonts: &mut FontEngine) -> RgbaSurface {
-    let mut c = Canvas2d::new(384, 150);
-    c.fill(hex("#121419"));
-    c.fill_circle(28.0, 30.0, 8.0, hex("#FF5A4E"));
-    fonts.draw_text(
-        &mut c,
-        "HẾT QUOTA · NGHỈ GIẢI LAO",
-        46.0,
-        30.0,
-        20.0,
-        hex("#FF8A7E"),
-        TextAlign::Left,
-        Some(324.0),
-        true,
-        false,
-    );
-    fonts.draw_text(
-        &mut c,
-        "COOLDOWN",
-        192.0,
-        84.0,
-        46.0,
-        hex("#FFB23F"),
-        TextAlign::Center,
-        Some(350.0),
-        true,
-        true,
-    );
-    fonts.draw_text(
-        &mut c,
-        "Đang chờ giới hạn đặt lại...",
-        192.0,
-        128.0,
-        16.0,
-        hex("#A3ABB9"),
-        TextAlign::Center,
-        Some(350.0),
-        false,
-        false,
-    );
-    c.into_surface()
-}
-
-fn draw_tests_board(fonts: &mut FontEngine) -> RgbaSurface {
-    let mut c = Canvas2d::new(384, 288);
-    c.fill(hex("#12161D"));
-    c.fill_rect(0.0, 0.0, 384.0, 44.0, hex("#1C2330"));
-    fonts.draw_text(
-        &mut c,
-        "TEST BOARD",
-        18.0,
-        24.0,
-        20.0,
-        hex("#E8ECF4"),
-        TextAlign::Left,
-        Some(300.0),
-        true,
-        false,
-    );
-    c.fill_circle(358.0, 22.0, 6.0, hex("#3DDC84"));
-    for i in 0..MAX_TEST_ROWS {
-        let y = 48.0 + i as f32 * 30.0;
-        if i % 2 == 1 {
-            c.fill_rect(0.0, y, 384.0, 30.0, hex("#171C26"));
-        }
-        c.fill_rect(48.0, y + 7.0, 5.0, 16.0, hex("#5F8FD8"));
-        let label = format!("Slot {}", i + 1);
-        fonts.draw_text(
-            &mut c,
-            &label,
-            64.0,
-            y + 16.0,
-            15.0,
-            hex("#9AA3B2"),
-            TextAlign::Left,
-            Some(220.0),
-            true,
-            false,
-        );
-    }
-    c.into_surface()
-}
-
 fn draw_opening_plaque(fonts: &mut FontEngine) -> RgbaSurface {
     let mut c = Canvas2d::new(320, 192);
     c.linear_gradient_rect(
@@ -925,11 +861,20 @@ pub fn spawn_workflow_life(
         (spec.clock[0] + 0.30, spec.clock[1] - 0.86, spec.clock[2] + 0.02, spec.clock[3])
     };
     let q_frame = pal.mat(materials, "#23262D", 0.45, 0.2);
-    let q_mat = pal.textured_unlit(images, materials, draw_quota_board(fonts));
+    let q_mat = pal.textured_unlit(
+        images,
+        materials,
+        draw_quota_board_live(fonts, "00:00:00", None, "Đang chờ giới hạn đặt lại...", false),
+    );
     commands
         .spawn((
             WorldEntity,
             QuotaBoardRoot,
+            QuotaBoardScreen {
+                screen_mat: q_mat.clone(),
+                last_sec: -1,
+                last_blink: false,
+            },
             Transform::from_xyz(qx, qy, qz)
                 .with_rotation(Quat::from_rotation_y(qry))
                 .with_scale(Vec3::new(1.0, 0.001, 1.0)),
@@ -950,7 +895,7 @@ pub fn spawn_workflow_life(
             ));
         });
 
-    // 4. Server-Room Tests Lamp Board (`tests.js:91-110`)
+    // 4. Server-Room Tests Lamp Board (`tests.js:91-110`: live empty/active redraw + flat LED discs)
     let (tx, ty, tz, try_ang, tw, has_stand) = if is_pro {
         (-5.05_f32, 1.55_f32, -2.62_f32, 0.35_f32, 1.50_f32, true)
     } else {
@@ -961,7 +906,7 @@ pub fn spawn_workflow_life(
     let tb_at = |lx: f32, ly: f32, lz: f32| Vec3::new(tx, 0.0, tz) + tb_rot * Vec3::new(lx, ly, lz);
     let frame_m = pal.mat(materials, "#1B1F26", 0.45, 0.3);
     let steel_m = pal.mat(materials, "#8E949C", 0.35, 0.6);
-    let tests_mat = pal.textured_unlit(images, materials, draw_tests_board(fonts));
+    let tests_mat = pal.textured_unlit(images, materials, draw_tests_board_live(fonts, &[], "en"));
 
     spawn_box_rot(commands, pal, frame_m.clone(), tb_at(0.0, ty, 0.0), Vec3::new(tw + 0.08, th + 0.08, 0.05), tb_rot);
     if has_stand {
@@ -971,16 +916,21 @@ pub fn spawn_workflow_life(
             spawn_box_rot(commands, pal, frame_m.clone(), tb_at(sx * tw * 0.32, 0.02, 0.02), Vec3::new(0.08, 0.04, 0.50), tb_rot);
         }
     }
-    spawn_quad(commands, pal, tests_mat, tb_at(0.0, ty, 0.027), Vec2::new(tw, th), tb_rot);
+    let scr_ent = spawn_quad(commands, pal, tests_mat.clone(), tb_at(0.0, ty, 0.027), Vec2::new(tw, th), tb_rot);
+    commands.entity(scr_ent).insert(TestsBoardScreen {
+        screen_mat: tests_mat,
+        last_hash: 0,
+    });
 
-    // 8 independent per-row LED discs (`TestLampLed`)
+    // 8 independent per-row flat LED discs (`TestLampLed`: hidden when idle)
     let u = tw / 384.0;
     for row in 0..MAX_TEST_ROWS {
         let led_mat = pal.owned_emissive(materials, "#2E343D", 0.25);
         let lx = (26.0 - 192.0) * u;
         let ly = ty + (144.0 - (48.0 + row as f32 * 30.0 + 15.0)) * u;
-        let led = spawn_sphere(commands, pal, led_mat.clone(), tb_at(lx, ly, 0.032), Vec3::splat(16.0 * u));
-        commands.entity(led).insert(TestLampLed { row, mat: led_mat });
+        let disc_rot = tb_rot * Quat::from_rotation_x(FRAC_PI_2);
+        let led = spawn_cyl_rot(commands, pal, led_mat.clone(), tb_at(lx, ly, 0.032), 24.0 * u, 0.004, disc_rot);
+        commands.entity(led).insert((TestLampLed { row, mat: led_mat }, Visibility::Hidden));
     }
 
     // 5. Live Trophies Cabinet + Opening Plaque (`trophies.js:56-120`)
@@ -1275,6 +1225,26 @@ pub struct TrophySyncParams<'w, 's> {
     >,
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct BoardLiveParams<'w, 's> {
+    pub fonts: Option<ResMut<'w, SharedFontEngine>>,
+    pub images: Option<ResMut<'w, Assets<Image>>>,
+    pub q_quota_scr: Query<'w, 's, &'static mut QuotaBoardScreen>,
+    pub q_tests_scr: Query<'w, 's, &'static mut TestsBoardScreen>,
+    pub q_lamps: Query<
+        'w,
+        's,
+        (&'static TestLampLed, &'static mut Visibility),
+        (
+            Without<PostboxLetterTip>,
+            Without<PostmanActor>,
+            Without<QuotaBoardRoot>,
+            Without<TrophyCabinetSlot>,
+            Without<TrophyPlaque>,
+        ),
+    >,
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_workflow_life_system(
     time: Res<Time>,
@@ -1323,7 +1293,7 @@ pub fn update_workflow_life_system(
             Without<TrophyPlaque>,
         ),
     >,
-    q_lamps: Query<&TestLampLed>,
+    mut boards: BoardLiveParams,
     mut trophy_sync: TrophySyncParams,
 ) {
     let dt = time.delta_secs().clamp(0.0, 0.25);
@@ -1446,16 +1416,92 @@ pub fn update_workflow_life_system(
             }
             tf.scale.y = ease.max(0.001);
         }
+        let sec_now = q.remaining_secs.ceil() as i32;
+        if q.exhausted {
+            for mut qscr in &mut boards.q_quota_scr {
+                if qscr.last_sec != sec_now || qscr.last_blink != q.blink_on {
+                    let s = sec_now.max(0) as u32;
+                    let hhmmss = format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60);
+                    if let (Some(sf), Some(mats), Some(imgs)) = (
+                        boards.fonts.as_deref_mut(),
+                        materials.as_deref(),
+                        boards.images.as_deref_mut(),
+                    ) {
+                        let surf = draw_quota_board_live(
+                            sf.get_or_init(),
+                            &hhmmss,
+                            None,
+                            "Đang chờ giới hạn đặt lại...",
+                            q.blink_on,
+                        );
+                        if WorldPalette::update_material_surface(&qscr.screen_mat, mats, imgs, surf) {
+                            qscr.last_sec = sec_now;
+                            qscr.last_blink = q.blink_on;
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    // 4. Server-room Tests lamp board LEDs (amber blink / green / red / fade to grey)
+    // 4. Server-room Tests lamp board LEDs (amber blink / green / red / fade to grey) & live canvas
     if let Some(tb) = tests.as_deref_mut() {
         tb.sim_secs += dt;
         let t = tb.sim_secs;
-        if let Some(mats) = materials.as_deref_mut() {
-            for led in &q_lamps {
-                let row = tb.rows[led.row.min(MAX_TEST_ROWS - 1)];
-                let col = match row.status {
+        let mut hasher = DefaultHasher::new();
+        let mut snaps = Vec::new();
+        for (row_idx, row) in tb.rows.iter().enumerate() {
+            (row_idx, row.status as u8).hash(&mut hasher);
+            if row.status != TestRunStatus::Idle {
+                snaps.push(TestRowSnap {
+                    name: format!("Suite {}", row_idx + 1),
+                    passed: match row.status {
+                        TestRunStatus::Pass => Some(true),
+                        TestRunStatus::Fail => Some(false),
+                        _ => None,
+                    },
+                    running: row.status == TestRunStatus::Running,
+                    runner: "cargo test".to_owned(),
+                    color_hex: match row.status {
+                        TestRunStatus::Pass => "#3DDC84",
+                        TestRunStatus::Fail => "#FF5F5F",
+                        _ => "#F6D08A",
+                    }
+                    .to_owned(),
+                });
+            }
+        }
+        let hash_val = hasher.finish();
+
+        for mut tscr in &mut boards.q_tests_scr {
+            if tscr.last_hash != hash_val
+                && let (Some(sf), Some(mats), Some(imgs)) = (
+                    boards.fonts.as_deref_mut(),
+                    materials.as_deref(),
+                    boards.images.as_deref_mut(),
+                )
+            {
+                let surf = draw_tests_board_live(sf.get_or_init(), &snaps, "en");
+                if WorldPalette::update_material_surface(&tscr.screen_mat, mats, imgs, surf) {
+                    tscr.last_hash = hash_val;
+                }
+            }
+        }
+
+        for (led, mut vis) in &mut boards.q_lamps {
+            let row = tb.rows[led.row.min(MAX_TEST_ROWS - 1)];
+            let want_vis = if row.status == TestRunStatus::Idle {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+            if *vis != want_vis {
+                *vis = want_vis;
+            }
+            if let Some(mats) = materials.as_deref_mut()
+                && let Some(m) = mats.get_mut(&led.mat)
+            {
+                m.emissive = match row.status {
                     TestRunStatus::Idle => LinearRgba::new(0.08, 0.09, 0.11, 1.0),
                     TestRunStatus::Running => {
                         if (t * 7.0).sin() > 0.0 {
@@ -1483,9 +1529,6 @@ pub fn update_workflow_life_system(
                         )
                     }
                 };
-                if let Some(m) = mats.get_mut(&led.mat) {
-                    m.emissive = col;
-                }
             }
         }
     }

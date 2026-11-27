@@ -1,13 +1,17 @@
+use crate::cast::{DutyChore, MealsBreaksState};
 use crate::interact::{InteractiveProp, PropActivated};
 use crate::layout::{DeskCoord, LayoutSpec, OfficeLayout};
 use crate::life::{OfficeLifeState, SeasonTheme};
 use crate::lights::LightingState;
-use crate::palette::{WorldEntity, WorldPalette, spawn_cyl};
+use crate::palette::{WorldEntity, WorldPalette};
 use crate::props_detail::PropsLiveTelemetry;
+use crate::SharedFontEngine;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use station_canvas2d::FontEngine;
-use station_canvas2d::boards_and_social::{DutyBoardInput, DutyRowInput, draw_duty_board};
+use station_canvas2d::boards_and_social::{
+    DutyBoardInput, DutyRowInput, draw_duty_board, draw_duty_board_live,
+};
 use station_canvas2d::office_surfaces::draw_dev_server_badge;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -47,6 +51,17 @@ impl PropRng {
         let idx = ((self.next_f32() * slice.len() as f32).floor() as usize).min(slice.len() - 1);
         &slice[idx]
     }
+}
+
+#[derive(Component, Debug, Clone)]
+pub struct DutyBoardScreen {
+    pub screen_mat: Handle<StandardMaterial>,
+    pub last_key: ([bool; 4], Option<u8>, bool),
+}
+
+#[derive(Component, Debug, Clone, Copy)]
+pub struct SinkMug {
+    pub slot: usize,
 }
 
 #[derive(Component, Debug, Clone)]
@@ -309,6 +324,10 @@ fn spawn_duty_board_and_sink_cups(
     commands
         .spawn((
             WorldEntity,
+            DutyBoardScreen {
+                screen_mat: db_mat.clone(),
+                last_key: ([false; 4], None, false),
+            },
             InteractiveProp::new("duty-board", "pantry", "Pantry Duty Board"),
             Transform::from_xyz(bx, by, bz),
             Visibility::default(),
@@ -364,20 +383,64 @@ fn spawn_duty_board_and_sink_cups(
             ));
         });
 
-    // Cups waiting by the pantry sink (`duty-board.js:70-76, 102`)
-    let cup_colors = ["#FFFFFF", "#F3E9D8", "#3F7CC4", "#D6ECF5", "#E8742A"];
-    for (i, (cx, cz)) in [
-        (12.41_f32, -7.46_f32),
-        (12.55, -7.46),
-        (12.69, -7.46),
-        (12.41, -7.63),
-        (12.86, -7.50),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let cm = palette.mat(materials, cup_colors[i % cup_colors.len()], 0.35, 0.0);
-        spawn_cyl(commands, palette, cm, Vec3::new(cx, 1.045, cz), 0.08, 0.09);
+    // 24 handled ceramic sink mugs along Oracle `duty-board.js:70-76` SLOTS (`0..=24` toggled cleanly)
+    let mug_colors = [
+        "#FFFFFF", "#F3E9D8", "#3F7CC4", "#D6ECF5", "#E8742A", "#FFFFFF", "#2E9E4A", "#F2D3B3",
+    ];
+    let mug_mats: Vec<Handle<StandardMaterial>> = mug_colors
+        .iter()
+        .map(|hx| palette.mat(materials, hx, 0.35, 0.0))
+        .collect();
+    let mut slots: Vec<(f32, f32, f32, f32)> = Vec::with_capacity(24);
+    let y0 = 1.0_f32;
+    for z in [-7.46_f32, -7.63] {
+        for x in [12.41_f32, 12.55, 12.69] {
+            slots.push((x, y0, z, 0.0));
+        }
+    }
+    for z in [-7.34_f32, -7.50, -7.66] {
+        for x in [12.14_f32, 12.25] {
+            slots.push((x, 0.99, z, 0.0));
+        }
+    }
+    for z in [-7.34_f32, -7.50, -7.66] {
+        for x in [12.86_f32, 12.97] {
+            slots.push((x, 0.99, z, 0.0));
+        }
+    }
+    for z in [-7.48_f32, -7.60] {
+        for x in [12.45_f32, 12.60, 12.68] {
+            slots.push((x + 0.02, y0 + 0.085, z + 0.03, 0.5));
+        }
+    }
+    for (slot, (mx, my, mz, tilt)) in slots.into_iter().take(24).enumerate() {
+        let cm = mug_mats[slot % mug_mats.len()].clone();
+        let yaw = (slot as f32 * 2.3) % TAU;
+        let roll = tilt * if slot % 2 == 1 { 1.0 } else { -1.0 };
+        commands
+            .spawn((
+                WorldEntity,
+                SinkMug { slot },
+                Transform::from_xyz(mx, my, mz)
+                    .with_rotation(Quat::from_euler(EulerRot::YXZ, yaw, 0.0, roll)),
+                Visibility::Hidden,
+            ))
+            .with_children(|mug| {
+                mug.spawn((
+                    WorldEntity,
+                    Mesh3d(palette.unit_cyl.clone()),
+                    MeshMaterial3d(cm.clone()),
+                    Transform::from_xyz(0.0, 0.045, 0.0).with_scale(Vec3::new(0.084, 0.09, 0.084)),
+                ));
+                mug.spawn((
+                    WorldEntity,
+                    Mesh3d(palette.unit_torus.clone()),
+                    MeshMaterial3d(cm),
+                    Transform::from_xyz(0.042, 0.048, 0.0)
+                        .with_rotation(Quat::from_rotation_x(FRAC_PI_2))
+                        .with_scale(Vec3::new(0.050, 0.014, 0.050)),
+                ));
+            });
     }
 }
 
@@ -1182,9 +1245,28 @@ pub struct DevicePropsAnimParams<'w, 's> {
     >,
 }
 
+#[derive(SystemParam)]
+pub struct DutySyncParams<'w, 's> {
+    meals: Option<Res<'w, MealsBreaksState>>,
+    fonts: Option<ResMut<'w, SharedFontEngine>>,
+    images: Option<ResMut<'w, Assets<Image>>>,
+    duty_q: Query<'w, 's, &'static mut DutyBoardScreen>,
+    mugs_q: Query<
+        'w,
+        's,
+        (&'static SinkMug, &'static mut Visibility),
+        (
+            Without<PrinterPaper>,
+            Without<DevServerBox>,
+            Without<DevServerRing>,
+            Without<StringLightsRoot>,
+        ),
+    >,
+}
+
 /// Animates `RobotVacuum` (with parented `VacuumLed` & brushes), `Aquarium` (tangent-facing fish,
 /// wagging tails, swaying seaweeds, rising bubbles, click flake feeding), `OfficePrinter` paper eject,
-/// live `DevServerBox`es, seasonal `StringLights`, and working `WallSwitch`es (zero per-frame allocs).
+/// live `DevServerBox`es, seasonal `StringLights`, working `WallSwitch`es, and `DutyBoard` + `SinkMug`s.
 #[allow(clippy::too_many_arguments)]
 pub fn animate_props_system(
     mut commands: Commands,
@@ -1198,6 +1280,7 @@ pub fn animate_props_system(
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     mut aq: AquariumAnimParams,
     mut dev: DevicePropsAnimParams,
+    mut duty: DutySyncParams,
 ) {
     let dt = time.delta_secs().min(0.1);
     let t = time.elapsed_secs();
@@ -1565,6 +1648,60 @@ pub fn animate_props_system(
             let k = (t * 0.8 + bx.phase).fract();
             let s = 0.40 * (1.0 + k * 0.9);
             rtf.scale = Vec3::new(s, 0.04, s);
+        }
+    }
+
+    // 7. Pantry DutyBoard dirty redraw + 24 SinkMugs visibility toggle (`0..=24`, `duty-board.js`)
+    if let Some(ref meals) = duty.meals {
+        let pile = (meals.duty_cups_pile as usize).min(24);
+        for (mug, mut vis) in &mut duty.mugs_q {
+            let want = if mug.slot < pile {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            if *vis != want {
+                *vis = want;
+            }
+        }
+        let active_code = meals.duty_active_chore.map(|c| c as u8);
+        let key = (meals.duty_completed, active_code, meals.duty_cups_pile > 0);
+        for mut scr in &mut duty.duty_q {
+            if scr.last_key != key
+                && let (Some(sf), Some(mats), Some(imgs)) = (
+                    duty.fonts.as_deref_mut(),
+                    materials.as_deref(),
+                    duty.images.as_deref_mut(),
+                )
+            {
+                let make_row = |c: DutyChore, k: &str, lbl: &str, p: &str| DutyRowInput {
+                    chore_key: k.into(),
+                    chore_label: lbl.into(),
+                    person: p.into(),
+                    done_at: if meals.duty_completed[c as usize] {
+                        Some("✓".into())
+                    } else {
+                        None
+                    },
+                    busy: meals.duty_active_chore == Some(c),
+                };
+                let input = DutyBoardInput {
+                    title: "TRỰC NHẬT".into(),
+                    date: "Hôm nay".into(),
+                    off_label: None,
+                    rows: vec![
+                        make_row(DutyChore::Cups, "cups", "Rửa ly", "Mai"),
+                        make_row(DutyChore::Trash, "trash", "Đổ rác", "Long"),
+                        make_row(DutyChore::Plants, "plants", "Tưới cây", "An"),
+                        make_row(DutyChore::Tables, "table", "Lau bàn", "Huy"),
+                    ],
+                    owed_footer: None,
+                };
+                let surf = draw_duty_board_live(sf.get_or_init(), &input);
+                if WorldPalette::update_material_surface(&scr.screen_mat, mats, imgs, surf) {
+                    scr.last_key = key;
+                }
+            }
         }
     }
 }
