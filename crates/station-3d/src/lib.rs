@@ -200,6 +200,7 @@ fn register_office_runtime(
                 lights::update_room_lamps_system.after(lights::LightingSyncSet),
                 rooms::sync_window_panes_system.after(lights::LightingSyncSet),
                 pro_floor::sync_restroom_stalls_system,
+                cast::animate_foosball_system,
                 entrance::animate_cozy_entrance_door_system,
                 interact::animate_selection_ring_system.after(people::animate_chibis_system),
             ),

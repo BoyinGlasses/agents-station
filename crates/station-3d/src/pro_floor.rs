@@ -44,6 +44,29 @@ pub struct PhoneBooth {
 #[derive(Component, Debug, Clone, Copy)]
 pub struct FoosballTable;
 
+#[derive(Component, Debug, Clone, Copy)]
+pub struct FoosballRod {
+    pub rod_index: u8,
+    pub team: u8, // 0 = red (-X defense), 1 = blue (+X defense)
+    pub base_x: f32,
+    pub base_z: f32,
+    pub slide_z: f32,
+    pub kick_angle: f32,
+    pub spin_vel: f32,
+}
+
+#[derive(Component, Debug, Clone, Copy)]
+pub struct FoosballFigurines {
+    pub count: usize,
+}
+
+#[derive(Component, Debug, Clone, Copy)]
+pub struct FoosballBall {
+    pub table_center: Vec3,
+    pub rel_pos: Vec2,
+    pub vel: Vec2,
+}
+
 #[derive(Component, Debug, Clone)]
 pub struct CoolerScreen {
     pub material: Handle<StandardMaterial>,
@@ -506,7 +529,10 @@ pub fn spawn_pro_floor(
     let w = 0.7_f32;
     let top = 0.92_f32;
     let fb_ent = spawn_box(commands, palette, fb_body, Vec3::new(fx, top - 0.1, fz), Vec3::new(l, 0.2, w));
-    commands.entity(fb_ent).insert(FoosballTable);
+    commands.entity(fb_ent).insert((
+        FoosballTable,
+        crate::interact::InteractiveProp::new("foosball", "lounge", "Foosball Table"),
+    ));
     spawn_box(commands, palette, fb_pitch, Vec3::new(fx, top - 0.08, fz), Vec3::new(l - 0.08, 0.02, w - 0.08));
     spawn_box(commands, palette, fb_line, Vec3::new(fx, top - 0.068, fz), Vec3::new(0.012, 0.004, w - 0.1));
     for sz in [-1.0_f32, 1.0] {
@@ -520,14 +546,97 @@ pub fn spawn_pro_floor(
         }
     }
     spawn_box(commands, palette, fb_rim, Vec3::new(fx, 0.18, fz), Vec3::new(l - 0.2, 0.05, 0.05));
-    // 4 steel rods with team players
-    for (r_i, rx) in [-0.36_f32, -0.12, 0.12, 0.36].iter().enumerate() {
-        spawn_cyl_rot(commands, palette, sink_m.clone(), Vec3::new(fx + rx, top + 0.02, fz), 0.016, w + 0.26, Quat::from_rotation_x(FRAC_PI_2));
-        let team_m = if r_i % 2 == 0 { fb_red.clone() } else { fb_blue.clone() };
-        for pz in [-0.16_f32, 0.0, 0.16] {
-            spawn_box(commands, palette, team_m.clone(), Vec3::new(fx + rx, top - 0.01, fz + pz), Vec3::new(0.03, 0.09, 0.03));
+
+    // Exact Oracle `foosball.js:20-45`: 8 chrome rods, [1,2,3,5,5,3,2,1] = 22 figurines + handles + white ball
+    let grip_m = palette.mat(materials, "#15171B", 0.55, 0.05);
+    let head_m = palette.mat(materials, "#F2D3B3", 0.6, 0.0);
+    let ball_m = palette.mat(materials, "#FFFFFF", 0.35, 0.0);
+    const XS: [f32; 8] = [-0.47, -0.33, -0.19, -0.06, 0.06, 0.19, 0.33, 0.47];
+    const MEN: [usize; 8] = [1, 2, 3, 5, 5, 3, 2, 1];
+    const RED: [bool; 8] = [true, true, false, true, false, true, false, false];
+    let man_z = |n: usize, k: usize| -> f32 {
+        if n <= 1 {
+            0.0
+        } else {
+            (k as f32 - (n as f32 - 1.0) * 0.5) * (0.5 / (n as f32 - 1.0))
         }
+    };
+    for r_i in 0..8 {
+        let rx = XS[r_i];
+        let men = MEN[r_i];
+        let is_red = RED[r_i];
+        let side = if is_red { -1.0_f32 } else { 1.0 };
+        let team_m = if is_red { fb_red.clone() } else { fb_blue.clone() };
+        let rod_y = top + 0.02;
+        commands
+            .spawn((
+                WorldEntity,
+                FoosballRod {
+                    rod_index: r_i as u8,
+                    team: u8::from(!is_red),
+                    base_x: fx + rx,
+                    base_z: fz,
+                    slide_z: 0.0,
+                    kick_angle: 0.0,
+                    spin_vel: 0.0,
+                },
+                FoosballFigurines { count: men },
+                Transform::from_xyz(fx + rx, rod_y, fz),
+                Visibility::default(),
+            ))
+            .with_children(|rod| {
+                rod.spawn((
+                    WorldEntity,
+                    Mesh3d(palette.unit_cyl.clone()),
+                    MeshMaterial3d(sink_m.clone()),
+                    Transform::IDENTITY
+                        .with_rotation(Quat::from_rotation_x(FRAC_PI_2))
+                        .with_scale(Vec3::new(0.016, w + 0.16, 0.016)),
+                ));
+                rod.spawn((
+                    WorldEntity,
+                    Mesh3d(palette.unit_cyl.clone()),
+                    MeshMaterial3d(grip_m.clone()),
+                    Transform::from_xyz(0.0, 0.0, side * (w * 0.5 + 0.10))
+                        .with_rotation(Quat::from_rotation_x(FRAC_PI_2))
+                        .with_scale(Vec3::new(0.04, 0.07, 0.04)),
+                ));
+                for k in 0..men {
+                    let pz = man_z(men, k);
+                    rod.spawn((
+                        WorldEntity,
+                        Mesh3d(palette.unit_box.clone()),
+                        MeshMaterial3d(team_m.clone()),
+                        Transform::from_xyz(0.0, -0.025, pz).with_scale(Vec3::new(0.03, 0.05, 0.035)),
+                    ));
+                    rod.spawn((
+                        WorldEntity,
+                        Mesh3d(palette.unit_box.clone()),
+                        MeshMaterial3d(team_m.clone()),
+                        Transform::from_xyz(0.0, -0.062, pz).with_scale(Vec3::new(0.024, 0.03, 0.026)),
+                    ));
+                    rod.spawn((
+                        WorldEntity,
+                        Mesh3d(palette.unit_sphere.clone()),
+                        MeshMaterial3d(head_m.clone()),
+                        Transform::from_xyz(0.0, 0.015, pz).with_scale(Vec3::splat(0.032)),
+                    ));
+                }
+            });
     }
+    let ball_y = top - 0.048;
+    let init_rel = Vec2::new(0.12, 0.08);
+    commands.spawn((
+        WorldEntity,
+        FoosballBall {
+            table_center: Vec3::new(fx, ball_y, fz),
+            rel_pos: init_rel,
+            vel: Vec2::new(0.45, 0.28),
+        },
+        Mesh3d(palette.unit_sphere.clone()),
+        MeshMaterial3d(ball_m),
+        Transform::from_xyz(fx + init_rel.x, ball_y, fz + init_rel.y).with_scale(Vec3::splat(0.044)),
+    ));
 
     /* 11. Server room: precision AC cooler + live CPU/°C screen + fire extinguisher (`pro/floor.js:188-196`) */
     let ac_body = palette.mat(materials, "#E8EBEE", 0.5, 0.0);

@@ -843,6 +843,105 @@ pub fn step_office_games_system(
     }
 }
 
+/// Animates the 8 chrome foosball rods (lateral slide toward ball + kick spin impulse) and
+/// sub-stepped white `FoosballBall` pitch ricochets when an office match is active or clicked.
+pub fn animate_foosball_system(
+    time: Res<Time>,
+    state: Option<Res<OfficeGamesState>>,
+    mut prop_ev: EventReader<PropActivated>,
+    mut click_burst: Local<f32>,
+    mut rods_q: Query<
+        (&mut crate::pro_floor::FoosballRod, &mut Transform),
+        Without<crate::pro_floor::FoosballBall>,
+    >,
+    mut ball_q: Query<
+        (&mut crate::pro_floor::FoosballBall, &mut Transform),
+        Without<crate::pro_floor::FoosballRod>,
+    >,
+) {
+    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let t = time.elapsed_secs();
+    for ev in prop_ev.read() {
+        if ev.id == "foosball" {
+            *click_burst = 3.0;
+        }
+    }
+    if *click_burst > 0.0 {
+        *click_burst = (*click_burst - dt).max(0.0);
+    }
+    let active = state.as_deref().is_some_and(|s| s.foosball_active) || *click_burst > 0.0;
+    if !active || dt <= 0.0 {
+        return;
+    }
+
+    let Ok((mut ball, mut ball_tf)) = ball_q.single_mut() else {
+        return;
+    };
+    const XMAX: f32 = 0.53;
+    const ZMAX: f32 = 0.28;
+    const ROD_XS: [f32; 8] = [-0.47, -0.33, -0.19, -0.06, 0.06, 0.19, 0.33, 0.47];
+    const MEN: [usize; 8] = [1, 2, 3, 5, 5, 3, 2, 1];
+    let man_z = |n: usize, k: usize| -> f32 {
+        if n <= 1 {
+            0.0
+        } else {
+            (k as f32 - (n as f32 - 1.0) * 0.5) * (0.5 / (n as f32 - 1.0))
+        }
+    };
+
+    let prev_x = ball.rel_pos.x;
+    let step = ball.vel * dt;
+    ball.rel_pos += step;
+    ball.vel *= (1.0 - 0.15 * dt).clamp(0.8, 1.0);
+    if ball.rel_pos.y.abs() > ZMAX {
+        ball.rel_pos.y = ball.rel_pos.y.signum() * ZMAX;
+        ball.vel.y = -ball.vel.y;
+    }
+    if ball.rel_pos.x.abs() > XMAX {
+        if ball.rel_pos.y.abs() < 0.10 {
+            ball.rel_pos = Vec2::new(0.0, (t * 3.1).sin() * 0.10);
+            ball.vel = Vec2::new(if prev_x < 0.0 { 0.45 } else { -0.45 }, 0.28 * (t * 5.0).cos());
+        } else {
+            ball.rel_pos.x = ball.rel_pos.x.signum() * XMAX;
+            ball.vel.x = -ball.vel.x;
+        }
+    }
+    if ball.vel.x.abs() < 0.12 {
+        ball.vel.x = if ball.vel.x < 0.0 { -0.32 } else { 0.32 };
+    }
+    ball_tf.translation =
+        ball.table_center + Vec3::new(ball.rel_pos.x, 0.0, ball.rel_pos.y);
+
+    for (mut rod, mut rtf) in &mut rods_q {
+        let rx = ROD_XS[rod.rod_index as usize % 8];
+        let n = MEN[rod.rod_index as usize % 8];
+        let mut best_dz = 9.0_f32;
+        for k in 0..n {
+            let dz = ball.rel_pos.y - man_z(n, k);
+            if dz.abs() < best_dz.abs() {
+                best_dz = dz;
+            }
+        }
+        let target_slide = best_dz.clamp(-0.07, 0.07);
+        rod.slide_z += (target_slide - rod.slide_z) * (dt * 6.0).min(1.0);
+        if (prev_x - rx) * (ball.rel_pos.x - rx) <= 0.0 && (best_dz - rod.slide_z).abs() < 0.05 {
+            let dir = if rod.team == 0 { 1.0 } else { -1.0 };
+            ball.vel.x = dir * 0.95;
+            ball.vel.y = (ball.vel.y + (t * 7.0 + rod.rod_index as f32).sin() * 0.35).clamp(-0.6, 0.6);
+            ball.rel_pos.x = rx + dir * 0.025;
+            rod.spin_vel = dir * 18.0;
+        }
+        rod.spin_vel *= (-dt * 5.0).exp();
+        rod.kick_angle += rod.spin_vel * dt;
+        if rod.spin_vel.abs() < 1.0 {
+            let fidget = (t * 3.0 + rod.rod_index as f32).sin() * 0.25;
+            rod.kick_angle += (fidget - rod.kick_angle) * (dt * 3.0).min(1.0);
+        }
+        rtf.translation.z = rod.base_z + rod.slide_z;
+        rtf.rotation = Quat::from_rotation_z(rod.kick_angle);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1168,6 +1267,60 @@ mod tests {
         assert_eq!(
             world.resource::<OfficeGamesState>().billiards_stage,
             BilliardsStage::Gather
+        );
+    }
+
+    #[test]
+    fn foosball_spawns_8_rods_22_players_and_ball_and_wall_switch_only_toggles_desks_zone() {
+        let mut app = crate::tests::minimal_3d_test_app(OfficeLayout::Pro);
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .query::<&crate::pro_floor::FoosballRod>()
+                .iter(app.world())
+                .count(),
+            8
+        );
+        assert_eq!(
+            app.world_mut()
+                .query::<&crate::pro_floor::FoosballFigurines>()
+                .iter(app.world())
+                .map(|f| f.count)
+                .sum::<usize>(),
+            22
+        );
+        assert_eq!(
+            app.world_mut()
+                .query::<&crate::pro_floor::FoosballBall>()
+                .iter(app.world())
+                .count(),
+            1
+        );
+
+        app.world_mut().resource_mut::<crate::lights::LightingState>().night = true;
+        app.update();
+        app.world_mut()
+            .resource_mut::<Events<PropActivated>>()
+            .send(PropActivated {
+                id: "switches",
+                place: "office",
+                label: "Light Switch",
+            });
+        app.world_mut()
+            .resource_mut::<Time<()>>()
+            .advance_by(std::time::Duration::from_millis(50));
+        app.update();
+
+        let occ = app
+            .world()
+            .resource::<crate::lights::RoomLampOccupancyState>();
+        assert!(
+            occ.manual_off[0],
+            "Pro wall switch must toggle ROOM_LAMP_ZONES[0] ('desks') off"
+        );
+        assert!(
+            occ.manual_off[1..].iter().all(|&off| !off),
+            "Pro wall switch must NEVER turn off non-desk room lamp zones"
         );
     }
 }

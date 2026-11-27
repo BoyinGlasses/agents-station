@@ -17,7 +17,7 @@ pub use meals_breaks::{
 };
 pub use office_games::{
     BilliardsStage, KARAOKE_SONGS, KaraokeSong, KaraokeStage, OfficeGamesState, SongMood,
-    karaoke_score, step_office_games_system,
+    animate_foosball_system, karaoke_score, step_office_games_system,
 };
 pub use staff_roles::{
     FarewellStage, InternTenure, OfficeStaffNpc, StaffCastState, StaffRole,
