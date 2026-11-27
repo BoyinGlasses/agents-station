@@ -60,10 +60,41 @@ fn render_phone_html(state: &AppState) -> String {
         }
         cards.push_str("</div>");
     }
+    let lang = state.prefs.lock().unwrap_or_else(|e| e.into_inner()).lang();
     if cards.is_empty() {
         cards.push_str("<div class=\"card\">No active sessions</div>");
     }
-    PHONE_HTML_TEMPLATE.replace("<!--APP-->", &cards)
+    PHONE_HTML_TEMPLATE
+        .replace("<!--LANG-->", lang)
+        .replace("<!--APP-->", &cards)
+}
+
+pub async fn get_panel_html(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    OptionalPeer(peer): OptionalPeer,
+    ViaTunnel(via_tunnel): ViaTunnel,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !is_authorized(
+        peer,
+        via_tunnel,
+        &headers,
+        q.get("k").map(String::as_str),
+        &state.auth,
+    ) {
+        return Redirect::to("/pin").into_response();
+    }
+    let embed = q.get("embed").map(String::as_str).unwrap_or("");
+    let lang = state.prefs.lock().unwrap_or_else(|e| e.into_inner()).lang();
+    let html = PANEL_HTML_TEMPLATE
+        .replace("<!--LANG-->", lang)
+        .replace("<!--EMBED-->", &escape_html(embed));
+    Html(html).into_response()
+}
+
+pub async fn get_demo_html() -> Html<&'static str> {
+    Html(DEMO_HTML_TEMPLATE)
 }
 
 pub async fn get_root(
@@ -240,8 +271,8 @@ self.addEventListener('notificationclick', (e) => {
 "#;
 
 const PHONE_HTML_TEMPLATE: &str = r##"<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#d66440"><title>Agents Station Remote</title>
+<html lang="<!--LANG-->"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#d66440"><title>Agents Station · Remote</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14161e;color:#f5f0e8;font-family:system-ui,-apple-system,sans-serif;margin:0;padding:14px 14px 72px;max-width:680px;margin-inline:auto}
@@ -277,9 +308,10 @@ textarea{min-height:84px;resize:vertical}
   <button id="push-btn" class="btn" type="button">Enable Push</button>
 </header>
 <nav class="tabs" role="tablist">
-  <button class="tab active" data-tab="live" type="button">Live</button>
-  <button class="tab" data-tab="chat" type="button">Chat</button>
-  <button class="tab" data-tab="task" type="button">Task</button>
+  <button class="tab active" data-tab="live" type="button" id="t-live">Live</button>
+  <button class="tab" data-tab="chat" type="button" id="t-chat">Chat</button>
+  <button class="tab" data-tab="task" type="button" id="t-task">Task</button>
+  <button class="tab" data-tab="sys" type="button" id="t-sys">System</button>
 </nav>
 <section id="tab-live" class="panel active">
   <div id="perms"></div>
@@ -289,12 +321,12 @@ textarea{min-height:84px;resize:vertical}
   <div id="chat-list"></div>
   <form id="chat-form" class="card">
     <input id="chat-input" type="text" placeholder="Message group chat…" maxlength="1500" autocomplete="off">
-    <div class="row"><button class="btn primary" type="submit">Send</button></div>
+    <div class="row"><button class="btn primary" type="submit" id="chat-send-btn">Send</button></div>
   </form>
 </section>
 <section id="tab-task" class="panel">
   <form id="task-form" class="card">
-    <label class="meta" for="task-dir">Project / Session</label>
+    <label class="meta" for="task-dir" id="lbl-proj">Project / Session</label>
     <select id="task-dir"></select>
     <div class="row">
       <select id="task-agent" style="flex:1"><option value="claude">Claude</option><option value="codex">Codex</option><option value="opencode">OpenCode</option></select>
@@ -307,12 +339,25 @@ textarea{min-height:84px;resize:vertical}
     <div id="task-note" class="note"></div>
   </form>
 </section>
+<section id="tab-sys" class="panel">
+  <div id="sys-box" class="card">Loading system stats…</div>
+  <div id="acct-box" class="card">Accounts</div>
+</section>
 <script>
 (() => {
+  const LANG = document.documentElement.lang || 'en';
+  const I18N = {
+    en: { live:'Live', chat:'Chat', task:'Task', sys:'System', allow:'Allow', deny:'Deny', skip:'Skip', arm:'Tap again to Allow', answer:'Answer', approvePlan:'Approve Plan', rejectPlan:'Reject', noSess:'No active sessions', connOk:'Live', connRe:'Reconnecting…' },
+    vi: { live:'Trực tiếp', chat:'Trò chuyện', task:'Giao việc', sys:'Hệ thống', allow:'Cho phép', deny:'Từ chối', skip:'Bỏ qua', arm:'Nhấn lại để Cho phép', answer:'Trả lời', approvePlan:'Duyệt kế hoạch', rejectPlan:'Từ chối', noSess:'Chưa có phiên nào', connOk:'Trực tiếp', connRe:'Đang kết nối lại…' },
+    th: { live:'สด', chat:'แชท', task:'สั่งงาน', sys:'ระบบ', allow:'อนุญาต', deny:'ปฏิเสธ', skip:'ข้าม', arm:'แตะอีกครั้งเพื่ออนุญาต', answer:'ตอบกลับ', approvePlan:'อนุมัติแผน', rejectPlan:'ปฏิเสธ', noSess:'ไม่มีเซสชันที่ทำงาน', connOk:'สด', connRe:'กำลังเชื่อมต่อใหม่…' }
+  }[LANG] || { live:'Live', chat:'Chat', task:'Task', sys:'System', allow:'Allow', deny:'Deny', skip:'Skip', arm:'Tap again to Allow', answer:'Answer', approvePlan:'Approve Plan', rejectPlan:'Reject', noSess:'No active sessions', connOk:'Live', connRe:'Reconnecting…' };
+  const setTxt = (id, t) => { const n = document.getElementById(id); if (n) n.textContent = t; };
+  setTxt('t-live', I18N.live); setTxt('t-chat', I18N.chat); setTxt('t-task', I18N.task); setTxt('t-sys', I18N.sys);
+
   const qs = new URLSearchParams(location.search);
   const kParam = qs.get('k');
   const withKey = (p) => kParam ? p + (p.includes('?') ? '&' : '?') + 'k=' + encodeURIComponent(kParam) : p;
-  const state = { local: false, phoneApprove: false, phoneTasks: false, sessions: [], perms: [], chat: [], projects: [], taskSessions: [] };
+  const state = { local: false, phoneApprove: false, phoneTasks: false, sessions: [], perms: [], chat: [], projects: [], taskSessions: [], armed: null };
 
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
@@ -331,14 +376,40 @@ textarea{min-height:84px;resize:vertical}
     return { ok: r.ok, status: r.status, data };
   }
 
-  // Tabs
   for (const btn of document.querySelectorAll('.tab')) {
     btn.addEventListener('click', () => {
       for (const b of document.querySelectorAll('.tab')) b.classList.toggle('active', b === btn);
       for (const p of document.querySelectorAll('.panel')) p.classList.toggle('active', p.id === 'tab-' + btn.dataset.tab);
       if (btn.dataset.tab === 'chat') loadChat();
       if (btn.dataset.tab === 'task') loadTasks();
+      if (btn.dataset.tab === 'sys') loadSys();
     });
+  }
+
+  async function loadSys() {
+    const sysRes = await apiJson('/api/sys');
+    const sysBox = document.getElementById('sys-box');
+    const acctBox = document.getElementById('acct-box');
+    if (sysRes.ok && sysRes.data) {
+      const s = sysRes.data;
+      const ramGb = ((s.ram?.usedMb || 0) / 1024).toFixed(1) + '/' + ((s.ram?.totalMb || 0) / 1024).toFixed(1) + ' GB';
+      const cpuPct = Math.round(s.cpu?.percent || 0) + '%';
+      const bat = s.battery ? (' · Bat ' + s.battery.pct + '%' + (s.battery.charging ? '⚡' : '')) : '';
+      const v = s.verdict?.level || s.verdict || 'ok';
+      sysBox.replaceChildren(
+        el('div', null, 'Host: ' + String(v).toUpperCase() + ' · CPU ' + cpuPct + ' · RAM ' + ramGb + bat),
+        el('div', 'meta', 'Sessions: ' + String(state.sessions.length))
+      );
+    }
+    if (state.local) {
+      const aRes = await apiJson('/api/accounts');
+      if (aRes.ok && aRes.data) {
+        const list = Array.isArray(aRes.data.accounts) ? aRes.data.accounts : [];
+        acctBox.replaceChildren(el('div', null, 'Accounts: ' + (list.map(a => a.slug || a.email || a.name).join(', ') || 'main')));
+      }
+    } else {
+      acctBox.replaceChildren(el('div', 'meta', 'Accounts managed on desktop host'));
+    }
   }
 
   function renderPerms() {
@@ -358,21 +429,44 @@ textarea{min-height:84px;resize:vertical}
       } else if (blockedDanger) {
         card.appendChild(el('div', 'warn', 'High-risk command (' + String(p.danger) + ') — approve on computer.'));
       } else if (p.kind === 'ask') {
+        const questions = (p.tool_input && Array.isArray(p.tool_input.questions)) ? p.tool_input.questions : [];
+        const answers = {};
+        if (questions.length) {
+          for (const q of questions) {
+            const qKey = String(q.question || p.detail || 'Question');
+            card.appendChild(el('div', 'meta', qKey));
+            if (Array.isArray(q.options)) {
+              const optsRow = el('div', 'row');
+              for (const opt of q.options) {
+                const ob = el('button', 'btn', opt.label || '');
+                ob.type = 'button';
+                ob.addEventListener('click', () => {
+                  answers[qKey] = String(opt.label || '');
+                  for (const sib of optsRow.children) sib.classList.remove('primary');
+                  ob.classList.add('primary');
+                });
+                optsRow.appendChild(ob);
+              }
+              card.appendChild(optsRow);
+            }
+          }
+        }
         const inp = el('input');
         inp.placeholder = 'Type answer…';
         card.appendChild(el('div', 'row')).appendChild(inp);
         const row = el('div', 'row');
-        const ansBtn = el('button', 'btn allow', 'Answer');
+        const ansBtn = el('button', 'btn allow', I18N.answer);
         ansBtn.type = 'button';
         ansBtn.addEventListener('click', async () => {
           const v = inp.value.trim();
-          if (!v) return;
+          const qKey = String(questions[0]?.question || p.detail || p.label || 'Question');
+          if (v) answers[qKey] = v;
+          if (!Object.keys(answers).length) return;
           ansBtn.disabled = true;
-          const qKey = String(p.detail || p.label || 'Question');
-          await apiJson('/api/perm', { id: p.id, choice: 'answer', answers: { [qKey]: v } });
+          await apiJson('/api/perm', { id: p.id, choice: 'answer', answers });
           refreshLive();
         });
-        const denyBtn = el('button', 'btn deny', 'Deny');
+        const denyBtn = el('button', 'btn deny', I18N.deny);
         denyBtn.type = 'button';
         denyBtn.addEventListener('click', async () => {
           denyBtn.disabled = true;
@@ -380,6 +474,26 @@ textarea{min-height:84px;resize:vertical}
           refreshLive();
         });
         row.append(ansBtn, denyBtn);
+        card.appendChild(row);
+      } else if (p.kind === 'plan') {
+        const planText = p.tool_input && p.tool_input.plan ? String(p.tool_input.plan) : '';
+        if (planText) card.appendChild(el('div', 'detail', planText.slice(0, 600)));
+        const row = el('div', 'row');
+        const allowBtn = el('button', 'btn allow', I18N.approvePlan);
+        allowBtn.type = 'button';
+        allowBtn.addEventListener('click', async () => {
+          allowBtn.disabled = true;
+          await apiJson('/api/perm', { id: p.id, choice: 'allow' });
+          refreshLive();
+        });
+        const denyBtn = el('button', 'btn deny', I18N.rejectPlan);
+        denyBtn.type = 'button';
+        denyBtn.addEventListener('click', async () => {
+          denyBtn.disabled = true;
+          await apiJson('/api/perm', { id: p.id, choice: 'deny' });
+          refreshLive();
+        });
+        row.append(allowBtn, denyBtn);
         card.appendChild(row);
       } else if (p.kind === 'denied') {
         const row = el('div', 'row');
@@ -401,21 +515,28 @@ textarea{min-height:84px;resize:vertical}
         card.appendChild(row);
       } else {
         const row = el('div', 'row');
-        const allowBtn = el('button', 'btn allow', 'Allow');
+        const isArmed = state.armed && state.armed.id === p.id && (Date.now() - state.armed.at) < 5000;
+        const allowBtn = el('button', 'btn ' + (isArmed ? 'deny' : 'allow'), isArmed ? I18N.arm : I18N.allow);
         allowBtn.type = 'button';
         allowBtn.addEventListener('click', async () => {
+          if (p.danger && (!state.armed || state.armed.id !== p.id || (Date.now() - state.armed.at) >= 5000)) {
+            state.armed = { id: p.id, at: Date.now() };
+            renderPerms();
+            return;
+          }
+          state.armed = null;
           allowBtn.disabled = true;
           await apiJson('/api/perm', { id: p.id, choice: 'allow' });
           refreshLive();
         });
-        const denyBtn = el('button', 'btn deny', 'Deny');
+        const denyBtn = el('button', 'btn deny', I18N.deny);
         denyBtn.type = 'button';
         denyBtn.addEventListener('click', async () => {
           denyBtn.disabled = true;
           await apiJson('/api/perm', { id: p.id, choice: 'deny' });
           refreshLive();
         });
-        const skipBtn = el('button', 'btn', 'Skip');
+        const skipBtn = el('button', 'btn', I18N.skip);
         skipBtn.type = 'button';
         skipBtn.addEventListener('click', async () => {
           skipBtn.disabled = true;
@@ -674,6 +795,46 @@ textarea{min-height:84px;resize:vertical}
 })();
 </script>
 </body></html>"##;
+
+const PANEL_HTML_TEMPLATE: &str = r##"<!doctype html>
+<html lang="<!--LANG-->" data-embed="<!--EMBED-->"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agents Station</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:12px;background:#14161e;color:#f5f0e8;font-family:system-ui,-apple-system,sans-serif}
+.hdr{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.hdr h1{font-size:15px;margin:0;color:#d66440}
+.card{background:#1e222e;border:1px solid #2f3547;border-radius:10px;padding:10px;margin-bottom:8px}
+.meta{font-size:12px;opacity:.75}
+</style></head>
+<body>
+<div class="hdr"><h1>Agents Station</h1><span id="p-status" class="meta">Panel</span></div>
+<div id="p-perms"></div>
+<div id="p-sessions"></div>
+<script>
+(() => {
+  const el = (t, c, txt) => { const n = document.createElement(t); if (c) n.className = c; if (txt != null) n.textContent = String(txt); return n; };
+  async function load() {
+    try {
+      const r = await fetch('/api/panel');
+      if (!r.ok) return;
+      const d = await r.json();
+      const pr = document.getElementById('p-perms');
+      pr.replaceChildren(...(d.perms || []).map(p => el('div', 'card', (p.name || 'Agent') + ' · ' + (p.label || p.detail || 'Permission'))));
+      const sr = document.getElementById('p-sessions');
+      sr.replaceChildren(...(d.sessions || []).map(s => el('div', 'card', (s.name || s.id) + ' · ' + (s.status || 'rest'))));
+    } catch {}
+  }
+  load();
+  try { const es = new EventSource('/stream'); es.onmessage = () => load(); } catch {}
+})();
+</script></body></html>"##;
+
+const DEMO_HTML_TEMPLATE: &str = r##"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agents Station — Demo</title>
+<style>body{margin:0;padding:24px;background:#14161e;color:#f5f0e8;font-family:system-ui,sans-serif}</style></head>
+<body><h1>Agents Station</h1><p>Interactive office preview server ready.</p></body></html>"##;
 
 #[cfg(test)]
 mod tests {

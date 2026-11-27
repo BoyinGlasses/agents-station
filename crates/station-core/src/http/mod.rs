@@ -383,6 +383,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(phone::get_root))
         .route("/phone", get(phone::get_phone))
+        .route("/panel", get(phone::get_panel_html))
+        .route("/demo", get(phone::get_demo_html))
         .route("/pin", get(phone::get_pin).post(phone::post_pin))
         .route("/manifest.webmanifest", get(phone::get_manifest))
         .route("/sw.js", get(phone::get_sw))
@@ -824,5 +826,80 @@ mod tests {
 
         let reloaded2 = OtelStore::load(otel_dir, 30, now);
         assert!((reloaded2.burn_summary("today", now).total.row.usd - 3.5).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn panel_route_todos_edit_and_295s_hold_budget_match_oracle_contract() {
+        use axum::body::to_bytes;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let app = build_router(state.clone());
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/panel?embed=ide")
+                    .header("host", "127.0.0.1:4310")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = String::from_utf8(to_bytes(res.into_body(), 128 * 1024).await.unwrap().to_vec())
+            .unwrap();
+        assert!(html.contains("Agents Station"));
+
+        let r2 = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/todos")
+                    .header("host", "127.0.0.1:4310")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"op":"add","text":"Ship P1"}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+        let todo_body: Value =
+            serde_json::from_slice(&to_bytes(r2.into_body(), 16 * 1024).await.unwrap()).unwrap();
+        assert_eq!(todo_body["todos"][0]["text"], "Ship P1");
+        assert_eq!(crate::http::hooks::hold_timeout_secs(false), 295);
+        assert_eq!(crate::http::hooks::hold_timeout_secs(true), 86_400);
+
+        let demo_res = build_router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri("/demo")
+                    .header("host", "127.0.0.1:4310")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(demo_res.status(), StatusCode::OK);
+
+        let panel_api = build_router(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/panel")
+                    .header("host", "127.0.0.1:4310")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(panel_api.status(), StatusCode::OK);
+        let pv: Value =
+            serde_json::from_slice(&to_bytes(panel_api.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(pv["ok"], true);
+        assert!(pv.get("mac").is_some());
+        assert!(pv.get("tasks").is_some());
+        assert!(pv.get("bg").is_some());
     }
 }

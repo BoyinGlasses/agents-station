@@ -234,13 +234,46 @@ const send = async (port, sid, hook_event_name, extra = {{}}) => {{
     }});
   }} catch {{}}
 }};
+const postHold = async (port, route, payload) => {{
+  try {{
+    const r = await fetch(`http://127.0.0.1:${{port}}${{route}}`, {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(295000),
+    }});
+    return r.ok ? await r.json().catch(() => null) : null;
+  }} catch {{
+    return null;
+  }}
+}};
 export const createOfficePlugin = (port = {port}) => async ({{ directory }}) => ({{
   event: async ({{ event }}) => {{
-    const p = event?.properties || {{}}, sid = p.sessionID || p.info?.id;
-    const cwd = p.info?.directory || directory || '';
+    const p = event?.properties || {{}}, sid = p.sessionID || p.sessionId || p.info?.id;
+    const cwd = p.info?.directory || p.directory || directory || '';
     if (event?.type === 'session.created') await send(port, sid, 'SessionStart', {{ cwd }});
     else if (event?.type === 'session.deleted') await send(port, sid, 'SessionEnd', {{ cwd }});
-    else if (event?.type === 'session.idle') await send(port, sid, 'Stop', {{ cwd }});
+    else if (event?.type === 'session.idle' || (event?.type === 'session.status' && p.status?.type === 'idle')) await send(port, sid, 'Stop', {{ cwd }});
+    else if (event?.type === 'session.status' && p.status?.type === 'busy') await send(port, sid, 'UserPromptSubmit', {{ cwd, prompt: '' }});
+    else if (event?.type === 'permission.asked' || event?.type === 'permission.updated') {{
+      await send(port, sid, 'PermissionRequest', {{ cwd, tool_name: p.permission || p.type || p.title || 'tool', tool_input: p.metadata || p.input || p }});
+    }}
+    else if (event?.type === 'permission.replied') await send(port, sid, 'UserPromptSubmit', {{ cwd }});
+  }},
+  'permission.ask': async (input, output) => {{
+    const sid = input?.sessionID || input?.sessionId;
+    if (!sid) return;
+    const reply = await postHold(port, '/hook/permission', {{
+      agent: 'opencode',
+      session_id: sid,
+      cwd: directory || '',
+      tool_name: input?.type || input?.title || 'tool',
+      tool_input: input?.metadata || input?.input || input || {{}},
+    }});
+    const allow = reply?.hookSpecificOutput?.permissionDecision === 'allow' || reply?.hookSpecificOutput?.decision?.behavior === 'allow';
+    const deny = reply?.hookSpecificOutput?.permissionDecision === 'deny' || reply?.hookSpecificOutput?.decision?.behavior === 'deny';
+    if (output && allow) output.status = 'allow';
+    else if (output && deny) output.status = 'deny';
   }},
   'tool.execute.before': async (input, output) => send(port, input.sessionID, 'PreToolUse', {{ tool_name: input.tool, tool_input: output?.args }}),
   'tool.execute.after': async (input) => send(port, input.sessionID, 'PostToolUse', {{ tool_name: input.tool, tool_input: input.args }}),
@@ -987,6 +1020,10 @@ mod tests {
                     assert!(saved["my-office"]["PreToolUse"].is_array());
                     assert_eq!(saved["my-office"]["PreToolUse"][0]["matcher"], "*");
                 }
+            } else {
+                let txt = std::fs::read_to_string(&settings).unwrap();
+                assert!(txt.contains("permission.asked"));
+                assert!(txt.contains("permission.ask"));
             }
 
             assert!(uninstall_agent_hooks(agent, Some(&settings), 4310).unwrap());

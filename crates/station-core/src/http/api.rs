@@ -132,31 +132,60 @@ pub async fn get_doctor(
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, StatusCode> {
     let _ = require_auth(&state, peer, via_tunnel, &headers, &q)?;
+    let port = state.bound_port.load(std::sync::atomic::Ordering::Relaxed);
     let ag_watcher = Arc::clone(&state.ag_watcher);
     let agent_hist = Arc::clone(&state.agent_history);
+    let claude_ver = Arc::clone(&state.claude_version);
     let claude_projects = state.claude_dir.join("projects");
-    let (vsix_count, ag_changed, history_count) = tokio::task::spawn_blocking(move || {
-        let vsix = crate::store::vsix::find_installed_claude_vsix(&crate::config::home_dir()).len();
-        let ag = ag_watcher
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .scan_changed()
-            .len();
-        let hist = {
-            let mut h = agent_hist.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = h.scan_jsonl_dir("claude", &claude_projects);
-            h.list(None, 50).len()
-        };
-        (vsix, ag, hist)
-    })
-    .await
-    .unwrap_or((0, 0, 0));
+    let (vsix_count, ag_changed, history_count, hooks_map, available_cli, claude_v) =
+        tokio::task::spawn_blocking(move || {
+            let vsix = crate::store::vsix::find_installed_claude_vsix(&crate::config::home_dir()).len();
+            let ag = ag_watcher
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .scan_changed()
+                .len();
+            let hist = {
+                let mut h = agent_hist.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = h.scan_jsonl_dir("claude", &claude_projects);
+                h.list(None, 50).len()
+            };
+            let mut hooks = serde_json::Map::new();
+            for agent in ["claude", "codex", "opencode", "zcode", "antigravity"] {
+                hooks.insert(
+                    agent.to_owned(),
+                    Value::Bool(crate::hooks_cli::is_agent_hooked(agent, None, port)),
+                );
+            }
+            let agents_cli = crate::state::tasks::available_agents();
+            let cv = json!(
+                claude_ver
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .current()
+                    .clone()
+            );
+            (vsix, ag, hist, hooks, agents_cli, cv)
+        })
+        .await
+        .unwrap_or_else(|_| (0, 0, 0, serde_json::Map::new(), Vec::new(), json!(null)));
+    let bg = state
+        .tasks
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .bg_probe()
+        .clone();
     Ok(Json(json!({
         "ok": true,
         "platform": state.sys.platform().name(),
         "dataDir": state.data_dir,
+        "port": port,
         "otel": state.otel.lock().unwrap_or_else(|e| e.into_inner()).info(),
         "sessions": state.office.lock().unwrap_or_else(|e| e.into_inner()).sessions.len(),
+        "hooks": hooks_map,
+        "agents": available_cli,
+        "claudeVersion": claude_v,
+        "bg": bg,
         "vsix": vsix_count,
         "antigravityRuns": ag_changed,
         "agentHistory": history_count,
@@ -883,12 +912,66 @@ pub async fn get_panel(
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, StatusCode> {
     let _ = require_auth(&state, peer, via_tunnel, &headers, &q)?;
-    let mut office = state.office.lock().unwrap_or_else(|e| e.into_inner());
-    office.bar_last_seen_ms = now_ms();
+    let now = now_ms();
+    let (sessions, perms, claude_accts, mac_snap, otel_today, tasks_list, bg_probe, phone_bg) = {
+        let mut office = state.office.lock().unwrap_or_else(|e| e.into_inner());
+        office.bar_last_seen_ms = now;
+        let sessions = office.sessions.values().cloned().collect::<Vec<_>>();
+        let perms = office.pending_perms.values().cloned().collect::<Vec<_>>();
+        drop(office);
+        let accts = state
+            .claude_accounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .view();
+        let otel_today = state
+            .otel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .burn_summary("today", now);
+        let mac_snap = state.sys.snapshot();
+        let (tasks_list, bg_probe) = {
+            let tm = state.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                tm.list().into_iter().cloned().collect::<Vec<_>>(),
+                tm.bg_probe().clone(),
+            )
+        };
+        let phone_bg = state
+            .prefs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get("phoneTasksBg")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        (sessions, perms, accts, mac_snap, otel_today, tasks_list, bg_probe, phone_bg)
+    };
+    let codex = state
+        .codex_accounts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .view();
+    let ag = state
+        .ag_accounts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .view();
     Ok(Json(json!({
         "ok": true,
-        "sessions": office.sessions.values().collect::<Vec<_>>(),
-        "perms": office.pending_perms.values().collect::<Vec<_>>(),
+        "plan": claude_accts.get("plan").cloned().unwrap_or(Value::Null),
+        "accounts": claude_accts,
+        "codex": codex,
+        "antigravity": ag,
+        "sessions": sessions,
+        "perms": perms,
+        "mac": mac_snap,
+        "burn": otel_today.total,
+        "tasks": tasks_list,
+        "bg": {
+            "on": phone_bg,
+            "supported": bg_probe.supported,
+            "version": bg_probe.version,
+        },
     })))
 }
 
@@ -1155,6 +1238,15 @@ pub async fn post_tenure(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
     require_local_post(peer, via_tunnel, &headers)?;
+    if let Some(days) = body.get("days").and_then(Value::as_u64) {
+        let d = days as u32;
+        if d == 0 || crate::state::tenure::FAREWELL_DAYS.contains(&d) {
+            let mut prefs = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = prefs.set("farewellDays", Some(json!(d)));
+            return Ok(Json(json!({ "ok": true, "days": d })));
+        }
+        return Ok(Json(json!({ "ok": false })));
+    }
     let name = body.get("name").and_then(Value::as_str).unwrap_or("");
     let op = body.get("op").and_then(Value::as_str).unwrap_or("");
     let mut tenure = state.tenure.lock().unwrap_or_else(|e| e.into_inner());
@@ -2984,7 +3076,49 @@ pub async fn post_todos(
     let mut office = state.office.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(arr) = body.get("todos").and_then(Value::as_array) {
         let _ = office.set_todos(arr.clone());
+    } else if let Some(op) = body.get("op").and_then(Value::as_str) {
+        let mut next = office.todos.clone();
+        match op {
+            "add" => {
+                if let Some(text) = body.get("text").and_then(Value::as_str).map(str::trim)
+                    && !text.is_empty()
+                {
+                    next.push(json!({
+                        "id": format!("td_{}", now_ms()),
+                        "text": text,
+                        "done": false,
+                    }));
+                }
+            }
+            "toggle" => {
+                let id = body.get("id").and_then(Value::as_str);
+                let idx = body.get("idx").and_then(Value::as_u64).map(|i| i as usize);
+                if let Some(i) = id
+                    .and_then(|id| next.iter().position(|x| x.get("id").and_then(Value::as_str) == Some(id)))
+                    .or_else(|| idx.filter(|&i| i < next.len()))
+                    && let Some(obj) = next[i].as_object_mut()
+                {
+                    let cur = obj.get("done").and_then(Value::as_bool).unwrap_or(false);
+                    obj.insert("done".to_owned(), Value::Bool(!cur));
+                }
+            }
+            "del" | "remove" => {
+                let id = body.get("id").and_then(Value::as_str);
+                let idx = body.get("idx").and_then(Value::as_u64).map(|i| i as usize);
+                if let Some(id) = id {
+                    next.retain(|x| x.get("id").and_then(Value::as_str) != Some(id));
+                } else if let Some(i) = idx.filter(|&i| i < next.len()) {
+                    next.remove(i);
+                }
+            }
+            "clear" => {
+                next.retain(|x| x.get("done").and_then(Value::as_bool) != Some(true));
+            }
+            _ => {}
+        }
+        let _ = office.set_todos(next);
     }
+    office.broadcast(json!({ "k": "todos", "todos": office.todos }));
     Ok(Json(json!({ "ok": true, "todos": office.todos })))
 }
 

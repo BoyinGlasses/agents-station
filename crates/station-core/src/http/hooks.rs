@@ -21,6 +21,23 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
 
+pub const DEFAULT_HOLD_SECS: u64 = 295;
+pub const BG_HOLD_SECS: u64 = 86_400;
+
+pub fn hold_timeout_secs(bg: bool) -> u64 {
+    if bg { BG_HOLD_SECS } else { DEFAULT_HOLD_SECS }
+}
+
+fn hook_hold_budget_ms(is_long: bool) -> u64 {
+    if is_long {
+        BG_HOLD_SECS * 1000
+    } else if std::env::var_os("OFFICE_HOLD_MS").is_some() {
+        effective_hold_ms()
+    } else {
+        DEFAULT_HOLD_SECS * 1000
+    }
+}
+
 pub async fn post_event(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -483,7 +500,8 @@ fn compute_hold_plan(state: &AppState, headers: &HeaderMap, normal_ms: u64) -> H
     };
 
     let header_ms = wait_header_ms(headers.get("x-office-wait").and_then(|v| v.to_str().ok()));
-    let phone_ms = header_ms.unwrap_or(normal_ms).min(PHONE_HOLD_MS);
+    let max_phone_cap = PHONE_HOLD_MS.max(normal_ms);
+    let phone_ms = header_ms.unwrap_or(normal_ms).min(max_phone_cap);
     let plan = hold_plan(HoldInput {
         focused,
         bar_alive,
@@ -592,6 +610,7 @@ pub async fn post_hook_permission(
     headers: HeaderMap,
     OptionalPeer(peer): OptionalPeer,
     ViaTunnel(via_tunnel): ViaTunnel,
+    Query(q): Query<HashMap<String, String>>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
     enforce_hook_loopback(peer, via_tunnel, &headers)?;
@@ -601,7 +620,8 @@ pub async fn post_hook_permission(
         return Ok(Json(json!({})));
     }
 
-    let hold = compute_hold_plan(&state, &headers, effective_hold_ms());
+    let is_long = q.get("long").map(String::as_str) == Some("1");
+    let hold = compute_hold_plan(&state, &headers, hook_hold_budget_ms(is_long));
     let hold_ms = hold.ms;
     if hold_ms == 0 {
         return Ok(Json(json!({})));
@@ -664,6 +684,7 @@ pub async fn post_hook_question(
     headers: HeaderMap,
     OptionalPeer(peer): OptionalPeer,
     ViaTunnel(via_tunnel): ViaTunnel,
+    Query(q): Query<HashMap<String, String>>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
     enforce_hook_loopback(peer, via_tunnel, &headers)?;
@@ -700,7 +721,8 @@ pub async fn post_hook_question(
         ("plan", "plan", "Plan", clip(&redact(&one_line(plan)), 200))
     };
 
-    let hold = compute_hold_plan(&state, &headers, effective_hold_ms());
+    let is_long = q.get("long").map(String::as_str) == Some("1");
+    let hold = compute_hold_plan(&state, &headers, hook_hold_budget_ms(is_long));
     let hold_ms = hold.ms;
     if hold_ms == 0 {
         return Ok(Json(json!({})));
