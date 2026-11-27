@@ -324,13 +324,29 @@ fn build_panel_summary(
 }
 
 fn draw_quota_bar_pill(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
-    let ratio = (state.burn.today_usd as f32 / 20.0).clamp(0.0, 1.0);
-    let col = level_color(ratio);
-    let val = if state.burn.today_usd > 0.0 {
-        format!("${:.2}", state.burn.today_usd)
-    } else {
-        i18n.tr("ui.topBar.reading")
+    let quotas = crate::shell::topbar::ProviderQuotas::from_accounts(&state.ai_accounts);
+    let Some((pct_u8, win)) = crate::shell::topbar::compute_tightest_plan_pct(&quotas) else {
+        return;
     };
+    let ratio = (pct_u8 as f32 / 100.0).clamp(0.0, 1.0);
+    let col = level_color(ratio);
+    let val = format!("{pct_u8}% {win}");
+    let mut hover_lines = vec![i18n.tr("ui.topBar.planLimits")];
+    if let Some(p) = quotas.claude_5h {
+        hover_lines.push(format!("Claude 5h: {p}%"));
+    }
+    if let Some(p) = quotas.claude_7d {
+        hover_lines.push(format!("Claude 7d: {p}%"));
+    }
+    if let Some(p) = quotas.codex_5h {
+        hover_lines.push(format!("Codex 5h: {p}%"));
+    }
+    if let Some(p) = quotas.codex_7d {
+        hover_lines.push(format!("Codex 7d: {p}%"));
+    }
+    if let Some(p) = quotas.ag_pct {
+        hover_lines.push(format!("Antigravity: {p}%"));
+    }
     let resp = egui::Frame::NONE
         .fill(CARD)
         .corner_radius(CornerRadius::same(8))
@@ -355,7 +371,8 @@ fn draw_quota_bar_pill(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore)
             draw_thin_bar(ui, ratio, col);
         })
         .response
-        .interact(Sense::click());
+        .interact(Sense::click())
+        .on_hover_text(hover_lines.join("\n"));
     if resp.clicked() {
         state.panel_quota_open = !state.panel_quota_open;
     }
@@ -650,6 +667,20 @@ fn draw_compact_session_card(
                     ui.painter().circle_filled(d.center(), 3.2, dot_col);
                     ui.label(heading_bold(clip_chars(&sess.project, 24), 12.0));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        let focus_btn = egui::Button::new(
+                            RichText::new("↗").size(10.0).color(MUTED),
+                        )
+                        .fill(CARD_2)
+                        .stroke(Stroke::new(1.0_f32, LINE))
+                        .corner_radius(CornerRadius::same(5))
+                        .min_size(vec2(18.0, 16.0));
+                        if ui
+                            .add(focus_btn)
+                            .on_hover_text(i18n.tr("station.clickToOpen"))
+                            .clicked()
+                        {
+                            state.push_action(UiAction::OpenSessionWindow(sess.id.clone()));
+                        }
                         if !sess.age_label.is_empty() {
                             ui.label(
                                 RichText::new(&sess.age_label)
@@ -733,7 +764,20 @@ fn draw_compact_session_card(
                     );
                 }
             });
-            let h_click = header.response.interact(Sense::click());
+            let h_click = header
+                .response
+                .interact(Sense::click())
+                .on_hover_text(if state.streamer_mode {
+                    format!("{} ({})", sess.project, sess.agent)
+                } else {
+                    format!(
+                        "{} · {}\n{} · {}",
+                        sess.project,
+                        sess.agent,
+                        sess.dir,
+                        sess.git_branch.as_deref().unwrap_or("main")
+                    )
+                });
             header_hovered = h_click.hovered();
             header_clicked = h_click.clicked();
 
@@ -867,6 +911,52 @@ fn draw_compact_mac_section(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nS
                     disk_r,
                     level_color(disk_r),
                 );
+                if state.mac_drawer.swap_total_gb > 0.0 || !state.mac_drawer.mem_pressure.is_empty() {
+                    ui.add_space(4.0);
+                    let swap_r = if state.mac_drawer.swap_total_gb > 0.0 {
+                        (state.mac_drawer.swap_used_gb / state.mac_drawer.swap_total_gb)
+                            .clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let p_label = if state.mac_drawer.mem_pressure.is_empty() {
+                        "Swap".to_owned()
+                    } else {
+                        format!("Swap · {}", state.mac_drawer.mem_pressure)
+                    };
+                    draw_meter_row(
+                        ui,
+                        &p_label,
+                        &format!(
+                            "{:.1}/{:.1} GB",
+                            state.mac_drawer.swap_used_gb, state.mac_drawer.swap_total_gb
+                        ),
+                        swap_r,
+                        level_color(swap_r),
+                    );
+                }
+                ui.add_space(5.0);
+                ui.horizontal(|ui| {
+                    let ref_btn = egui::Button::new(
+                        heading_bold(i18n.tr("ui.macDrawer.refresh"), 10.0).color(INK),
+                    )
+                    .fill(CARD_2)
+                    .stroke(Stroke::new(1.0_f32, LINE_2))
+                    .corner_radius(CornerRadius::same(6));
+                    if ui.add(ref_btn).clicked() {
+                        state.push_action(UiAction::RefreshTelemetry);
+                    }
+                    let open_btn = egui::Button::new(
+                        heading_bold(i18n.tr("ui.topBar.mac"), 10.0).color(ACCENT_HI),
+                    )
+                    .fill(CARD_2)
+                    .stroke(Stroke::new(1.0_f32, LINE_2))
+                    .corner_radius(CornerRadius::same(6));
+                    if ui.add(open_btn).clicked() {
+                        state.view_mode = ViewMode::Mode3D;
+                        state.active_drawer = ActiveDrawer::System;
+                    }
+                });
             });
     }
 }

@@ -95,20 +95,22 @@ pub fn compute_shell_layout(
     }
 }
 
+/// Returns true when the left SessionRail should be rendered (3D desktop width >= 1100px).
+pub fn should_show_session_rail(mode: ViewMode, viewport_width: f32) -> bool {
+    matches!(mode, ViewMode::Mode3D) && viewport_width >= 1100.0
+}
+
 /// Draws the 3-column control-room shell (`TopBar` + `SessionRail` + transparent `Stage` + `ActivityPanel`)
 /// and returns the exact logical `egui::Rect` of the central stage for 3D camera viewport cropping.
 pub fn draw_shell(ctx: &egui::Context, state: &mut UiState, i18n: &I18nStore) -> Rect {
     state.input_lost_focus_this_frame = false;
-    let layout = compute_shell_layout(
-        ctx.screen_rect().width(),
-        state.fullscreen_stage,
-        state.photo_mode,
-    );
+    let vp_width = ctx.screen_rect().width();
+    let layout = compute_shell_layout(vp_width, state.fullscreen_stage, state.photo_mode);
 
     if layout.show_topbar {
         topbar::draw_topbar(ctx, state, i18n, &layout);
     }
-    if layout.show_session_rail {
+    if layout.show_session_rail && should_show_session_rail(state.view_mode, vp_width) {
         session_rail::draw_session_rail(ctx, state, i18n, &layout);
     }
     if layout.show_activity_panel || layout.show_activity_bottom_sheet {
@@ -116,8 +118,8 @@ pub fn draw_shell(ctx: &egui::Context, state: &mut UiState, i18n: &I18nStore) ->
     }
 
     // Central stage: in 2D Lite mode render the grouped 2D Lite board directly inside the center
-    // column while keeping TopBar, SessionRail, and ActivityPanel visible. In 3D mode keep the
-    // stage transparent so Bevy's cropped 3D camera paints inside `stage_rect`.
+    // column while keeping TopBar and ActivityPanel visible. In 3D mode keep the stage
+    // transparent so Bevy's cropped 3D camera paints inside `stage_rect`.
     let stage_rect = ctx.available_rect();
 
     if state.view_mode == ViewMode::Lite2D {
@@ -126,6 +128,11 @@ pub fn draw_shell(ctx: &egui::Context, state: &mut UiState, i18n: &I18nStore) ->
             .show(ctx, |ui| {
                 crate::lite_view::render_lite_stage_center(ui, state, i18n);
             });
+        if state.photo_mode {
+            stage_overlays::draw_photo_bar(ctx, stage_rect, state, i18n);
+        } else if state.replay_active {
+            stage_overlays::draw_replay_bar(ctx, stage_rect, state, i18n);
+        }
         draw_stage_toasts(ctx, stage_rect, state);
         return stage_rect;
     }

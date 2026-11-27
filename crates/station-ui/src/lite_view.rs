@@ -57,16 +57,15 @@ pub fn effective_status(s: &SessionCard, perms: &[PendingPermCard]) -> &'static 
 }
 
 fn matches_query(s: &SessionCard, query: &str) -> bool {
-    let q = query.trim().to_ascii_lowercase();
+    let q = crate::fold_search_key(query.trim());
     if q.is_empty() {
         return true;
     }
     let branch = s.git_branch.as_deref().unwrap_or("");
-    let hay = format!(
+    let hay = crate::fold_search_key(&format!(
         "{} {} {} {} {} {}",
         s.project, s.agent, s.id, s.dir, branch, s.last_prompt
-    )
-    .to_ascii_lowercase();
+    ));
     q.split_whitespace().all(|word| hay.contains(word))
 }
 
@@ -235,6 +234,7 @@ fn pick_target_perm(state: &UiState) -> Option<PendingPermCard> {
         .cloned()
 }
 
+#[cfg(test)]
 fn pick_target_perm_id(state: &UiState) -> Option<String> {
     pick_target_perm(state).map(|p| p.id)
 }
@@ -545,9 +545,14 @@ fn draw_lite_session_card(
             let body = egui::Frame::NONE.show(ui, |ui| {
                 ui.set_width(ui.available_width());
 
-                // Row 1: status dot + title + right-aligned metrics (zero overlap at 1280px width)
+                // 7-column tabular strip: dot | main | doing | todo | ctx | time | cost
+                let avail_w = ui.available_width().max(320.0);
+                let col_main_w = (avail_w * 0.28).clamp(130.0, 240.0);
+                let col_doing_w = (avail_w - col_main_w - 220.0).max(90.0);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.x = 8.0;
+
+                    // 1. dot
                     let (dot_r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                     if is_work {
                         ui.painter().circle_filled(dot_r.center(), 5.5, GREEN_SOFT);
@@ -556,11 +561,45 @@ fn draw_lite_session_card(
                     }
                     ui.painter().circle_filled(dot_r.center(), 3.6, dot_col);
 
-                    ui.label(heading_bold(clip_chars(&sess.project, 24), 13.0));
+                    // 2. main (project + folder/agent)
+                    ui.allocate_ui_with_layout(
+                        vec2(col_main_w, 0.0),
+                        egui::Layout::top_down(Align::LEFT),
+                        |ui| {
+                            ui.label(heading_bold(clip_chars(&sess.project, 22), 13.0));
+                            let sub = if state.streamer_mode {
+                                sess.agent.clone()
+                            } else if !sess.dir.is_empty() {
+                                clip_chars(&sess.dir, 26)
+                            } else {
+                                sess.agent.clone()
+                            };
+                            ui.label(
+                                RichText::new(sub)
+                                    .font(FontId::new(10.0, FontFamily::Monospace))
+                                    .color(FAINT),
+                            );
+                        },
+                    );
 
-                    // Right-aligned metrics: cost, age, context bar, todo counter
+                    // 3. doing (status / now line)
+                    ui.allocate_ui_with_layout(
+                        vec2(col_doing_w, 0.0),
+                        egui::Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let (ic, text, col) =
+                                resolve_now_line(sess, group_status, state.streamer_mode, i18n);
+                            let (ic_r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                            icons::paint_icon(ui.painter(), ic_r, ic, col);
+                            ui.label(RichText::new(clip_chars(&text, 44)).size(11.5).color(col));
+                        },
+                    );
+
+                    // 7 <- 6 <- 5 <- 4 right-aligned metrics: cost | time | ctx | todo
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
+                        // 7. cost
                         if sess.cost_usd > 0.0 {
                             ui.label(
                                 RichText::new(format!("${:.2}", sess.cost_usd))
@@ -568,6 +607,7 @@ fn draw_lite_session_card(
                                     .color(MUTED),
                             );
                         }
+                        // 6. time
                         if !sess.age_label.is_empty() {
                             ui.label(
                                 RichText::new(&sess.age_label)
@@ -575,9 +615,11 @@ fn draw_lite_session_card(
                                     .color(FAINT),
                             );
                         }
+                        // 5. ctx
                         if sess.ctx_pct > 0.005 {
                             draw_ctx_bar(ui, sess.ctx_pct, i18n);
                         }
+                        // 4. todo
                         if sess.todos_total > 0 {
                             let done_s = sess.todos_done.to_string();
                             let total_s = sess.todos_total.to_string();
@@ -599,18 +641,11 @@ fn draw_lite_session_card(
                     });
                 });
 
-                // Row 1b: folder pill + git branch/dirty badge + cache-warmth indicator
+                // Metadata strip: git branch/dirty badge + cache warmth
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                    let chip_text = if state.streamer_mode {
-                        sess.agent.clone()
-                    } else if !sess.dir.is_empty() {
-                        clip_chars(&sess.dir, 30)
-                    } else {
-                        sess.agent.clone()
-                    };
-                    draw_meta_pill(ui, &chip_text, MUTED, BADGE_BG, LINE);
+                    draw_meta_pill(ui, &sess.agent, MUTED, BADGE_BG, LINE);
 
                     if let Some(branch) = &sess.git_branch
                         && !branch.is_empty()
@@ -627,18 +662,7 @@ fn draw_lite_session_card(
                     draw_cache_warmth_badge(ui, sess.cache_warmth, i18n);
                 });
 
-                // Row 2: current doing / status line
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (ic, text, col) =
-                        resolve_now_line(sess, group_status, state.streamer_mode, i18n);
-                    let (ic_r, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                    icons::paint_icon(ui.painter(), ic_r, ic, col);
-                    ui.label(RichText::new(text).size(12.0).color(col));
-                });
-
-                // Optional prompt preview line (matches `my-station-latest-check.png`)
+                // Optional prompt preview line
                 if !state.streamer_mode && !sess.last_prompt.is_empty() {
                     ui.add_space(2.0);
                     ui.label(
@@ -930,6 +954,15 @@ fn draw_nested_subagents(ui: &mut egui::Ui, sess: &SessionCard, streamer_mode: b
                                 ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                             icons::paint_icon(ui.painter(), ic_r, IconKind::Users, BLUE);
                             ui.label(heading_bold(clip_chars(&sub.label, 24), 11.0));
+                            if !sess.model.is_empty() {
+                                draw_meta_pill(
+                                    ui,
+                                    &clip_chars(&sess.model, 14),
+                                    BLUE,
+                                    BADGE_BG,
+                                    LINE,
+                                );
+                            }
                             if !streamer_mode && !sub.doing.is_empty() {
                                 ui.label(
                                     RichText::new(clip_chars(&sub.doing, 56))
@@ -1312,8 +1345,8 @@ mod tests {
             center_rect = crate::shell::draw_shell(ctx, &mut state, &i18n);
         });
         assert!(
-            (center_rect.left() - 300.0).abs() <= 1.0,
-            "2D Lite MUST keep left SessionRail (300px at 1280w), got left={}",
+            center_rect.left().abs() <= 1.0,
+            "2D Lite MUST hide left SessionRail so table owns full left width, got left={}",
             center_rect.left()
         );
         assert!(
@@ -1580,7 +1613,8 @@ mod tests {
         assert_eq!(out, LiteShortcutOutcome::None);
         assert_eq!(state.pending_perms.len(), 1);
 
-        // 3. Pressing Enter inside SessionRail search in 2D Lite must NOT open SessionDrawer
+        // 3. In 2D Lite mode, SessionRail is hidden so its search hint does not appear,
+        //    and pressing Enter inside Lite's own search must NOT open SessionDrawer.
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
         let mut shell_state = UiState::with_demo_seed(
             station_3d::OfficeLayout::Pro,
@@ -1599,21 +1633,25 @@ mod tests {
         let out_frame = ctx2.run(raw_base.clone(), |ctx| {
             let _ = crate::shell::draw_shell(ctx, &mut shell_state, &i18n);
         });
-        let rail_search_pos = find_text_center(&out_frame.shapes, "Search by name or folder")
-            .expect("expected SessionRail search hint");
-        // Focus SessionRail search by clicking it
+        assert!(
+            find_text_center(&out_frame.shapes, "Search by name or folder").is_none(),
+            "SessionRail must stay hidden in 2D Lite mode"
+        );
+        let lite_search_pos = find_text_center(&out_frame.shapes, "Find a session, project, branch")
+            .expect("expected 2D Lite search hint");
+        // Focus 2D Lite search by clicking it
         let _ = ctx2.run(
             egui::RawInput {
                 screen_rect: Some(screen),
-                events: pointer_click_events(rail_search_pos),
+                events: pointer_click_events(lite_search_pos),
                 ..Default::default()
             },
             |ctx| {
                 let _ = crate::shell::draw_shell(ctx, &mut shell_state, &i18n);
             },
         );
-        assert!(ctx2.wants_keyboard_input(), "SessionRail search must be focused");
-        // Now press Enter in SessionRail search
+        assert!(ctx2.wants_keyboard_input(), "2D Lite search must be focused");
+        // Now press Enter in 2D Lite search
         let _ = ctx2.run(
             egui::RawInput {
                 screen_rect: Some(screen),
@@ -1627,7 +1665,7 @@ mod tests {
         assert_eq!(
             shell_state.active_drawer,
             ActiveDrawer::None,
-            "Enter inside SessionRail search MUST NOT trigger Lite OpenSession on the same frame"
+            "Enter inside 2D Lite search MUST NOT trigger OpenSession on the same frame"
         );
     }
 
@@ -1840,5 +1878,12 @@ mod tests {
                 );
             },
         );
+    }
+
+    #[test]
+    fn vietnamese_search_folds_d_stroke_and_diacritics_and_lite_hides_left_rail() {
+        assert_eq!(crate::fold_search_key("Đà Nẵng 123"), "da nang 123");
+        assert!(!crate::shell::should_show_session_rail(ViewMode::Lite2D, 1440.0));
+        assert!(crate::shell::should_show_session_rail(ViewMode::Mode3D, 1440.0));
     }
 }
