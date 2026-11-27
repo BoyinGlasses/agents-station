@@ -601,6 +601,36 @@ pub fn draw_server_grid_tile() -> RgbaSurface {
     c.into_surface()
 }
 
+/// Tileable 128×128 8×8 restroom mosaic tile (`pro/floor.js:41`, 64 KB VRAM).
+pub fn draw_restroom_mosaic_tile() -> RgbaSurface {
+    const S: u32 = 128;
+    let mut c = Canvas2d::new(S, S);
+    let mut rng = SeedRng(73419);
+    c.fill(hex("#E3EBEF"));
+    let n = 8usize;
+    let cell = S as f32 / n as f32;
+    let alt = [221, 230, 235, 255];
+    for i in 0..n {
+        for j in 0..n {
+            if (i + j) % 2 == 1 {
+                c.fill_rect(i as f32 * cell, j as f32 * cell, cell, cell, alt);
+            }
+        }
+    }
+    for _ in 0..160 {
+        let x = rng.next_f32() * S as f32;
+        let y = rng.next_f32() * S as f32;
+        c.fill_rect(x, y, 2.0, 2.0, [0, 0, 0, 8]);
+    }
+    let grout = [140, 160, 175, 153];
+    for i in 0..=n {
+        let p = i as f32 * cell;
+        c.fill_rect(p - 0.75, 0.0, 1.5, S as f32, grout);
+        c.fill_rect(0.0, p - 0.75, S as f32, 1.5, grout);
+    }
+    c.into_surface()
+}
+
 /// Tileable 128×128 neutral speckled carpet/rug texture (`pro/pieces.js:36`, 64 KB VRAM),
 /// tintable to any room carpet or rug color via `StandardMaterial::base_color`.
 pub fn draw_speckle_rug_tile() -> RgbaSurface {
@@ -1270,6 +1300,7 @@ mod tests {
         let checker = draw_checker_tile();
         let subway = draw_subway_tile();
         let server = draw_server_grid_tile();
+        let mosaic = draw_restroom_mosaic_tile();
         let rug = draw_speckle_rug_tile();
         let wain = draw_wainscot_slats_tile();
 
@@ -1277,6 +1308,7 @@ mod tests {
         assert_eq!((checker.width, checker.height), (128, 128));
         assert_eq!((subway.width, subway.height), (128, 128));
         assert_eq!((server.width, server.height), (128, 128));
+        assert_eq!((mosaic.width, mosaic.height), (128, 128));
         assert_eq!((rug.width, rug.height), (128, 128));
         assert_eq!((wain.width, wain.height), (128, 128));
 
@@ -1284,6 +1316,7 @@ mod tests {
             + checker.rgba.len()
             + subway.rgba.len()
             + server.rgba.len()
+            + mosaic.rgba.len()
             + rug.rgba.len()
             + wain.rgba.len();
         assert!(
