@@ -892,7 +892,14 @@ pub fn animate_microwaves_system(
                     let h = smats.add(CupSteamMaterial {
                         params: Vec4::new(t, strength, strength * 0.7, phase),
                     });
-                    commands.entity(o.steam_ents[k]).insert(MeshMaterial3d(h.clone()));
+                    let target = o.steam_ents[k];
+                    let mat_h = h.clone();
+                    commands.queue(move |world: &mut World| {
+                        if let Ok(mut e) = world.get_entity_mut(target) {
+                            e.remove::<MeshMaterial3d<StandardMaterial>>();
+                            e.insert(MeshMaterial3d(mat_h));
+                        }
+                    });
                     o.steam_mats[k] = Some(h);
                 }
             }

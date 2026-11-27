@@ -1482,7 +1482,14 @@ pub fn animate_furniture_system(
                     let h = steam_assets.add(CupSteamMaterial {
                         params: Vec4::new(t, 1.0, opacity, phase),
                     });
-                    commands.entity(cm.steam_ents[k]).insert(MeshMaterial3d(h.clone()));
+                    let target = cm.steam_ents[k];
+                    let mat_h = h.clone();
+                    commands.queue(move |world: &mut World| {
+                        if let Ok(mut e) = world.get_entity_mut(target) {
+                            e.remove::<MeshMaterial3d<StandardMaterial>>();
+                            e.insert(MeshMaterial3d(mat_h));
+                        }
+                    });
                     cm.steam_mats[k] = Some(h);
                 }
             }
