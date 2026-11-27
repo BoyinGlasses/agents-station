@@ -10,7 +10,7 @@ use crate::rooms::{
     spawn_typed_plant, spawn_wall_window,
 };
 use bevy::prelude::*;
-use station_canvas2d::FontEngine;
+use station_canvas2d::{Canvas2d, FontEngine, RgbaSurface, TextAlign, hex};
 use station_canvas2d::office_surfaces::{
     draw_cooler_screen, draw_my_office_logo, draw_poster_ship_often, draw_poster_team_outing,
     draw_reception_tag, draw_room_plaque, draw_sprint_review_slide, draw_wc_sign,
@@ -19,6 +19,15 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 #[derive(Component, Debug, Clone, Copy)]
 pub struct ReceptionCounter;
+
+#[derive(Component, Debug, Clone, Copy)]
+pub struct HrDesk;
+
+#[derive(Component, Debug, Clone, Copy)]
+pub struct AccountantDesk;
+
+#[derive(Component, Debug, Clone, Copy)]
+pub struct AttendanceTerminal;
 
 #[derive(Component, Debug, Clone)]
 pub struct RestroomStall {
@@ -907,6 +916,297 @@ pub fn spawn_pro_floor(
 
     // Corridor water cooler (`pro/floor.js:340-342`)
     spawn_water_cooler(commands, palette, materials, 7.95, -1.95, false);
+
+    // 15. HR & Accountant workstations (`hr.js`, `accountant.js`) + lobby fingerprint terminal
+    spawn_hr_and_accountant_workstations(commands, palette, materials, images, fonts, spec);
+}
+
+fn draw_accountant_sheet_canvas(fonts: &mut FontEngine) -> RgbaSurface {
+    let mut c = Canvas2d::new(320, 200);
+    c.fill(hex("#F7F8FA"));
+    c.fill_rect(0.0, 0.0, 320.0, 36.0, hex("#1E2836"));
+    fonts.draw_text(
+        &mut c,
+        "CHI PHÍ API HÔM NAY",
+        14.0,
+        18.0,
+        15.0,
+        hex("#F6EFE4"),
+        TextAlign::Left,
+        None,
+        true,
+        false,
+    );
+    let rows = [
+        ("agents-station", "$2.45"),
+        ("office-3d", "$1.32"),
+        ("worker-core", "$1.05"),
+    ];
+    for (idx, (proj, cost)) in rows.iter().enumerate() {
+        let y = 58.0 + idx as f32 * 30.0;
+        if idx % 2 == 1 {
+            c.fill_rect(10.0, y - 10.0, 300.0, 26.0, hex("#EDF1F6"));
+        }
+        fonts.draw_text(
+            &mut c,
+            proj,
+            16.0,
+            y,
+            14.0,
+            hex("#1E232B"),
+            TextAlign::Left,
+            Some(210.0),
+            false,
+            false,
+        );
+        fonts.draw_text(
+            &mut c,
+            cost,
+            304.0,
+            y,
+            14.0,
+            hex("#2F6FB5"),
+            TextAlign::Right,
+            None,
+            true,
+            false,
+        );
+    }
+    c.fill_rect(10.0, 152.0, 300.0, 36.0, hex("#E6F4EA"));
+    fonts.draw_text(
+        &mut c,
+        "TỔNG",
+        18.0,
+        170.0,
+        15.0,
+        hex("#137333"),
+        TextAlign::Left,
+        None,
+        true,
+        false,
+    );
+    fonts.draw_text(
+        &mut c,
+        "$4.82",
+        304.0,
+        170.0,
+        18.0,
+        hex("#137333"),
+        TextAlign::Right,
+        None,
+        true,
+        false,
+    );
+    c.into_surface()
+}
+
+fn draw_attendance_screen_canvas(fonts: &mut FontEngine) -> RgbaSurface {
+    let mut c = Canvas2d::new(160, 120);
+    c.fill(hex("#0E1A26"));
+    fonts.draw_text(
+        &mut c,
+        "CHẤM CÔNG",
+        80.0,
+        18.0,
+        14.0,
+        hex("#7FA7C9"),
+        TextAlign::Center,
+        Some(144.0),
+        true,
+        false,
+    );
+    fonts.draw_text(
+        &mut c,
+        "08:30",
+        80.0,
+        64.0,
+        38.0,
+        hex("#E8F1F8"),
+        TextAlign::Center,
+        None,
+        true,
+        false,
+    );
+    fonts.draw_text(
+        &mut c,
+        "Chạm vân tay",
+        80.0,
+        104.0,
+        12.0,
+        hex("#7FA7C9"),
+        TextAlign::Center,
+        Some(144.0),
+        false,
+        false,
+    );
+    c.into_surface()
+}
+
+fn draw_attendance_earliest_plate(fonts: &mut FontEngine) -> RgbaSurface {
+    let mut c = Canvas2d::new(192, 88);
+    c.fill(hex("#F4EFE6"));
+    fonts.draw_text(
+        &mut c,
+        "ĐẾN SỚM NHẤT",
+        96.0,
+        24.0,
+        18.0,
+        hex("#7A1D16"),
+        TextAlign::Center,
+        Some(180.0),
+        true,
+        false,
+    );
+    fonts.draw_text(
+        &mut c,
+        "Chưa ai · --:--",
+        96.0,
+        62.0,
+        17.0,
+        hex("#1E232B"),
+        TextAlign::Center,
+        Some(180.0),
+        true,
+        false,
+    );
+    c.into_surface()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_hr_and_accountant_workstations(
+    commands: &mut Commands,
+    palette: &mut WorldPalette,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    fonts: &mut FontEngine,
+    spec: &LayoutSpec,
+) {
+    let wood = palette.mat(materials, "#B48A60", 0.6, 0.0);
+    let dark = palette.mat(materials, "#2B2F36", 0.5, 0.0);
+    let kb_m = palette.mat(materials, "#E8E8E6", 0.5, 0.0);
+    let white = palette.matte(materials, "#F4F1EA");
+    let pink = palette.mat(materials, "#E7A1B0", 0.9, 0.0);
+    let ledger = palette.mat(materials, "#7A1F2B", 0.7, 0.0);
+    let calc_scr = palette.emissive(materials, "#9FD8A0", 0.45);
+    let felt = palette.mat(materials, "#6F8A9A", 0.95, 0.0);
+    let cap_m = palette.mat(materials, "#9AA2AD", 0.4, 0.4);
+    let cab_m = palette.mat(materials, "#D6D9DE", 0.6, 0.0);
+    let prn_m = palette.mat(materials, "#EDEEF0", 0.5, 0.0);
+
+    // Accountant desk at (5.45, 0, 6.15), facing +X (`accountant.js:44-89`)
+    let acc_base = Vec3::new(5.45, 0.0, 6.15);
+    let acc_rot = Quat::from_rotation_y(FRAC_PI_2);
+    let acc_at = |lx: f32, ly: f32, lz: f32| acc_base + acc_rot * Vec3::new(lx, ly, lz);
+    let acc_ent = spawn_box_rot(commands, palette, wood.clone(), acc_at(0.0, 0.745, 0.0), Vec3::new(0.95, 0.05, 0.55), acc_rot);
+    commands.entity(acc_ent).insert((
+        AccountantDesk,
+        crate::interact::InteractiveProp::new("accountant_desk", "accountant", "Bàn Kế Toán"),
+    ));
+    for sx in [-1.0_f32, 1.0] {
+        spawn_box_rot(commands, palette, wood.clone(), acc_at(sx * 0.45, 0.36, 0.0), Vec3::new(0.04, 0.72, 0.5), acc_rot);
+    }
+    spawn_box_rot(commands, palette, wood.clone(), acc_at(0.0, 0.5, -0.24), Vec3::new(0.86, 0.4, 0.03), acc_rot);
+    spawn_box_rot(commands, palette, dark.clone(), acc_at(0.2, 0.87, -0.16), Vec3::new(0.06, 0.2, 0.06), acc_rot);
+    spawn_box_rot(commands, palette, dark.clone(), acc_at(0.2, 1.07, -0.15), Vec3::new(0.52, 0.33, 0.035), acc_rot);
+    let sheet_m = palette.textured_unlit(images, materials, draw_accountant_sheet_canvas(fonts));
+    spawn_quad(commands, palette, sheet_m, acc_at(0.2, 1.07, -0.128), Vec2::new(0.48, 0.30), acc_rot);
+    spawn_box_rot(commands, palette, kb_m.clone(), acc_at(-0.02, 0.778, 0.1), Vec3::new(0.36, 0.015, 0.12), acc_rot);
+    let calc_rot = acc_rot * Quat::from_rotation_y(-0.2);
+    spawn_box_rot(commands, palette, dark.clone(), acc_at(0.31, 0.78, 0.12), Vec3::new(0.09, 0.02, 0.14), calc_rot);
+    spawn_box_rot(commands, palette, calc_scr, acc_at(0.318, 0.792, 0.08), Vec3::new(0.07, 0.004, 0.035), calc_rot);
+    let vat_rot = acc_rot * Quat::from_rotation_y(0.12);
+    spawn_box_rot(commands, palette, white.clone(), acc_at(-0.33, 0.805, -0.1), Vec3::new(0.21, 0.07, 0.25), vat_rot);
+    spawn_box_rot(commands, palette, pink, acc_at(-0.33, 0.846, -0.1), Vec3::new(0.21, 0.012, 0.25), vat_rot);
+    spawn_box_rot(commands, palette, ledger, acc_at(-0.3, 0.792, 0.2), Vec3::new(0.23, 0.045, 0.31), acc_rot * Quat::from_rotation_y(-0.18));
+    let acc_plate = palette.textured_unlit(
+        images,
+        materials,
+        draw_room_plaque("KẾ TOÁN", None, "#2B2F36", "#E2B04A", "#E2B04A", None, fonts),
+    );
+    let plate_rot = acc_rot * Quat::from_rotation_x(-0.35);
+    spawn_quad(commands, palette, acc_plate, Vec3::new(5.45 + 0.27, 0.83, 6.15 - 0.12), Vec2::new(0.34, 0.09), plate_rot);
+    spawn_office_chair(commands, palette, materials, 6.11, 6.15, -FRAC_PI_2, "#4F6D8F", false);
+
+    // Acoustic felt corner divider `(5.0, 0.6, 6.72)` + admin sign (`accountant.js:68-72`)
+    spawn_box(commands, palette, felt, Vec3::new(5.0, 0.6, 6.72), Vec3::new(0.06, 1.2, 2.2));
+    spawn_box(commands, palette, cap_m, Vec3::new(5.0, 1.22, 6.72), Vec3::new(0.07, 0.04, 2.24));
+    let corner_sign = palette.textured_unlit(
+        images,
+        materials,
+        draw_room_plaque("HÀNH CHÍNH · KẾ TOÁN", None, "#1C2620", "#F6EFE4", "#E2B04A", None, fonts),
+    );
+    spawn_quad(commands, palette, corner_sign, Vec3::new(5.036, 1.06, 6.72), Vec2::new(1.3, 0.18), Quat::from_rotation_y(FRAC_PI_2));
+
+    // Cabinet & small printer `(4.66, 0, 6.0)` (`accountant.js:73-78`)
+    let cab_base = Vec3::new(4.66, 0.0, 6.0);
+    let cab_at = |lx: f32, ly: f32, lz: f32| cab_base + acc_rot * Vec3::new(lx, ly, lz);
+    spawn_box_rot(commands, palette, cab_m, cab_at(0.0, 0.3, 0.0), Vec3::new(0.45, 0.6, 0.42), acc_rot);
+    spawn_box_rot(commands, palette, prn_m, cab_at(0.0, 0.685, 0.0), Vec3::new(0.38, 0.17, 0.32), acc_rot);
+    spawn_box_rot(commands, palette, white, cab_at(0.0, 0.775, 0.1), Vec3::new(0.26, 0.012, 0.14), acc_rot);
+    spawn_box_rot(commands, palette, dark.clone(), cab_at(0.0, 0.71, 0.16), Vec3::new(0.3, 0.03, 0.02), acc_rot);
+
+    // HR desk at (5.45, 0, 7.3), facing +X (`hr.js:257-281`)
+    let hr_base = Vec3::new(5.45, 0.0, 7.3);
+    let hr_rot = Quat::from_rotation_y(-FRAC_PI_2);
+    let hr_at = |lx: f32, ly: f32, lz: f32| hr_base + hr_rot * Vec3::new(lx, ly, lz);
+    let hr_ent = spawn_box_rot(commands, palette, wood.clone(), hr_at(0.0, 0.745, 0.0), Vec3::new(0.9, 0.05, 0.55), hr_rot);
+    commands.entity(hr_ent).insert((
+        HrDesk,
+        crate::interact::InteractiveProp::new("hr_desk", "hr", "Bàn Nhân Sự"),
+    ));
+    for sx in [-1.0_f32, 1.0] {
+        spawn_box_rot(commands, palette, wood.clone(), hr_at(sx * 0.43, 0.36, 0.0), Vec3::new(0.04, 0.72, 0.5), hr_rot);
+    }
+    spawn_box_rot(commands, palette, wood, hr_at(0.0, 0.5, 0.24), Vec3::new(0.82, 0.4, 0.03), hr_rot);
+    spawn_box_rot(commands, palette, dark.clone(), hr_at(-0.12, 0.87, 0.12), Vec3::new(0.06, 0.2, 0.06), hr_rot);
+    spawn_box_rot(commands, palette, dark.clone(), hr_at(-0.12, 1.05, 0.12), Vec3::new(0.46, 0.3, 0.035), hr_rot);
+    let hr_scr = palette.emissive(materials, "#CFE5FA", 0.35);
+    spawn_quad(commands, palette, hr_scr, hr_at(-0.12, 1.05, 0.098), Vec2::new(0.42, 0.26), hr_rot * Quat::from_rotation_y(PI));
+    spawn_box_rot(commands, palette, kb_m, hr_at(-0.1, 0.778, -0.1), Vec3::new(0.34, 0.015, 0.11), hr_rot);
+    let tray_m = palette.mat(materials, "#5E6670", 0.5, 0.0);
+    spawn_box_rot(commands, palette, tray_m, hr_at(0.3, 0.78, 0.05), Vec3::new(0.24, 0.02, 0.3), hr_rot);
+    for (k, hex_col) in ["#3F7CC4", "#E8742A", "#2E9E4A", "#C9A227"].iter().enumerate() {
+        let fm = palette.mat(materials, hex_col, 0.8, 0.0);
+        spawn_box_rot(
+            commands,
+            palette,
+            fm,
+            hr_at(0.3, 0.798 + k as f32 * 0.014, 0.05),
+            Vec3::new(0.22, 0.012, 0.28),
+            hr_rot * Quat::from_rotation_y((k as f32 - 1.5) * 0.04),
+        );
+    }
+    let pad_m = palette.mat(materials, "#B23A2C", 0.7, 0.0);
+    let ink_m = palette.mat(materials, "#8E1A13", 0.6, 0.0);
+    spawn_box_rot(commands, palette, pad_m, hr_at(0.3, 0.776, -0.18), Vec3::new(0.09, 0.012, 0.06), hr_rot);
+    spawn_cyl(commands, palette, dark.clone(), hr_at(0.18, 0.8, -0.18), 0.052, 0.06);
+    spawn_cyl(commands, palette, ink_m, hr_at(0.18, 0.775, -0.18), 0.06, 0.014);
+    let sign_back = palette.mat(materials, "#1C2620", 0.6, 0.0);
+    let sign_tilt = acc_rot * Quat::from_rotation_x(-0.25);
+    let hr_plate = palette.textured_unlit(
+        images,
+        materials,
+        draw_room_plaque("NHÂN SỰ", None, "#1C2620", "#F6EFE4", "#E8865F", None, fonts),
+    );
+    spawn_box_rot(commands, palette, sign_back, hr_at(0.0, 0.805, -0.23), Vec3::new(0.24, 0.07, 0.03), sign_tilt);
+    spawn_quad(commands, palette, hr_plate, hr_at(0.0, 0.807, -0.213), Vec2::new(0.22, 0.055), sign_tilt);
+    spawn_office_chair(commands, palette, materials, 6.05, 7.3, -FRAC_PI_2, "#3D5A80", false);
+
+    // Lobby fingerprint attendance terminal beside lift doors (`hr.js:282-295`)
+    let term_base = Vec3::new(crate::entrance::LIFT_FRONT, 0.0, spec.door_z + 0.98);
+    let term_rot = Quat::from_rotation_y(FRAC_PI_2);
+    let term_at = |lx: f32, ly: f32, lz: f32| term_base + term_rot * Vec3::new(lx, ly, lz);
+    let term_ent = spawn_box_rot(commands, palette, dark, term_at(0.0, 1.24, 0.025), Vec3::new(0.13, 0.22, 0.05), term_rot);
+    commands.entity(term_ent).insert((
+        AttendanceTerminal,
+        crate::interact::InteractiveProp::new("attendance_terminal", "lobby", "Máy chấm công"),
+    ));
+    let term_scr_m = palette.textured_unlit(images, materials, draw_attendance_screen_canvas(fonts));
+    spawn_quad(commands, palette, term_scr_m, term_at(0.0, 1.285, 0.052), Vec2::new(0.105, 0.079), term_rot);
+    let pad_glow = palette.emissive(materials, "#3BAA6A", 0.9);
+    spawn_box_rot(commands, palette, pad_glow, term_at(0.0, 1.185, 0.052), Vec3::new(0.05, 0.035, 0.008), term_rot);
+    let earliest_m = palette.textured_lit(images, materials, draw_attendance_earliest_plate(fonts), 0.75);
+    spawn_quad(commands, palette, earliest_m, term_at(0.0, 1.04, 0.012), Vec2::new(0.15, 0.068), term_rot);
 }
 
 /// Closes occupied WC stall doors (`+1.25 -> 0.0 rad`) and flips indicator LED (`#3DDC84 -> #FF4D4D`).
@@ -965,6 +1265,9 @@ mod tests {
 
         let booths: Vec<_> = app.world_mut().query::<&PhoneBooth>().iter(app.world()).collect();
         assert_eq!(booths.len(), 1, "only 1 green phone booth at z=6.0 alongside karaoke booth");
+        assert_eq!(app.world_mut().query::<&HrDesk>().iter(app.world()).count(), 1);
+        assert_eq!(app.world_mut().query::<&AccountantDesk>().iter(app.world()).count(), 1);
+        assert_eq!(app.world_mut().query::<&AttendanceTerminal>().iter(app.world()).count(), 1);
         for stall in app.world_mut().query::<&RestroomStall>().iter(app.world()) {
             let rot = app.world().get::<Transform>(stall.door_pivot).unwrap().rotation.to_euler(EulerRot::YXZ).0;
             assert!((rot - 1.25).abs() < 0.05, "unoccupied WC door must swing outward +1.25 rad, got {rot}");

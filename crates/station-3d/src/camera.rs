@@ -140,6 +140,11 @@ impl ObstacleGrid {
             grid.mark_rect_center(-3.2, 1.45, 0.24, 0.24);
             grid.mark_rect_center(8.92, -6.6, 0.22, 0.22);
             grid.mark_rect_center(7.95, -1.95, 0.22, 0.22);
+            // Accountant & HR corner workstations + divider (`accountant.js`, `hr.js`)
+            grid.mark_rect_center(5.45, 6.15, 0.32, 0.50);
+            grid.mark_rect_center(5.45, 7.30, 0.32, 0.48);
+            grid.mark_rect_center(5.00, 6.72, 0.08, 1.15);
+            grid.mark_rect_center(4.66, 6.00, 0.25, 0.25);
             // Terrace planters & outdoor bistro table (`rooms.rs:684-718`)
             for (px, pz) in [
                 (14.9_f32, -7.7_f32),
