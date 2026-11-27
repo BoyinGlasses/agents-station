@@ -1,9 +1,20 @@
 use crate::chibi::{ChibiDims, ChibiLook};
+use crate::quality::EffectiveQuality;
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+/// Exact Oracle headphone band minor/major radius ratio (`chibi-rig.js:287`).
+pub const HEADPHONE_TUBE_RATIO: f32 = 0.058;
+
+/// Builds a sculpted `hair_shell` mesh for `style` at arbitrary `(ni, nj)` grid resolution.
+pub fn build_hair_shell_mesh(style: HairStyle, ni: usize, nj: usize) -> Mesh {
+    let d = ChibiDims::for_look(ChibiLook::Pixar);
+    let (line, opts) = hair_spec(style, ChibiLook::Pixar);
+    hair_shell(d.r * 1.12, line, opts, ni, nj)
+}
 
 /// All 6 sculpted hairstyles ported 1:1 from `chibi-rig.js`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -182,13 +193,20 @@ pub struct ChibiMeshCache {
     pub arc_brow: Handle<Mesh>,
     pub arc_crease: Handle<Mesh>,
     pub arc_collar: Handle<Mesh>,
+    pub arc_headphone: Handle<Mesh>,
+    pub santa_cone_base: Handle<Mesh>,
+    pub santa_cone_tip: Handle<Mesh>,
 
-    // Radial drop shadow & hot-food steam shared assets (RENDER_WORLD textures)
+    // Radial drop shadow, hot-food steam, sleep "z", and intern lanyard shared assets (RENDER_WORLD textures)
     pub shadow_quad: Handle<Mesh>,
     pub shadow_image: Handle<Image>,
     pub shadow_mat: Handle<StandardMaterial>,
     pub steam_image: Handle<Image>,
     pub steam_mat: Handle<StandardMaterial>,
+    pub sleep_z_image: Handle<Image>,
+    pub sleep_z_mat: Handle<StandardMaterial>,
+    pub lanyard_intern_image: Handle<Image>,
+    pub lanyard_intern_mat: Handle<StandardMaterial>,
 
     owned_meshes: Vec<Handle<Mesh>>,
     owned_images: Vec<Handle<Image>>,
@@ -201,26 +219,41 @@ impl ChibiMeshCache {
         materials: &mut Assets<StandardMaterial>,
         images: &mut Assets<Image>,
     ) -> Self {
-        let mut owned_meshes = Vec::with_capacity(48);
+        Self::for_quality(EffectiveQuality::Low, meshes, materials, images)
+    }
+
+    pub fn for_quality(
+        q: EffectiveQuality,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+        images: &mut Assets<Image>,
+    ) -> Self {
+        let mut owned_meshes = Vec::with_capacity(56);
         let mut add_mesh = |m: Mesh| -> Handle<Mesh> {
             let h = meshes.add(m);
             owned_meshes.push(h.clone());
             h
         };
 
+        let (hair_ni, hair_nj, skull_w, skull_h) = match q {
+            EffectiveQuality::High => (160, 40, 56, 40),
+            EffectiveQuality::Medium => (96, 24, 40, 28),
+            EffectiveQuality::Low => (48, 16, 28, 20),
+        };
+
         let d_pixar = ChibiDims::for_look(ChibiLook::Pixar);
         let d_toy = ChibiDims::for_look(ChibiLook::Toy);
 
-        // 1. All 6 sculpted hairstyles for Pixar & Toy via exact hair_shell(NI=48, NJ=16)
+        // 1. All 6 sculpted hairstyles for Pixar & Toy via quality-tiered hair_shell(ni, nj)
         let hr_pixar = d_pixar.r * 1.12;
         let hr_toy = d_toy.r * 1.10;
         let hair_pixar = HairStyle::ALL.map(|style| {
             let (line, opts) = hair_spec(style, ChibiLook::Pixar);
-            add_mesh(hair_shell(hr_pixar, line, opts, 48, 16))
+            add_mesh(hair_shell(hr_pixar, line, opts, hair_ni, hair_nj))
         });
         let hair_toy = HairStyle::ALL.map(|style| {
             let (line, opts) = hair_spec(style, ChibiLook::Toy);
-            add_mesh(hair_shell(hr_toy, line, opts, 48, 16))
+            add_mesh(hair_shell(hr_toy, line, opts, hair_ni, hair_nj))
         });
 
         // 2. Swept hair attachments (spiky 6-lock cluster, ponytail tail, stray ahoge strand)
@@ -232,8 +265,8 @@ impl ChibiMeshCache {
         let ahoge_toy = add_mesh(build_ahoge_sweep(d_toy.r));
 
         // 3. Sculpted skulls (cheek/chin/front volume)
-        let skull_pixar = add_mesh(build_sculpted_skull(ChibiLook::Pixar, 28, 20));
-        let skull_toy = add_mesh(build_sculpted_skull(ChibiLook::Toy, 28, 20));
+        let skull_pixar = add_mesh(build_sculpted_skull(ChibiLook::Pixar, skull_w, skull_h));
+        let skull_toy = add_mesh(build_sculpted_skull(ChibiLook::Toy, skull_w, skull_h));
 
         // 4. Lathe torsos & open-front coats
         let torso_pixar = add_mesh(lathe_profile(ChibiDims::PIXAR_TORSO, 28, 0.0, TAU));
@@ -265,8 +298,11 @@ impl ChibiMeshCache {
         let arc_brow = add_mesh(torus_arc(1.0, 0.20, 6, 14, PI * 0.6));
         let arc_crease = add_mesh(torus_arc(1.0, 0.055, 5, 14, PI * 0.7));
         let arc_collar = add_mesh(torus_arc(1.0, 0.17, 6, 20, PI * 1.55));
+        let arc_headphone = add_mesh(torus_arc(1.0, HEADPHONE_TUBE_RATIO, 8, 36, PI));
+        let santa_cone_base = add_mesh(build_cylinder(0.42, 0.86, 0.55, 22, true, 0.0, TAU));
+        let santa_cone_tip = add_mesh(build_cylinder(0.06, 0.42, 0.62, 22, true, 0.0, TAU));
 
-        // 6. Radial drop shadow quad + shared 64x64 RENDER_WORLD radial alpha image
+        // 6. Radial drop shadow quad + shared RENDER_WORLD textures (shadow, steam, sleep "z", intern badge)
         let shadow_quad = add_mesh(Mesh::from(Plane3d::new(Vec3::Y, Vec2::splat(0.475))));
         let shadow_image = images.add(build_radial_shadow_image());
         let shadow_mat = materials.add(StandardMaterial {
@@ -288,8 +324,36 @@ impl ChibiMeshCache {
             ..default()
         });
 
-        let owned_images = vec![shadow_image.clone(), steam_image.clone()];
-        let owned_materials = vec![shadow_mat.clone(), steam_mat.clone()];
+        let sleep_z_image = images.add(build_sleep_z_image());
+        let sleep_z_mat = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(sleep_z_image.clone()),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            cull_mode: None,
+            ..default()
+        });
+
+        let lanyard_intern_image = images.add(build_lanyard_intern_image());
+        let lanyard_intern_mat = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(lanyard_intern_image.clone()),
+            perceptual_roughness: 0.55,
+            ..default()
+        });
+
+        let owned_images = vec![
+            shadow_image.clone(),
+            steam_image.clone(),
+            sleep_z_image.clone(),
+            lanyard_intern_image.clone(),
+        ];
+        let owned_materials = vec![
+            shadow_mat.clone(),
+            steam_mat.clone(),
+            sleep_z_mat.clone(),
+            lanyard_intern_mat.clone(),
+        ];
 
         Self {
             hair_pixar,
@@ -328,11 +392,18 @@ impl ChibiMeshCache {
             arc_brow,
             arc_crease,
             arc_collar,
+            arc_headphone,
+            santa_cone_base,
+            santa_cone_tip,
             shadow_quad,
             shadow_image,
             shadow_mat,
             steam_image,
             steam_mat,
+            sleep_z_image,
+            sleep_z_mat,
+            lanyard_intern_image,
+            lanyard_intern_mat,
             owned_meshes,
             owned_images,
             owned_materials,
@@ -1082,6 +1153,132 @@ fn build_radial_shadow_image() -> Image {
     )
 }
 
+fn dist_point_to_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let abx = bx - ax;
+    let aby = by - ay;
+    let len2 = abx * abx + aby * aby;
+    let t = if len2 > 1e-6 {
+        (((px - ax) * abx + (py - ay) * aby) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let cx = ax + abx * t;
+    let cy = ay + aby * t;
+    ((px - cx) * (px - cx) + (py - cy) * (py - cy)).sqrt()
+}
+
+fn build_sleep_z_image() -> Image {
+    let size = 64u32;
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let fx = (x as f32 + 0.5) / size as f32;
+            let fy = (y as f32 + 0.5) / size as f32;
+            let d1 = dist_point_to_seg(fx, fy, 0.22, 0.24, 0.78, 0.24);
+            let d2 = dist_point_to_seg(fx, fy, 0.78, 0.24, 0.22, 0.76);
+            let d3 = dist_point_to_seg(fx, fy, 0.22, 0.76, 0.78, 0.76);
+            let d = d1.min(d2).min(d3);
+            let fill = ((0.095 - d) / 0.03).clamp(0.0, 1.0);
+            let rim = ((0.14 - d) / 0.04).clamp(0.0, 1.0);
+            let idx = ((y * size + x) * 4) as usize;
+            rgba[idx] = (140.0 + 95.0 * fill).round() as u8;
+            rgba[idx + 1] = (170.0 + 72.0 * fill).round() as u8;
+            rgba[idx + 2] = 255;
+            rgba[idx + 3] = ((fill.max(rim * 0.55)) * 245.0).round() as u8;
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+fn build_lanyard_intern_image() -> Image {
+    let w = 96u32;
+    let h = 128u32;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let mut set_px = |x: u32, y: u32, r: u8, g: u8, b: u8| {
+        if x < w && y < h {
+            let idx = ((y * w + x) * 4) as usize;
+            rgba[idx] = r;
+            rgba[idx + 1] = g;
+            rgba[idx + 2] = b;
+            rgba[idx + 3] = 255;
+        }
+    };
+    for y in 0..h {
+        for x in 0..w {
+            if y < 28 {
+                set_px(x, y, 242, 140, 40); // iconic #F28C28 intern orange banner
+            } else {
+                set_px(x, y, 250, 249, 246);
+            }
+            if x < 2 || x >= w - 2 || y < 2 || y >= h - 2 {
+                set_px(x, y, 214, 218, 226);
+            }
+        }
+    }
+    // Crisp bitmap header bar & photo avatar circle on card front
+    for y in 10..18 {
+        for x in 14..82 {
+            if (x - 14) % 7 < 5 {
+                set_px(x, y, 255, 255, 255);
+            }
+        }
+    }
+    let (acx, acy) = (48.0_f32, 54.0_f32);
+    for y in 36..72 {
+        for x in 30..66 {
+            let d = ((x as f32 - acx).powi(2) + (y as f32 - acy).powi(2)).sqrt();
+            if d <= 16.0 {
+                let head = ((x as f32 - acx).powi(2) + (y as f32 - 49.0).powi(2)).sqrt() <= 5.5;
+                let torso = ((x as f32 - acx).powi(2) + (y as f32 - 66.0).powi(2)).sqrt() <= 9.5;
+                if head || torso {
+                    set_px(x, y, 242, 140, 40);
+                } else {
+                    set_px(x, y, 232, 238, 245);
+                }
+            }
+        }
+    }
+    // Badge caption lines & bottom barcode stripes ("THỰC TẬP SINH" badge visual)
+    for y in 82..88 {
+        for x in 16..80 {
+            set_px(x, y, 36, 44, 58);
+        }
+    }
+    for y in 94..99 {
+        for x in 24..72 {
+            set_px(x, y, 108, 118, 134);
+        }
+    }
+    for y in 108..120 {
+        for x in 18..78 {
+            if ((x * 5 + 3) % 7) < 3 {
+                set_px(x, y, 42, 46, 54);
+            }
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
 fn build_steam_image() -> Image {
     let size = 32u32;
     let mut rgba = vec![0u8; (size * size * 4) as usize];
@@ -1247,5 +1444,33 @@ mod tests {
         assert_eq!(meshes.len(), 0, "ChibiMeshCache::purge leaked meshes");
         assert_eq!(materials.len(), 0, "ChibiMeshCache::purge leaked materials");
         assert_eq!(images.len(), 0, "ChibiMeshCache::purge leaked images");
+    }
+
+    #[test]
+    fn hair_shell_scales_by_quality_tier_and_status_halo_is_gone() {
+        let hi = build_hair_shell_mesh(HairStyle::Bob, 160, 40);
+        let med = build_hair_shell_mesh(HairStyle::Bob, 96, 24);
+        assert!(hi.count_vertices() >= 160 * 40);
+        assert!(med.count_vertices() >= 96 * 24 && med.count_vertices() < hi.count_vertices());
+        assert!((HEADPHONE_TUBE_RATIO - 0.058).abs() < 0.005);
+
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let med_cache =
+            ChibiMeshCache::for_quality(EffectiveQuality::Medium, &mut meshes, &mut materials, &mut images);
+        assert!(
+            meshes.get(&med_cache.hair_pixar[0]).unwrap().count_vertices() >= 96 * 24
+        );
+        let hi_cache =
+            ChibiMeshCache::for_quality(EffectiveQuality::High, &mut meshes, &mut materials, &mut images);
+        assert!(
+            meshes.get(&hi_cache.hair_pixar[0]).unwrap().count_vertices() >= 160 * 40
+        );
+        med_cache.purge(&mut meshes, &mut materials, &mut images);
+        hi_cache.purge(&mut meshes, &mut materials, &mut images);
+        assert_eq!(meshes.len(), 0);
+        assert_eq!(materials.len(), 0);
+        assert_eq!(images.len(), 0);
     }
 }

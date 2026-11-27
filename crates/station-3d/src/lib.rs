@@ -277,9 +277,40 @@ pub fn spawn_full_office_world_with_life(
     night: bool,
     life_state: &life::OfficeLifeState,
 ) {
+    spawn_full_office_world_with_life_and_quality(
+        commands,
+        meshes,
+        materials,
+        images,
+        fonts,
+        assets_dir,
+        layout,
+        backdrop,
+        look,
+        night,
+        life_state,
+        quality::EffectiveQuality::Medium,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_full_office_world_with_life_and_quality(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    fonts: &mut FontEngine,
+    assets_dir: &Path,
+    layout: OfficeLayout,
+    backdrop: BackdropKind,
+    look: ChibiLook,
+    night: bool,
+    life_state: &life::OfficeLifeState,
+    effective_quality: quality::EffectiveQuality,
+) {
     let spec = LayoutSpec::for_layout(layout);
     let mut pal = WorldPalette::new(meshes);
-    let chibi_cache = ChibiMeshCache::build(meshes, materials, images);
+    let chibi_cache = ChibiMeshCache::for_quality(effective_quality, meshes, materials, images);
     let mut brands = BrandRegistry::new(assets_dir.to_path_buf());
     let mut backdrop_assets = BackdropAssets::default();
 
@@ -413,11 +444,13 @@ impl Plugin for OfficeWorldPlugin {
                   mut materials: ResMut<Assets<StandardMaterial>>,
                   mut images: ResMut<Assets<Image>>,
                   mut shared_fonts: ResMut<SharedFontEngine>,
+                  quality_state: Option<Res<quality::OfficeQualityState>>,
                   life: Option<Res<life::OfficeLifeState>>| {
                 let fonts = shared_fonts.get_or_init();
                 let fallback_life = life::OfficeLifeState::default();
                 let active_life = life.as_deref().unwrap_or(&fallback_life);
-                spawn_full_office_world_with_life(
+                let eff_q = quality_state.map(|q| q.effective).unwrap_or_default();
+                spawn_full_office_world_with_life_and_quality(
                     &mut commands,
                     &mut meshes,
                     &mut materials,
@@ -429,6 +462,7 @@ impl Plugin for OfficeWorldPlugin {
                     ChibiLook::Pixar,
                     night,
                     active_life,
+                    eff_q,
                 );
             },
         );
@@ -493,7 +527,12 @@ fn setup_chibi_closeup_scene(
     use std::f32::consts::FRAC_PI_4;
 
     let mut pal = WorldPalette::new(&mut meshes);
-    let cache = ChibiMeshCache::build(&mut meshes, &mut materials, &mut images);
+    let cache = ChibiMeshCache::for_quality(
+        quality::EffectiveQuality::High,
+        &mut meshes,
+        &mut materials,
+        &mut images,
+    );
     let ibl = ibl::OfficeIbl::generate(&mut images);
 
     // Warm oak plank floor + light cream studio backdrop wall
