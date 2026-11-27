@@ -2,7 +2,7 @@ use crate::i18n::I18nStore;
 use crate::icons::{self, IconKind};
 use crate::state::{
     ActiveDrawer, AskCardDraft, AskOption, AskQuestion, ClipShape, PendingPermCard, PhotoSize,
-    PhotoTimeMode, ReplayRange, UiAction, UiState,
+    PhotoTimeMode, ReplayRange, UiAction, UiState, is_perm_armed, try_arm_or_confirm_perm,
 };
 use crate::theme::{
     ACCENT, ACCENT_HI, AMBER, BLUE, CARD, CARD_2, CARD_3, GREEN, INK, LINE, LINE_2, MUTED, RED,
@@ -225,6 +225,7 @@ pub fn draw_perm_stack(
     if state.pending_perms.is_empty() || stage_rect.width() < 260.0 {
         return;
     }
+    handle_stage_perm_keyboard(ctx, state);
     let card_w = 340.0_f32.min(stage_rect.width() - 24.0);
     let top_y = stage_rect.top() + if state.first_person { 58.0 } else { 14.0 };
     let left_x = stage_rect.right() - card_w - 12.0;
@@ -256,6 +257,66 @@ pub fn draw_perm_stack(
         });
 }
 
+fn handle_stage_perm_keyboard(ctx: &egui::Context, state: &mut UiState) {
+    if state.input_lost_focus_this_frame
+        || state.active_drawer != ActiveDrawer::None
+        || state.open_popover.is_some()
+        || state.first_person
+        || state.photo_mode
+        || ctx.wants_keyboard_input()
+    {
+        return;
+    }
+    let has_mod = ctx.input(|i| i.modifiers.ctrl || i.modifiers.alt || i.modifiers.command);
+    if has_mod {
+        return;
+    }
+    let key_decision = if ctx.input(|i| i.key_pressed(egui::Key::Y)) {
+        Some("allow")
+    } else if ctx.input(|i| i.key_pressed(egui::Key::A)) {
+        Some("always")
+    } else if ctx.input(|i| i.key_pressed(egui::Key::N)) {
+        Some("deny")
+    } else {
+        None
+    };
+    let Some(decision) = key_decision else {
+        return;
+    };
+    let Some(p) = state
+        .pending_perms
+        .iter()
+        .find(|p| !is_rich_perm_kind(&p.kind))
+        .cloned()
+    else {
+        return;
+    };
+    let is_danger = p.danger.as_deref().is_some_and(|s| !s.is_empty());
+    let now = std::time::Instant::now();
+    match decision {
+        "allow" => {
+            if !try_arm_or_confirm_perm(&mut state.perm_danger_armed, &p.id, is_danger, now) {
+                return;
+            }
+        }
+        "always" => {
+            if !try_arm_or_confirm_perm(&mut state.perm_danger_armed, &p.id, is_danger, now) {
+                return;
+            }
+        }
+        _ => {
+            if matches!(state.perm_danger_armed.as_ref(), Some((id, _)) if id == &p.id) {
+                state.perm_danger_armed = None;
+            }
+        }
+    }
+    state.pending_perms.retain(|x| x.id != p.id);
+    state.push_action(UiAction::DecidePermission {
+        id: p.id,
+        decision: decision.to_owned(),
+    });
+}
+
 fn draw_permission_card(
     ui: &mut egui::Ui,
     p: &PendingPermCard,
@@ -263,7 +324,8 @@ fn draw_permission_card(
     i18n: &I18nStore,
 ) {
     let risky_key = p.danger.as_deref().filter(|s| !s.is_empty());
-    let border = if risky_key.is_some() { RED } else { AMBER };
+    let is_danger = risky_key.is_some();
+    let border = if is_danger { RED } else { AMBER };
     let rule = p
         .meta
         .as_ref()
@@ -323,31 +385,32 @@ fn draw_permission_card(
 
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                let armed = state.perm_danger_armed.get(&p.id).copied().unwrap_or(false);
-                let allow_lbl = if risky_key.is_some() && armed {
+                let now = std::time::Instant::now();
+                let armed = is_danger && is_perm_armed(&state.perm_danger_armed, &p.id, now);
+                let allow_lbl = if armed {
                     i18n.tr("perm.allowAgain")
                 } else {
                     i18n.tr("perm.allow")
                 };
-                let allow_btn = egui::Button::new(
-                    heading_bold(allow_lbl, 11.0).color(Color32::from_rgb(0x06, 0x15, 0x0C)),
-                )
-                .fill(if risky_key.is_some() && armed { AMBER } else { GREEN })
-                .corner_radius(CornerRadius::same(8));
-                if ui.add(allow_btn).clicked() {
-                    if risky_key.is_some() && !armed {
-                        state.perm_danger_armed.insert(p.id.clone(), true);
-                    } else {
-                        state.perm_danger_armed.remove(&p.id);
-                        state.pending_perms.retain(|x| x.id != p.id);
-                        state.push_action(UiAction::DecidePermission {
-                            id: p.id.clone(),
-                            decision: "allow".to_owned(),
-                        });
-                    }
+                let allow_fg = if armed {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgb(0x06, 0x15, 0x0C)
+                };
+                let allow_btn = egui::Button::new(heading_bold(allow_lbl, 11.0).color(allow_fg))
+                    .fill(if armed { RED } else { GREEN })
+                    .corner_radius(CornerRadius::same(8));
+                if ui.add(allow_btn).clicked()
+                    && try_arm_or_confirm_perm(&mut state.perm_danger_armed, &p.id, is_danger, now)
+                {
+                    state.pending_perms.retain(|x| x.id != p.id);
+                    state.push_action(UiAction::DecidePermission {
+                        id: p.id.clone(),
+                        decision: "allow".to_owned(),
+                    });
                 }
 
-                if risky_key.is_none() {
+                if !is_danger {
                     let always_btn = egui::Button::new(
                         heading_bold(i18n.tr("perm.always"), 11.0).color(INK),
                     )
@@ -355,7 +418,9 @@ fn draw_permission_card(
                     .stroke(Stroke::new(1.0_f32, LINE_2))
                     .corner_radius(CornerRadius::same(8));
                     if ui.add(always_btn).clicked() {
-                        state.perm_danger_armed.remove(&p.id);
+                        if matches!(state.perm_danger_armed.as_ref(), Some((id, _)) if id == &p.id) {
+                            state.perm_danger_armed = None;
+                        }
                         state.pending_perms.retain(|x| x.id != p.id);
                         state.push_action(UiAction::DecidePermission {
                             id: p.id.clone(),
@@ -369,7 +434,9 @@ fn draw_permission_card(
                         .fill(deny_bg())
                         .corner_radius(CornerRadius::same(8));
                 if ui.add(deny_btn).clicked() {
-                    state.perm_danger_armed.remove(&p.id);
+                    if matches!(state.perm_danger_armed.as_ref(), Some((id, _)) if id == &p.id) {
+                        state.perm_danger_armed = None;
+                    }
                     state.pending_perms.retain(|x| x.id != p.id);
                     state.push_action(UiAction::DecidePermission {
                         id: p.id.clone(),
@@ -380,7 +447,7 @@ fn draw_permission_card(
         });
 }
 
-fn draw_ask_card(
+pub(crate) fn draw_ask_card(
     ui: &mut egui::Ui,
     p: &PendingPermCard,
     state: &mut UiState,
@@ -510,7 +577,7 @@ fn draw_ask_card(
     }
 }
 
-fn draw_plan_card(
+pub(crate) fn draw_plan_card(
     ui: &mut egui::Ui,
     p: &PendingPermCard,
     state: &mut UiState,
@@ -623,7 +690,7 @@ fn draw_plan_card(
     }
 }
 
-fn draw_denied_card(
+pub(crate) fn draw_denied_card(
     ui: &mut egui::Ui,
     p: &PendingPermCard,
     state: &mut UiState,
@@ -698,7 +765,7 @@ fn draw_denied_card(
         });
 }
 
-fn draw_stuck_card(
+pub(crate) fn draw_stuck_card(
     ui: &mut egui::Ui,
     p: &PendingPermCard,
     state: &mut UiState,
@@ -806,7 +873,7 @@ fn draw_stuck_card(
     }
 }
 
-fn draw_ci_card(
+pub(crate) fn draw_ci_card(
     ui: &mut egui::Ui,
     p: &PendingPermCard,
     state: &mut UiState,

@@ -5,6 +5,7 @@ use crate::lite_view::{
 };
 use crate::state::{
     ActiveDrawer, CacheWarmth, PendingPermCard, SessionCard, UiAction, UiState, ViewMode,
+    is_perm_armed, try_arm_or_confirm_perm,
 };
 use crate::theme::{
     ACCENT, ACCENT_HI, AMBER, BAR, BG, BLUE, CARD, CARD_2, CARD_3, FAINT, GREEN, INK, LINE, LINE_2,
@@ -219,7 +220,30 @@ pub fn render_compact_panel_window(ctx: &egui::Context, state: &mut UiState, i18
                         ui.label(heading_bold(h, 10.0).color(AMBER));
                         ui.add_space(5.0);
                         for perm in &perms_snapshot {
-                            draw_compact_perm_card(ui, perm, state, i18n);
+                            if crate::shell::stage_overlays::is_rich_perm_kind(&perm.kind) {
+                                ui.push_id(("panel_rich_perm", &perm.id), |ui| {
+                                    match perm.kind.as_str() {
+                                        "ask" => crate::shell::stage_overlays::draw_ask_card(
+                                            ui, perm, state, i18n,
+                                        ),
+                                        "plan" => crate::shell::stage_overlays::draw_plan_card(
+                                            ui, perm, state, i18n,
+                                        ),
+                                        "denied" => crate::shell::stage_overlays::draw_denied_card(
+                                            ui, perm, state, i18n,
+                                        ),
+                                        "stuck" => crate::shell::stage_overlays::draw_stuck_card(
+                                            ui, perm, state, i18n,
+                                        ),
+                                        "ci" => crate::shell::stage_overlays::draw_ci_card(
+                                            ui, perm, state, i18n,
+                                        ),
+                                        _ => {}
+                                    }
+                                });
+                            } else {
+                                draw_compact_perm_card(ui, perm, state, i18n);
+                            }
                             ui.add_space(6.0);
                         }
                         ui.add_space(4.0);
@@ -477,19 +501,29 @@ fn draw_compact_perm_card(
     state: &mut UiState,
     i18n: &I18nStore,
 ) {
+    let risky_key = perm.danger.as_deref().filter(|s| !s.is_empty());
+    let is_danger = risky_key.is_some();
+    let now = std::time::Instant::now();
+    let armed = is_danger && is_perm_armed(&state.perm_danger_armed, &perm.id, now);
+    let border_col = if is_danger {
+        Color32::from_rgba_unmultiplied(0xFF, 0x5F, 0x5F, 145)
+    } else {
+        Color32::from_rgba_unmultiplied(0xF2, 0xB5, 0x44, 115)
+    };
     egui::Frame::NONE
-        .fill(AMBER_SOFT)
+        .fill(if is_danger { RED_SOFT } else { AMBER_SOFT })
         .corner_radius(CornerRadius::same(9))
         .inner_margin(Margin::symmetric(10, 8))
-        .stroke(Stroke::new(
-            1.0_f32,
-            Color32::from_rgba_unmultiplied(0xF2, 0xB5, 0x44, 115),
-        ))
+        .stroke(Stroke::new(1.0_f32, border_col))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(heading_bold(&perm.agent, 11.5).color(INK));
-                ui.label(RichText::new(&perm.tool).size(11.0).color(AMBER));
+                ui.label(
+                    RichText::new(&perm.tool)
+                        .size(11.0)
+                        .color(if is_danger { RED } else { AMBER }),
+                );
             });
             if !perm.summary.is_empty() && !state.streamer_mode {
                 ui.add_space(4.0);
@@ -506,17 +540,29 @@ fn draw_compact_perm_card(
                         );
                     });
             }
+            if let Some(dk) = risky_key {
+                ui.add_space(4.0);
+                let reason = i18n.tr(&format!("perm.danger.{dk}"));
+                let note = i18n.tr_vars("perm.dangerNote", &[("reason", &reason)]);
+                ui.label(heading_bold(note, 10.0).color(RED));
+            }
             ui.add_space(5.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let ok_btn = egui::Button::new(
-                    heading_bold(format!("{} (Y)", i18n.tr("perm.allow")), 11.0).color(ON_GREEN),
-                )
-                .fill(GREEN)
-                .stroke(Stroke::NONE)
-                .corner_radius(CornerRadius::same(7))
-                .min_size(vec2(78.0, 24.0));
-                if ui.add(ok_btn).clicked() {
+                let ok_label = if armed {
+                    format!("{} (Y)", i18n.tr("perm.allowAgain"))
+                } else {
+                    format!("{} (Y)", i18n.tr("perm.allow"))
+                };
+                let ok_fg = if armed { Color32::WHITE } else { ON_GREEN };
+                let ok_btn = egui::Button::new(heading_bold(ok_label, 11.0).color(ok_fg))
+                    .fill(if armed { RED } else { GREEN })
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(7))
+                    .min_size(vec2(78.0, 24.0));
+                if ui.add(ok_btn).clicked()
+                    && try_arm_or_confirm_perm(&mut state.perm_danger_armed, &perm.id, is_danger, now)
+                {
                     let id = perm.id.clone();
                     state.pending_perms.retain(|p| p.id != id);
                     state.push_action(UiAction::DecidePermission {
@@ -536,6 +582,9 @@ fn draw_compact_perm_card(
                 .corner_radius(CornerRadius::same(7))
                 .min_size(vec2(70.0, 24.0));
                 if ui.add(no_btn).clicked() {
+                    if matches!(state.perm_danger_armed.as_ref(), Some((id, _)) if id == &perm.id) {
+                        state.perm_danger_armed = None;
+                    }
                     let id = perm.id.clone();
                     state.pending_perms.retain(|p| p.id != id);
                     state.push_action(UiAction::DecidePermission {
@@ -1196,5 +1245,130 @@ mod tests {
             panel_find_text_center(&out_expanded.shapes, "CLAUDE PLAN USAGE LIMITS").is_some(),
             "expanding Plan pill must render inline quota breakdown section"
         );
+    }
+
+    #[test]
+    fn panel_enforces_two_click_danger_and_renders_ask_and_plan_forms() {
+        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let bundle = crate::fonts::load_font_bundle(&assets).expect("load_font_bundle");
+        let i18n = I18nStore::load_from_assets(&assets, "en");
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 640.0));
+
+        let mut state = UiState::new_live(
+            station_3d::OfficeLayout::Pro,
+            station_3d::BackdropKind::City,
+            false,
+        );
+        state.view_mode = ViewMode::PanelCompact;
+        state.pending_perms = vec![
+            PendingPermCard {
+                id: "panel-danger".to_owned(),
+                session_id: "s1".to_owned(),
+                agent: "claude".to_owned(),
+                tool: "Bash".to_owned(),
+                summary: "git push --force".to_owned(),
+                kind: "perm".to_owned(),
+                danger: Some("gitPush".to_owned()),
+                ..Default::default()
+            },
+            PendingPermCard {
+                id: "panel-ask".to_owned(),
+                session_id: "s1".to_owned(),
+                agent: "claude".to_owned(),
+                tool: "AskUserQuestion".to_owned(),
+                summary: "Pick deploy target".to_owned(),
+                kind: "ask".to_owned(),
+                tool_input: Some(serde_json::json!({
+                    "questions": [{
+                        "header": "Target",
+                        "question": "Where to deploy?",
+                        "options": [{ "label": "Staging", "description": "Test env" }]
+                    }]
+                })),
+                ..Default::default()
+            },
+        ];
+
+        let ctx = egui::Context::default();
+        crate::install_egui_fonts(&ctx, &bundle);
+        let raw0 = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw0.clone(), |_| {});
+        let out = ctx.run(raw0.clone(), |ctx| {
+            render_compact_panel_window(ctx, &mut state, &i18n);
+        });
+        assert!(panel_find_text_center(&out.shapes, "Where to deploy?").is_some());
+
+        let allow_pos = panel_find_text_center(&out.shapes, "Allow (Y)").expect("Allow (Y)");
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: panel_pointer_click(allow_pos),
+                ..Default::default()
+            },
+            |ctx| {
+                render_compact_panel_window(ctx, &mut state, &i18n);
+            },
+        );
+        assert!(state.drain_actions().is_empty(), "1st panel danger click must arm only");
+        let out_armed = ctx.run(raw0.clone(), |ctx| {
+            render_compact_panel_window(ctx, &mut state, &i18n);
+        });
+        let again_pos = panel_find_text_center(&out_armed.shapes, "Click again to allow (Y)")
+            .expect("armed panel Allow label");
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: panel_pointer_click(again_pos),
+                ..Default::default()
+            },
+            |ctx| {
+                render_compact_panel_window(ctx, &mut state, &i18n);
+            },
+        );
+        let acts = state.drain_actions();
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            UiAction::DecidePermission { id, decision } if id == "panel-danger" && decision == "allow"
+        )));
+
+        // Verify ExitPlanMode approve/revise form renders and submits feedback in /panel
+        state.pending_perms = vec![PendingPermCard {
+            id: "panel-plan".to_owned(),
+            session_id: "s1".to_owned(),
+            agent: "claude".to_owned(),
+            tool: "ExitPlanMode".to_owned(),
+            summary: "Step 1".to_owned(),
+            kind: "plan".to_owned(),
+            tool_input: Some(serde_json::json!({ "plan": "### Plan\n- Ship safely" })),
+            ..Default::default()
+        }];
+        state
+            .perm_plan_notes
+            .insert("panel-plan".to_owned(), "Split PR".to_owned());
+        let out_plan = ctx.run(raw0, |ctx| {
+            render_compact_panel_window(ctx, &mut state, &i18n);
+        });
+        assert!(panel_find_text_center(&out_plan.shapes, &i18n.tr("perm.approvePlan")).is_some());
+        let rev_pos = panel_find_text_center(&out_plan.shapes, &i18n.tr("perm.revise"))
+            .expect("Revise button in /panel");
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: panel_pointer_click(rev_pos),
+                ..Default::default()
+            },
+            |ctx| {
+                render_compact_panel_window(ctx, &mut state, &i18n);
+            },
+        );
+        let plan_acts = state.drain_actions();
+        assert!(plan_acts.iter().any(|a| matches!(
+            a,
+            UiAction::DecidePlan { id, approve: false, feedback }
+            if id == "panel-plan" && feedback == "Split PR"
+        )));
     }
 }

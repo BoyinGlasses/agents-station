@@ -1,7 +1,8 @@
 use crate::i18n::I18nStore;
 use crate::icons::{self, IconKind};
 use crate::state::{
-    ActiveDrawer, CacheWarmth, PendingPermCard, SessionCard, UiAction, UiState, normalize_status,
+    ActiveDrawer, CacheWarmth, PendingPermCard, SessionCard, UiAction, UiState, is_perm_armed,
+    normalize_status, try_arm_or_confirm_perm,
 };
 use crate::theme::{
     ACCENT, ACCENT_HI, AMBER, BLUE, CARD, CARD_2, CARD_3, FAINT, GREEN, INK, LINE, LINE_2, MUTED,
@@ -167,6 +168,8 @@ pub fn handle_lite_keyboard(
 
     let decide = if ctx.input(|i| i.key_pressed(Key::Y)) {
         Some("allow")
+    } else if ctx.input(|i| i.key_pressed(Key::A)) {
+        Some("always")
     } else if ctx.input(|i| i.key_pressed(Key::N)) {
         Some("deny")
     } else {
@@ -174,8 +177,21 @@ pub fn handle_lite_keyboard(
     };
 
     if let Some(decision) = decide
-        && let Some(perm_id) = pick_target_perm_id(state)
+        && let Some(perm) = pick_target_perm(state)
     {
+        let is_danger = perm.danger.as_deref().is_some_and(|s| !s.is_empty());
+        let now = std::time::Instant::now();
+        if matches!(decision, "allow" | "always")
+            && !try_arm_or_confirm_perm(&mut state.perm_danger_armed, &perm.id, is_danger, now)
+        {
+            return LiteShortcutOutcome::None;
+        }
+        if decision == "deny"
+            && matches!(state.perm_danger_armed.as_ref(), Some((id, _)) if id == &perm.id)
+        {
+            state.perm_danger_armed = None;
+        }
+        let perm_id = perm.id;
         state.pending_perms.retain(|p| p.id != perm_id);
         state.push_action(UiAction::DecidePermission {
             id: perm_id.clone(),
@@ -203,20 +219,24 @@ fn step_selection(ordered_ids: &[String], current: Option<&str>, delta: isize) -
     ordered_ids.get(next).cloned()
 }
 
-fn pick_target_perm_id(state: &UiState) -> Option<String> {
+fn pick_target_perm(state: &UiState) -> Option<PendingPermCard> {
     if let Some(sel) = state.selected_session.as_deref()
         && let Some(p) = state
             .pending_perms
             .iter()
             .find(|p| p.session_id == sel && !crate::shell::stage_overlays::is_rich_perm_kind(&p.kind))
     {
-        return Some(p.id.clone());
+        return Some(p.clone());
     }
     state
         .pending_perms
         .iter()
         .find(|p| !crate::shell::stage_overlays::is_rich_perm_kind(&p.kind))
-        .map(|p| p.id.clone())
+        .cloned()
+}
+
+fn pick_target_perm_id(state: &UiState) -> Option<String> {
+    pick_target_perm(state).map(|p| p.id)
 }
 
 fn agent_accent(agent: &str) -> Color32 {
@@ -808,22 +828,58 @@ fn draw_inline_perm_buttons(
     state: &mut UiState,
     i18n: &I18nStore,
 ) {
+    let is_danger = perm.danger.as_deref().is_some_and(|s| !s.is_empty());
+    let now = std::time::Instant::now();
+    let armed = is_danger && is_perm_armed(&state.perm_danger_armed, &perm.id, now);
+    if let Some(dk) = perm.danger.as_deref().filter(|s| !s.is_empty()) {
+        let reason = i18n.tr(&format!("perm.danger.{dk}"));
+        let note = i18n.tr_vars("perm.dangerNote", &[("reason", &reason)]);
+        ui.label(heading_bold(note, 10.5).color(RED));
+        ui.add_space(4.0);
+    }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
-        let allow_btn = egui::Button::new(
-            heading_bold(format!("{} (Y)", i18n.tr("perm.allow")), 11.5).color(ON_GREEN),
-        )
-        .fill(GREEN)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(7))
-        .min_size(vec2(84.0, 26.0));
-        if ui.add(allow_btn).clicked() {
+        let allow_label = if armed {
+            format!("{} (Y)", i18n.tr("perm.allowAgain"))
+        } else {
+            format!("{} (Y)", i18n.tr("perm.allow"))
+        };
+        let allow_fg = if armed { Color32::WHITE } else { ON_GREEN };
+        let allow_btn = egui::Button::new(heading_bold(allow_label, 11.5).color(allow_fg))
+            .fill(if armed { RED } else { GREEN })
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(7))
+            .min_size(vec2(84.0, 26.0));
+        if ui.add(allow_btn).clicked()
+            && try_arm_or_confirm_perm(&mut state.perm_danger_armed, &perm.id, is_danger, now)
+        {
             let id = perm.id.clone();
             state.pending_perms.retain(|x| x.id != id);
             state.push_action(UiAction::DecidePermission {
                 id,
                 decision: "allow".to_owned(),
             });
+        }
+
+        if !is_danger {
+            let always_btn = egui::Button::new(
+                heading_bold(format!("{} (A)", i18n.tr("perm.always")), 11.5).color(INK),
+            )
+            .fill(CARD_2)
+            .stroke(Stroke::new(1.0_f32, LINE_2))
+            .corner_radius(CornerRadius::same(7))
+            .min_size(vec2(84.0, 26.0));
+            if ui.add(always_btn).clicked() {
+                if matches!(state.perm_danger_armed.as_ref(), Some((id, _)) if id == &perm.id) {
+                    state.perm_danger_armed = None;
+                }
+                let id = perm.id.clone();
+                state.pending_perms.retain(|x| x.id != id);
+                state.push_action(UiAction::DecidePermission {
+                    id,
+                    decision: "always".to_owned(),
+                });
+            }
         }
 
         let deny_btn = egui::Button::new(
@@ -837,6 +893,9 @@ fn draw_inline_perm_buttons(
         .corner_radius(CornerRadius::same(7))
         .min_size(vec2(76.0, 26.0));
         if ui.add(deny_btn).clicked() {
+            if matches!(state.perm_danger_armed.as_ref(), Some((id, _)) if id == &perm.id) {
+                state.perm_danger_armed = None;
+            }
             let id = perm.id.clone();
             state.pending_perms.retain(|x| x.id != id);
             state.push_action(UiAction::DecidePermission {
@@ -1665,5 +1724,121 @@ mod tests {
         let picked = pick_target_perm_id(&mixed);
         assert_ne!(picked.as_deref(), Some("rich-ask-first"));
         assert!(picked.is_some(), "simple perm must still be picked");
+    }
+
+    #[test]
+    fn lite_danger_perm_requires_two_clicks_and_key_a_sends_always_only_when_safe_or_armed() {
+        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let bundle = crate::fonts::load_font_bundle(&assets).expect("load_font_bundle");
+        let i18n = I18nStore::load_from_assets(&assets, "en");
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(720.0, 720.0));
+
+        let mut state = UiState::new_live(
+            station_3d::OfficeLayout::Pro,
+            station_3d::BackdropKind::City,
+            false,
+        );
+        state.sessions.push(SessionCard {
+            id: "s-danger".to_owned(),
+            agent: "claude".to_owned(),
+            project: "proj".to_owned(),
+            status: "wait".to_owned(),
+            ..Default::default()
+        });
+        state.selected_session = Some("s-danger".to_owned());
+        state.pending_perms.push(PendingPermCard {
+            id: "perm-d1".to_owned(),
+            session_id: "s-danger".to_owned(),
+            agent: "claude".to_owned(),
+            tool: "Bash".to_owned(),
+            summary: "rm -rf /tmp/x".to_owned(),
+            kind: "permission".to_owned(),
+            danger: Some("rmRf".to_owned()),
+            ..Default::default()
+        });
+
+        let ctx = egui::Context::default();
+        crate::install_egui_fonts(&ctx, &bundle);
+        let raw0 = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw0.clone(), |_| {});
+        let out1 = ctx.run(raw0.clone(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                render_lite_stage_center(ui, &mut state, &i18n);
+            });
+        });
+        // Always button must be hidden on dangerous perms.
+        assert!(find_text_center(&out1.shapes, "Always allow (A)").is_none());
+        let allow_pos = find_text_center(&out1.shapes, "Allow (Y)").expect("Allow (Y)");
+        // 1st click arms only
+        let out_armed = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: pointer_click_events(allow_pos),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render_lite_stage_center(ui, &mut state, &i18n);
+                });
+            },
+        );
+        let _ = out_armed;
+        assert!(state.drain_actions().is_empty(), "1st click on danger perm must only arm");
+        assert_eq!(state.pending_perms.len(), 1);
+        let out2 = ctx.run(raw0, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                render_lite_stage_center(ui, &mut state, &i18n);
+            });
+        });
+        let again_pos = find_text_center(&out2.shapes, "Click again to allow (Y)")
+            .expect("armed danger Allow label");
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: pointer_click_events(again_pos),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render_lite_stage_center(ui, &mut state, &i18n);
+                });
+            },
+        );
+        let acts = state.drain_actions();
+        assert!(matches!(
+            acts.as_slice(),
+            [UiAction::DecidePermission { id, decision }] if id == "perm-d1" && decision == "allow"
+        ));
+
+        // Safe perm responds to KeyA with "always"
+        state.pending_perms.push(PendingPermCard {
+            id: "perm-safe".to_owned(),
+            session_id: "s-danger".to_owned(),
+            agent: "claude".to_owned(),
+            tool: "Read".to_owned(),
+            summary: "Cargo.toml".to_owned(),
+            kind: "permission".to_owned(),
+            ..Default::default()
+        });
+        let ids = vec!["s-danger".to_owned()];
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![key_event(Key::A)],
+                ..Default::default()
+            },
+            |ctx| {
+                let outcome = handle_lite_keyboard(ctx, &mut state, &ids, false);
+                assert_eq!(
+                    outcome,
+                    LiteShortcutOutcome::DecidePerm {
+                        id: "perm-safe".to_owned(),
+                        decision: "always"
+                    }
+                );
+            },
+        );
     }
 }
