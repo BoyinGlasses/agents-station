@@ -109,7 +109,11 @@ impl AppState {
         let auth = AuthStore::load_or_init(&data_dir)?;
         let prefs = PrefsStore::load(&data_dir);
         let office = OfficeState::new(data_dir.clone());
-        let sys = SystemMonitor::new(default_platform(), claude_dir.clone());
+        let sys = SystemMonitor::new_with_data_dir(
+            default_platform(),
+            claude_dir.clone(),
+            data_dir.clone(),
+        );
         let otel = OtelStore::load(data_dir.join("otel"), 30, now);
         let trophies = TrophyStore::load(&data_dir, now);
         let vault = Arc::new(Mutex::new(VaultStore::load(&data_dir)));

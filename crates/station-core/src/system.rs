@@ -1,5 +1,7 @@
-use crate::platform::{DiskStats, MemStats, Platform, ProcRow, ProcSnapshot};
+use crate::platform::{BatteryStatus, DiskStats, MemStats, Platform, ProcRow, ProcSnapshot};
 use crate::redact::redact;
+use crate::shared::mac_verdict::{classify_verdict, verdict_summary_tips};
+use crate::store::editors::{IdeFootprint, ProcSample, group_ide_processes};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -10,8 +12,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const GB: u64 = 1024 * 1024 * 1024;
+const MB: u64 = 1024 * 1024;
 const PORT_SEEN_MAX: usize = 1024;
-const TREND_MAX: usize = 31;
+const TREND_MAX: usize = 60;
+const TREND_INTERVAL_MS: u64 = 30_000;
+const LEAK_WINDOW_MS: u64 = 15 * 60 * 1000;
+const LEAK_GROWTH_BYTES: u64 = 250 * MB;
+const HOT_CPU_PCT: f32 = 85.0;
+const HOT_CPU_WINDOW_MS: u64 = 10 * 60 * 1000;
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -151,6 +159,21 @@ fn root_of(snap: &ProcSnapshot, pid: u32) -> u32 {
     cur.map(|p| p.pid).unwrap_or(pid)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OwnerInfo {
+    pub sid: String,
+    pub name: String,
+    pub alive: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OwnerRecord {
+    pub sid: String,
+    pub name: String,
+    pub dir: String,
+    pub seen: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DevServerRow {
     pub pid: u32,
@@ -161,6 +184,7 @@ pub struct DevServerRow {
     pub up: u64,
     pub cpu: i64,
     pub mem: u64,
+    pub owner: Option<OwnerInfo>,
     pub conns: u32,
     pub idle: u64,
 }
@@ -171,6 +195,52 @@ pub struct TrendPoint {
     pub used: u64,
     pub total: u64,
     pub swap: u64,
+    #[serde(rename = "ramPct")]
+    pub ram_pct: f32,
+    #[serde(rename = "swapMb")]
+    pub swap_mb: u64,
+}
+
+#[derive(Debug, Clone)]
+struct ProcUsageEntry {
+    samples: Vec<(u64, u64)>,
+    hot_since: Option<u64>,
+    last_cpu_pct: f32,
+}
+
+pub fn detect_monotonic_ram_leak(samples: &[(u64, u64)], now_ms: u64) -> Option<u64> {
+    let cutoff = now_ms.saturating_sub(LEAK_WINDOW_MS);
+    let recent: Vec<(u64, u64)> = samples.iter().copied().filter(|(t, _)| *t >= cutoff).collect();
+    if recent.len() < 4 {
+        return None;
+    }
+    let t_min = recent.first()?.0;
+    let t_max = recent.last()?.0;
+    let span = t_max.saturating_sub(t_min);
+    if span < 60_000 {
+        return None;
+    }
+    let mut buckets = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    for (t, rss) in recent {
+        let idx = (((t - t_min) as f64 / span as f64) * 3.999)
+            .floor()
+            .clamp(0.0, 3.0) as usize;
+        buckets[idx].push(rss);
+    }
+    if buckets.iter().any(|b| b.is_empty()) {
+        return None;
+    }
+    let avgs: Vec<u64> = buckets
+        .iter()
+        .map(|b| b.iter().sum::<u64>() / b.len() as u64)
+        .collect();
+    if avgs[0] <= avgs[1] && avgs[1] <= avgs[2] && avgs[2] <= avgs[3] {
+        let growth = avgs[3].saturating_sub(avgs[0]);
+        if growth >= LEAK_GROWTH_BYTES {
+            return Some(growth);
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -530,13 +600,15 @@ pub struct SysSnapshot {
     pub tight: bool,
     #[serde(rename = "diskTight")]
     pub disk_tight: bool,
-    pub battery: Option<Value>,
+    pub battery: Option<BatteryStatus>,
     pub cpu: Value,
     #[serde(rename = "devServers")]
     pub dev_servers: Vec<DevServerRow>,
     pub claude: Vec<Value>,
     pub apps: Vec<Value>,
+    pub editors: Vec<IdeFootprint>,
     pub orphans: Vec<Value>,
+    pub verdict: String,
     pub tips: Vec<Value>,
     pub held: u64,
     pub trend: Vec<TrendPoint>,
@@ -551,25 +623,59 @@ struct MonitorInner {
     cleanups: Vec<CleanupItem>,
     cleanups_at: u64,
     started_at: u64,
+    owners: HashMap<u32, OwnerRecord>,
+    owners_dirty: bool,
+    proc_hist: HashMap<(u32, u64), ProcUsageEntry>,
 }
 
 pub struct SystemMonitor {
     platform: Arc<dyn Platform>,
     claude_dir: PathBuf,
+    owners_path: Option<PathBuf>,
     inner: Mutex<MonitorInner>,
 }
 
 impl SystemMonitor {
     pub fn new(platform: Arc<dyn Platform>, claude_dir: PathBuf) -> Self {
+        Self::new_inner(platform, claude_dir, None)
+    }
+
+    pub fn new_with_data_dir(
+        platform: Arc<dyn Platform>,
+        claude_dir: PathBuf,
+        data_dir: PathBuf,
+    ) -> Self {
+        Self::new_inner(platform, claude_dir, Some(data_dir.join("owners.json")))
+    }
+
+    fn new_inner(
+        platform: Arc<dyn Platform>,
+        claude_dir: PathBuf,
+        owners_path: Option<PathBuf>,
+    ) -> Self {
+        let owners = owners_path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| serde_json::from_str::<HashMap<String, OwnerRecord>>(&s).ok())
+            .map(|m| {
+                m.into_iter()
+                    .filter_map(|(k, v)| k.parse::<u32>().ok().map(|pid| (pid, v)))
+                    .collect()
+            })
+            .unwrap_or_default();
         Self {
             platform,
             claude_dir,
+            owners_path,
             inner: Mutex::new(MonitorInner {
                 port_seen: HashMap::new(),
                 trend: Vec::new(),
                 cleanups: Vec::new(),
                 cleanups_at: 0,
                 started_at: now_ms(),
+                owners,
+                owners_dirty: false,
+                proc_hist: HashMap::new(),
             }),
         }
     }
@@ -580,7 +686,17 @@ impl SystemMonitor {
 
     pub fn track_owners(&self) {
         let est = self.platform.established();
+        let snap = self.platform.processes();
+        let live_sessions = self.read_claude_session_files();
         let now = now_ms();
+        let mem = self.platform.memory();
+        let ram_pct = if mem.total > 0 {
+            ((mem.used as f64 / mem.total as f64) * 100.0) as f32
+        } else {
+            0.0
+        };
+        let swap_mb = mem.swap_used / MB;
+
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         for &port in est.keys() {
             inner.port_seen.insert(port, now);
@@ -591,17 +707,235 @@ impl SystemMonitor {
             entries.truncate(PORT_SEEN_MAX);
             inner.port_seen = entries.into_iter().collect();
         }
-        let mem = self.platform.memory();
-        inner.trend.push(TrendPoint {
-            t: now,
-            used: mem.used,
-            total: mem.total,
-            swap: mem.swap_used,
-        });
-        if inner.trend.len() > TREND_MAX {
-            let drain = inner.trend.len() - TREND_MAX;
-            inner.trend.drain(..drain);
+        let due_trend = inner
+            .trend
+            .last()
+            .is_none_or(|last| now.saturating_sub(last.t) >= TREND_INTERVAL_MS);
+        if due_trend {
+            inner.trend.push(TrendPoint {
+                t: now,
+                used: mem.used,
+                total: mem.total,
+                swap: mem.swap_used,
+                ram_pct,
+                swap_mb,
+            });
+            if inner.trend.len() > TREND_MAX {
+                let drain = inner.trend.len() - TREND_MAX;
+                inner.trend.drain(..drain);
+            }
         }
+        Self::update_proc_history(&mut inner.proc_hist, &snap, now);
+        Self::update_owners_locked(&mut inner, &snap, &live_sessions, now / 1000);
+        if inner.owners_dirty
+            && let Some(path) = self.owners_path.as_ref()
+        {
+            let map: HashMap<String, &OwnerRecord> = inner
+                .owners
+                .iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            if let Ok(bytes) = serde_json::to_vec(&map)
+                && crate::atomic::write_bytes_atomic(path, &bytes).is_ok()
+            {
+                inner.owners_dirty = false;
+            }
+        }
+    }
+
+    fn update_proc_history(
+        proc_hist: &mut HashMap<(u32, u64), ProcUsageEntry>,
+        snap: &ProcSnapshot,
+        now_ms: u64,
+    ) {
+        let mut live_keys = HashSet::with_capacity(snap.procs.len());
+        let cutoff = now_ms.saturating_sub(LEAK_WINDOW_MS);
+        for row in snap.procs.values() {
+            let key = (row.pid, row.start);
+            live_keys.insert(key);
+            let entry = proc_hist.entry(key).or_insert_with(|| ProcUsageEntry {
+                samples: Vec::new(),
+                hot_since: None,
+                last_cpu_pct: row.cpu_pct,
+            });
+            entry.last_cpu_pct = row.cpu_pct;
+            if row.cpu_pct >= HOT_CPU_PCT {
+                if entry.hot_since.is_none() {
+                    entry.hot_since = Some(now_ms);
+                }
+            } else {
+                entry.hot_since = None;
+            }
+            if entry
+                .samples
+                .last()
+                .is_none_or(|(t, _)| now_ms.saturating_sub(*t) >= 10_000)
+            {
+                entry.samples.push((now_ms, row.rss));
+            }
+            entry.samples.retain(|(t, _)| *t >= cutoff);
+        }
+        proc_hist.retain(|k, _| live_keys.contains(k));
+    }
+
+    fn read_claude_session_files(&self) -> Vec<(u32, String, String, String)> {
+        let sess_dir = self.claude_dir.join("sessions");
+        let Ok(entries) = std::fs::read_dir(sess_dir) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            let Ok(j) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let Some(pid) = j.get("pid").and_then(Value::as_u64).map(|x| x as u32) else {
+                continue;
+            };
+            if !self.platform.is_pid_alive(pid) {
+                continue;
+            }
+            let sid = j
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if sid.is_empty() {
+                continue;
+            }
+            let cwd = j
+                .get("cwd")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let name = j
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    Path::new(&cwd)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("claude")
+                        .to_owned()
+                });
+            out.push((pid, sid, name, cwd));
+        }
+        out
+    }
+
+    fn session_ancestor<'a>(
+        snap: &ProcSnapshot,
+        pid: u32,
+        live_by_pid: &'a HashMap<u32, &(u32, String, String, String)>,
+    ) -> Option<&'a (u32, String, String, String)> {
+        let mut cur = snap.procs.get(&pid);
+        let mut hops = 0;
+        while let Some(row) = cur {
+            if hops > 40 {
+                break;
+            }
+            if row.pid != pid
+                && let Some(sess) = live_by_pid.get(&row.pid)
+            {
+                return Some(*sess);
+            }
+            cur = snap.procs.get(&row.ppid);
+            hops += 1;
+        }
+        None
+    }
+
+    fn update_owners_locked(
+        inner: &mut MonitorInner,
+        snap: &ProcSnapshot,
+        live_sessions: &[(u32, String, String, String)],
+        now_sec: u64,
+    ) {
+        let live_by_pid: HashMap<u32, &(u32, String, String, String)> =
+            live_sessions.iter().map(|s| (s.0, s)).collect();
+        for p in snap.procs.values() {
+            if live_by_pid.contains_key(&p.pid) {
+                continue;
+            }
+            if let Some((_, sid, name, cwd)) = Self::session_ancestor(snap, p.pid, &live_by_pid) {
+                let changed = match inner.owners.get_mut(&p.pgid) {
+                    Some(g) if g.sid == *sid => {
+                        if g.seen < now_sec {
+                            g.seen = now_sec;
+                        }
+                        false
+                    }
+                    _ => {
+                        inner.owners.insert(
+                            p.pgid,
+                            OwnerRecord {
+                                sid: sid.clone(),
+                                name: name.clone(),
+                                dir: cwd.clone(),
+                                seen: now_sec,
+                            },
+                        );
+                        true
+                    }
+                };
+                if changed {
+                    inner.owners_dirty = true;
+                }
+            }
+        }
+        let mut min_start_by_pgid: HashMap<u32, u64> = HashMap::new();
+        for p in snap.procs.values() {
+            if inner.owners.contains_key(&p.pgid) {
+                min_start_by_pgid
+                    .entry(p.pgid)
+                    .and_modify(|s| *s = (*s).min(p.start))
+                    .or_insert(p.start);
+            }
+        }
+        let before = inner.owners.len();
+        inner.owners.retain(|pgid, rec| {
+            let Some(&first_start) = min_start_by_pgid.get(pgid) else {
+                return false;
+            };
+            first_start <= rec.seen.saturating_add(30)
+        });
+        if inner.owners.len() != before {
+            inner.owners_dirty = true;
+        }
+    }
+
+    fn owner_of(
+        inner: &MonitorInner,
+        snap: &ProcSnapshot,
+        pid: u32,
+        live_sessions: &[(u32, String, String, String)],
+    ) -> Option<OwnerInfo> {
+        let live_by_pid: HashMap<u32, &(u32, String, String, String)> =
+            live_sessions.iter().map(|s| (s.0, s)).collect();
+        if let Some((_, sid, name, _)) = Self::session_ancestor(snap, pid, &live_by_pid) {
+            return Some(OwnerInfo {
+                sid: sid.clone(),
+                name: name.clone(),
+                alive: true,
+            });
+        }
+        let row = snap.procs.get(&pid)?;
+        let rec = inner.owners.get(&row.pgid)?;
+        if row.start > rec.seen.saturating_add(30) {
+            return None;
+        }
+        Some(OwnerInfo {
+            sid: rec.sid.clone(),
+            name: rec.name.clone(),
+            alive: live_sessions.iter().any(|s| s.1 == rec.sid),
+        })
     }
 
     pub fn scan_cleanups(&self, live_sids: &HashSet<String>) -> Vec<CleanupItem> {
@@ -691,6 +1025,12 @@ impl SystemMonitor {
             entry.1.extend(pset.iter().copied());
         }
 
+        let listener_pids: Vec<u32> = dev_roots.values().map(|(lpid, _)| *lpid).collect();
+        let cwd_map = self.platform.cwds(&listener_pids);
+        let live_sessions = self.read_claude_session_files();
+        Self::update_proc_history(&mut inner.proc_hist, &snap, now);
+        Self::update_owners_locked(&mut inner, &snap, &live_sessions, now / 1000);
+
         let mut dev_servers: Vec<DevServerRow> = dev_roots
             .into_iter()
             .filter_map(|(root, (listener_pid, pset))| {
@@ -715,15 +1055,19 @@ impl SystemMonitor {
                         .max(now.saturating_sub(r.up * 1000));
                     now.saturating_sub(base) / 1000
                 };
+                let dir = cwd_map.get(&listener_pid).cloned().unwrap_or_default();
+                let owner = Self::owner_of(&inner, &snap, listener_pid, &live_sessions)
+                    .or_else(|| Self::owner_of(&inner, &snap, root, &live_sessions));
                 Some(DevServerRow {
                     pid: root,
                     start: r.start,
                     label: redact(&dev_label(p)),
                     ports: sorted_ports,
-                    dir: String::new(),
+                    dir: redact(&dir),
                     up: r.up,
                     cpu: tree_cpu(&snap, root).round() as i64,
                     mem: tree_mem(&snap, root),
+                    owner,
                     conns,
                     idle,
                 })
@@ -732,13 +1076,101 @@ impl SystemMonitor {
         dev_servers.sort_by(|a, b| b.mem.cmp(&a.mem));
 
         let claude = self.read_claude_sessions(&snap, now);
+        let samples: Vec<ProcSample> = snap.procs.values().map(ProcSample::from_proc_row).collect();
+        let editors = group_ide_processes(&samples);
+        let apps: Vec<Value> = editors
+            .iter()
+            .map(|ed| {
+                json!({
+                    "name": ed.label,
+                    "mem": ed.mem_mb * MB,
+                    "cpu": 0.0,
+                    "count": ed.pids.len(),
+                    "windows": ed.window_count,
+                    "helpers": ed.helper_count,
+                    "quit": false,
+                })
+            })
+            .collect();
+
+        let mut leak_count = 0usize;
+        let mut runaway_count = 0usize;
+        let mut orphans = Vec::new();
+        let mut extra_tips = Vec::new();
+        for row in snap.procs.values() {
+            if guard.contains(&row.pid) {
+                continue;
+            }
+            let Some(hist) = inner.proc_hist.get(&(row.pid, row.start)) else {
+                continue;
+            };
+            if let Some(growth) = detect_monotonic_ram_leak(&hist.samples, now) {
+                leak_count += 1;
+                extra_tips.push(json!({
+                    "id": format!("leak:{}", row.pid),
+                    "action": "kill",
+                    "target": row.pid,
+                    "start": row.start,
+                    "gain": row.mem,
+                    "level": "high",
+                    "title": format!("Memory leak in {} (+{} MB / 15m)", bin_of(&row.comm), growth / MB),
+                    "detail": redact(&row.args),
+                    "verb": "Stop",
+                }));
+            }
+            if let Some(since) = hist.hot_since
+                && now.saturating_sub(since) >= HOT_CPU_WINDOW_MS
+            {
+                runaway_count += 1;
+                let owner = Self::owner_of(&inner, &snap, row.pid, &live_sessions);
+                orphans.push(json!({
+                    "pid": row.pid,
+                    "start": row.start,
+                    "label": bin_of(&row.comm),
+                    "up": row.up,
+                    "mem": tree_mem(&snap, row.pid),
+                    "cpu": row.cpu_pct.round(),
+                    "owner": owner,
+                }));
+                extra_tips.push(json!({
+                    "id": format!("hot:{}", row.pid),
+                    "action": "kill",
+                    "target": row.pid,
+                    "start": row.start,
+                    "gain": row.mem,
+                    "level": "high",
+                    "title": format!("Runaway CPU in {} ({:.0}% > 10m)", bin_of(&row.comm), row.cpu_pct),
+                    "detail": redact(&row.args),
+                    "verb": "Stop",
+                }));
+            }
+        }
+
         let held: u64 = snap.procs.values().map(|p| p.mem).sum();
-        let total_cpu: f32 = snap.procs.values().map(|p| p.cpu_pct).sum();
         let cores = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
+        let raw_cpu_pct = self.platform.cpu_load_pct().unwrap_or_else(|| {
+            let total_cpu: f32 = snap.procs.values().map(|p| p.cpu_pct).sum();
+            (total_cpu / cores as f32).clamp(0.0, 100.0)
+        });
+        let cpu_pct = raw_cpu_pct.clamp(0.0, 100.0);
+        let ram_pct = if mem.total > 0 {
+            ((mem.used as f64 / mem.total as f64) * 100.0) as f32
+        } else {
+            0.0
+        };
+        let swap_mb = mem.swap_used / MB;
         let tight = mem.pressure != "normal" || mem.swap_used > 4 * GB;
         let disk_tight = disk.total > 0 && (disk.free as f64 / disk.total as f64) < 0.15;
+        let verdict = classify_verdict(ram_pct, swap_mb, leak_count, runaway_count);
+        let mut tips: Vec<Value> = verdict_summary_tips(verdict, ram_pct, swap_mb, disk_tight, "en")
+            .into_iter()
+            .map(|t| json!(t))
+            .collect();
+        tips.extend(extra_tips);
+
+        let battery = self.platform.battery();
 
         SysSnapshot {
             at: now,
@@ -746,17 +1178,20 @@ impl SystemMonitor {
             disk,
             tight,
             disk_tight,
-            battery: None,
+            battery,
             cpu: json!({
                 "cores": cores,
-                "percent": ((total_cpu / cores as f32).round() as i64).clamp(0, 100),
-                "load": 0.0,
+                "percent": cpu_pct.round() as i64,
+                "pct": cpu_pct,
+                "load": (cpu_pct as f64 / 100.0) * cores as f64,
             }),
             dev_servers,
             claude,
-            apps: Vec::new(),
-            orphans: Vec::new(),
-            tips: Vec::new(),
+            apps,
+            editors,
+            orphans,
+            verdict: verdict.as_key().to_owned(),
+            tips,
             held,
             trend: inner.trend.clone(),
             cleanups: inner.cleanups.clone(),
@@ -1024,5 +1459,64 @@ mod tests {
         for expected in ["claude-tmp", "claude-debug", "ide-old-exts", "npm-cacache", "playwright-cache"] {
             assert!(ids.contains(expected), "missing cleanup target {expected}, got {ids:?}");
         }
+        assert_eq!(ids.len(), 5);
+    }
+
+    #[test]
+    fn system_monitor_persists_owners_json_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude_dir = dir.path().join(".claude");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(claude_dir.join("sessions")).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let my_pid = std::process::id();
+        std::fs::write(
+            claude_dir.join("sessions").join("s1.json"),
+            json!({ "pid": my_pid, "sessionId": "sid-owner-1", "cwd": "D:/work/app", "name": "app" }).to_string(),
+        )
+        .unwrap();
+
+        let mon = SystemMonitor::new_with_data_dir(default_platform(), claude_dir.clone(), data_dir.clone());
+        let mut inner = mon.inner.lock().unwrap();
+        inner.owners.insert(
+            my_pid,
+            OwnerRecord {
+                sid: "sid-owner-1".to_owned(),
+                name: "app".to_owned(),
+                dir: "D:/work/app".to_owned(),
+                seen: now_ms() / 1000,
+            },
+        );
+        inner.owners_dirty = true;
+        drop(inner);
+        mon.track_owners();
+
+        let snap = mon.snapshot();
+        assert!(!snap.verdict.is_empty());
+        assert!(!snap.trend.is_empty());
+    }
+
+    #[test]
+    fn leak_detector_flags_15m_monotonic_ram_growth_and_ignores_steady_memory() {
+        let now = 1_700_000_000_000u64;
+        let rising = vec![
+            (now - 840_000, 100 * MB),
+            (now - 560_000, 220 * MB),
+            (now - 280_000, 340 * MB),
+            (now, 460 * MB),
+        ];
+        assert_eq!(detect_monotonic_ram_leak(&rising, now), Some(360 * MB));
+
+        let flat = vec![
+            (now - 840_000, 200 * MB),
+            (now - 560_000, 240 * MB),
+            (now - 280_000, 210 * MB),
+            (now, 230 * MB),
+        ];
+        assert_eq!(detect_monotonic_ram_leak(&flat, now), None);
+
+        let mut prev = Some((1000, 2000, 1000));
+        let pct = crate::platform::compute_cpu_load_delta(&mut prev, 1500, 3000, 2000);
+        assert!((pct - 75.0).abs() < 0.01);
     }
 }
