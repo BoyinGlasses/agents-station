@@ -961,13 +961,17 @@ pub fn animate_city_signals_and_night_system(
                 }
                 for mh in &bulb_q {
                     if let Some(m) = mats.get_mut(&mh.0) {
-                        m.base_color = srgb_hex(if night { "#FFE2A6" } else { "#5A5E66" });
+                        m.base_color = if night {
+                            Color::BLACK
+                        } else {
+                            srgb_hex("#5A5E66")
+                        };
                         m.emissive = if night {
                             LinearRgba::new(2.2, 1.65, 0.9, 1.0)
                         } else {
                             LinearRgba::BLACK
                         };
-                        m.unlit = night;
+                        m.unlit = false;
                     }
                 }
                 let shop_em = if night { 0.42 } else { 0.0 };

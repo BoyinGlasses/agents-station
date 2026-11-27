@@ -1093,13 +1093,13 @@ pub fn spawn_city_grid(
                     night_tex: Some(night_img),
                     use_uv1: true,
                 },
-                bevy::pbr::NotShadowCaster,
+                crate::quality::CityShadowCaster,
             ));
         }
     }
     let vmat_roof = ba.mat(materials, "#FFFFFF", 0.90, 0.0);
     if let Some(e) = roofs.spawn(commands, meshes, ba, vmat_roof) {
-        commands.entity(e).insert(bevy::pbr::NotShadowCaster);
+        commands.entity(e).insert(crate::quality::CityShadowCaster);
     }
 
     let vmat_clutter = ba.mat(materials, "#FFFFFF", 0.70, 0.15);
@@ -1152,7 +1152,7 @@ pub fn spawn_city_grid(
                 night_tex: None,
                 use_uv1: false,
             },
-            bevy::pbr::NotShadowCaster,
+            crate::quality::CityShadowCaster,
         ));
     }
 
@@ -1162,13 +1162,18 @@ pub fn spawn_city_grid(
     let bulb_mat = ba.add_material(
         materials,
         StandardMaterial {
-            base_color: if night { srgb_hex("#FFE2A6") } else { srgb_hex("#5A5E66") },
+            base_color: if night {
+                Color::BLACK
+            } else {
+                srgb_hex("#5A5E66")
+            },
             emissive: if night {
                 LinearRgba::new(2.2, 1.65, 0.9, 1.0)
             } else {
                 LinearRgba::BLACK
             },
-            unlit: night,
+            perceptual_roughness: 0.3,
+            unlit: false,
             ..default()
         },
     );

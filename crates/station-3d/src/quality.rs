@@ -276,9 +276,15 @@ pub fn host_total_ram_mb() -> u64 {
     8192
 }
 
+/// Marker attached to city backdrop buildings, roofs, and shops so `QualityTier` can
+/// enable or disable exterior shadow casting at runtime without rebuilding geometry.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct CityShadowCaster;
+
 /// Applies `OfficeQualityState` changes to Bevy shadow maps, MSAA, bloom, and Auto step-down.
 #[allow(clippy::too_many_arguments)]
 pub fn sync_quality_system(
+    mut commands: Commands,
     time: Option<Res<Time>>,
     adapter: Option<Res<RenderAdapterInfo>>,
     lighting: Option<Res<crate::lights::LightingState>>,
@@ -286,6 +292,8 @@ pub fn sync_quality_system(
     mut shadow_map: Option<ResMut<DirectionalLightShadowMap>>,
     mut cam_q: Query<(&mut Msaa, Option<&mut Bloom>), With<crate::camera::MainOfficeCamera>>,
     mut sun_q: Query<&mut DirectionalLight, With<crate::lights::SunLight>>,
+    city_with_no_shadow: Query<Entity, (With<CityShadowCaster>, With<bevy::pbr::NotShadowCaster>)>,
+    city_with_shadow: Query<Entity, (With<CityShadowCaster>, Without<bevy::pbr::NotShadowCaster>)>,
 ) {
     let Some(ref mut q) = quality else {
         return;
@@ -344,6 +352,16 @@ pub fn sync_quality_system(
     for mut sun in &mut sun_q {
         if sun.shadows_enabled != want_shadows {
             sun.shadows_enabled = want_shadows;
+        }
+    }
+
+    if prof.city_shadows {
+        for ent in &city_with_no_shadow {
+            commands.entity(ent).remove::<bevy::pbr::NotShadowCaster>();
+        }
+    } else {
+        for ent in &city_with_shadow {
+            commands.entity(ent).insert(bevy::pbr::NotShadowCaster);
         }
     }
 }

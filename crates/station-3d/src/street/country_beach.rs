@@ -1287,7 +1287,7 @@ pub fn spawn_countryside_backdrop(
         materials,
         StandardMaterial {
             base_color: if night {
-                Color::srgb(1.0, 0.80, 0.45)
+                Color::BLACK
             } else {
                 Color::srgb(0.08, 0.08, 0.09)
             },
@@ -1296,7 +1296,8 @@ pub fn spawn_countryside_backdrop(
             } else {
                 LinearRgba::BLACK
             },
-            unlit: true,
+            perceptual_roughness: 0.3,
+            unlit: false,
             ..default()
         },
     );
@@ -1307,13 +1308,18 @@ pub fn spawn_countryside_backdrop(
     let bulb_mat = ba.add_material(
         materials,
         StandardMaterial {
-            base_color: srgb_hex(if night { "#FFE5AA" } else { "#EDE6D6" }),
+            base_color: if night {
+                Color::BLACK
+            } else {
+                srgb_hex("#EDE6D6")
+            },
             emissive: if night {
                 LinearRgba::new(2.8, 2.1, 1.1, 1.0)
             } else {
                 LinearRgba::BLACK
             },
-            unlit: true,
+            perceptual_roughness: 0.3,
+            unlit: false,
             ..default()
         },
     );
@@ -1829,13 +1835,18 @@ pub fn spawn_beach_backdrop(
     let lamp_mat = ba.add_material(
         materials,
         StandardMaterial {
-            base_color: srgb_hex("#FFF6D8"),
+            base_color: if night {
+                Color::BLACK
+            } else {
+                srgb_hex("#FFF6D8")
+            },
             emissive: if night {
                 LinearRgba::new(3.0, 2.7, 1.8, 1.0)
             } else {
                 LinearRgba::new(0.4, 0.35, 0.25, 1.0)
             },
-            unlit: true,
+            perceptual_roughness: 0.3,
+            unlit: false,
             ..default()
         },
     );
@@ -1919,9 +1930,10 @@ pub fn spawn_beach_backdrop(
     let boat_light_mat = ba.add_material(
         materials,
         StandardMaterial {
-            base_color: Color::srgb(1.0, 0.88, 0.56),
+            base_color: Color::BLACK,
             emissive: LinearRgba::new(2.6, 2.1, 1.2, 1.0),
-            unlit: true,
+            perceptual_roughness: 0.3,
+            unlit: false,
             ..default()
         },
     );
@@ -1969,7 +1981,7 @@ pub fn spawn_beach_backdrop(
         materials,
         StandardMaterial {
             base_color: if night {
-                Color::srgb(1.0, 0.80, 0.45)
+                Color::BLACK
             } else {
                 Color::srgb(0.08, 0.08, 0.09)
             },
@@ -1978,7 +1990,8 @@ pub fn spawn_beach_backdrop(
             } else {
                 LinearRgba::BLACK
             },
-            unlit: true,
+            perceptual_roughness: 0.3,
+            unlit: false,
             ..default()
         },
     );
@@ -1989,9 +2002,10 @@ pub fn spawn_beach_backdrop(
     let str_mat = ba.add_material(
         materials,
         StandardMaterial {
-            base_color: Color::srgb(1.0, 0.84, 0.48),
+            base_color: Color::BLACK,
             emissive: LinearRgba::new(2.6, 1.9, 1.0, 1.0),
-            unlit: true,
+            perceptual_roughness: 0.3,
+            unlit: false,
             ..default()
         },
     );
@@ -2285,7 +2299,7 @@ pub fn animate_countryside_and_beach_system(
             for mh in &night_mats.lit_q {
                 if let Some(m) = mats.get_mut(&mh.0) {
                     m.base_color = if is_night {
-                        Color::srgb(1.0, 0.80, 0.45)
+                        Color::BLACK
                     } else {
                         Color::srgb(0.08, 0.08, 0.09)
                     };
@@ -2294,16 +2308,22 @@ pub fn animate_countryside_and_beach_system(
                     } else {
                         LinearRgba::BLACK
                     };
+                    m.unlit = false;
                 }
             }
             for mh in &night_mats.bulb_q {
                 if let Some(m) = mats.get_mut(&mh.0) {
-                    m.base_color = srgb_hex(if is_night { "#FFE5AA" } else { "#EDE6D6" });
+                    m.base_color = if is_night {
+                        Color::BLACK
+                    } else {
+                        srgb_hex("#EDE6D6")
+                    };
                     m.emissive = if is_night {
                         LinearRgba::new(2.8, 2.1, 1.1, 1.0)
                     } else {
                         LinearRgba::BLACK
                     };
+                    m.unlit = false;
                 }
             }
             for mh in &night_mats.beach_ocean_q {
