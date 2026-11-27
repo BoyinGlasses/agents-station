@@ -25,6 +25,25 @@ pub const WORKSPACE_CRATES: [&str; 6] = [
     "station-app",
 ];
 
+pub const REQUIRED_ORACLE_PATHS: &[&str] = &[
+    "server/approvals.mjs",
+    "server/auth.mjs",
+    "server/claude-accounts.mjs",
+    "server/editors.mjs",
+    "server/guards.mjs",
+    "server/replay.mjs",
+    "server/transcripts.mjs",
+    "server/translate.mjs",
+    "server/tunnel.mjs",
+    "server/work.mjs",
+    "src/shared/mac-verdict.js",
+    "src/shared/md.js",
+    "src/shared/path-label.js",
+    "src/shared/safe-url.js",
+    "menubar/MyOfficeBar.swift",
+    "vscode-extension/extension.js",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,5 +109,20 @@ mod tests {
             ledger.lines().any(|l| l.trim() == expected_status),
             "PARITY_LEDGER.md missing exact summary line `{expected_status}`"
         );
+    }
+
+    #[test]
+    fn parity_ledger_includes_all_16_previously_omitted_oracle_files() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ledger = std::fs::read_to_string(root.join("PARITY_LEDGER.md")).unwrap();
+        for required in REQUIRED_ORACLE_PATHS {
+            assert!(
+                ledger.contains(required),
+                "missing {required} in PARITY_LEDGER.md"
+            );
+        }
+        let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+        assert!(!readme.contains("105 i18n locales"));
+        assert!(readme.contains("3 i18n locales (en, vi, th)"));
     }
 }
