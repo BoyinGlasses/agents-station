@@ -6,7 +6,7 @@ use crate::theme::{
     SIDE, heading_bold,
 };
 use bevy_egui::egui::{
-    self, Color32, CornerRadius, FontId, Margin, RichText, Stroke, pos2, vec2,
+    self, Color32, CornerRadius, FontId, Margin, Rect, RichText, Stroke, pos2, vec2,
 };
 
 const DRAWER_WIDTH: f32 = 420.0;
@@ -86,8 +86,46 @@ fn initials(from: &str, name: &str) -> String {
     if out.is_empty() { "?".to_owned() } else { out }
 }
 
-fn paint_avatar_badge(ui: &mut egui::Ui, from: &str, name: &str, size: f32) {
+fn paint_avatar_badge(
+    ui: &mut egui::Ui,
+    state: &UiState,
+    from: &str,
+    name: &str,
+    size: f32,
+) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+    if from == "__claude" {
+        let bg = avatar_color(from, name);
+        ui.painter().circle_filled(rect.center(), size * 0.5, bg);
+        crate::icons::draw_agent_mark(
+            ui.painter(),
+            Rect::from_center_size(rect.center(), vec2(size * 0.58, size * 0.58)),
+            "claude",
+        );
+        return;
+    }
+    let tex = state.portraits.headshots.get(from).copied().or_else(|| {
+        state
+            .sessions
+            .iter()
+            .find(|s| s.project == name)
+            .and_then(|s| state.portraits.headshots.get(&s.id).copied())
+    });
+    if let Some(tex_id) = tex {
+        ui.painter().circle_filled(rect.center(), size * 0.5, CARD_2);
+        ui.painter().image(
+            tex_id,
+            rect.shrink(1.0),
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        ui.painter().circle_stroke(
+            rect.center(),
+            size * 0.5,
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
+        );
+        return;
+    }
     let bg = avatar_color(from, name);
     ui.painter().circle_filled(rect.center(), size * 0.5, bg);
     ui.painter().circle_stroke(
@@ -103,6 +141,36 @@ fn paint_avatar_badge(ui: &mut egui::Ui, from: &str, name: &str, size: f32) {
         FontId::proportional((size * 0.38).max(8.0)),
         Color32::WHITE,
     );
+}
+
+fn paint_group_header_cluster(ui: &mut egui::Ui, state: &UiState, name: &str) {
+    if state.sessions.is_empty() {
+        paint_avatar_badge(ui, state, "__claude", name, 34.0);
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(10), CARD_2);
+    let cell = 16.0;
+    for (idx, sess) in state.sessions.iter().take(4).enumerate() {
+        let col = (idx % 2) as f32;
+        let row = (idx / 2) as f32;
+        let sub_r = Rect::from_min_size(
+            rect.min + vec2(1.5 + col * (cell + 1.0), 1.5 + row * (cell + 1.0)),
+            vec2(cell, cell),
+        );
+        if let Some(&tex_id) = state.portraits.headshots.get(&sess.id) {
+            ui.painter().image(
+                tex_id,
+                sub_r,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            ui.painter()
+                .circle_filled(sub_r.center(), cell * 0.45, avatar_color(&sess.id, &sess.project));
+            crate::icons::draw_agent_mark(ui.painter(), sub_r.shrink(2.0), &sess.agent);
+        }
+    }
 }
 
 fn mask_streamer(text: &str, streamer: bool, i18n: &I18nStore) -> String {
@@ -612,7 +680,7 @@ fn render_message_row(
 
     ui.horizontal_top(|ui| {
         if !mine {
-            paint_avatar_badge(ui, &msg.from, &msg.sender, 28.0);
+            paint_avatar_badge(ui, state, &msg.from, &msg.sender, 28.0);
         }
         egui::Frame::NONE
             .fill(bubble_fill)
@@ -819,7 +887,7 @@ pub fn draw_group_chat_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I
 
                     // 1. Header
                     ui.horizontal(|ui| {
-                        paint_avatar_badge(ui, "__claude", &i18n.tr("chat.group"), 34.0);
+                        paint_group_header_cluster(ui, state, &i18n.tr("chat.group"));
                         ui.vertical(|ui| {
                             ui.label(heading_bold(i18n.tr("chat.group"), 14.0).color(INK));
                             let members_n = state.sessions.len() + 1;

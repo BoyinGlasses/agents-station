@@ -874,21 +874,54 @@ fn draw_settings_office_tab(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nS
 fn draw_settings_people_tab(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
     section_heading(ui, i18n.tr("ui.topBar.characters"));
     ui.columns(2, |cols| {
-        for (i, (look, title_k, sub_k)) in [
-            (ChibiLook::Pixar, "ui.topBar.pixar", "settings.looks.pixar.sub"),
-            (ChibiLook::Toy, "ui.topBar.toy", "settings.looks.toy.sub"),
+        for (i, (look, title_k, sub_k, card_tex)) in [
+            (
+                ChibiLook::Pixar,
+                "ui.topBar.pixar",
+                "settings.looks.pixar.sub",
+                state.portraits.pixar_card,
+            ),
+            (
+                ChibiLook::Toy,
+                "ui.topBar.toy",
+                "settings.looks.toy.sub",
+                state.portraits.toy_card,
+            ),
         ]
         .into_iter()
         .enumerate()
         {
-            if choice_card(
-                &mut cols[i],
-                i18n.tr(title_k),
-                i18n.tr(sub_k),
-                state.chibi_look == look,
-            )
-            .clicked()
-            {
+            let active = state.chibi_look == look;
+            let frame = egui::Frame::NONE
+                .fill(if active { ACCENT_SOFT } else { CARD })
+                .corner_radius(CornerRadius::same(11))
+                .inner_margin(Margin::symmetric(8, 8))
+                .stroke(Stroke::new(1.0_f32, if active { ACCENT_LINE } else { LINE }));
+            let resp = frame.show(&mut cols[i], |ui| {
+                ui.set_width(ui.available_width());
+                let card_w = ui.available_width().max(120.0);
+                let card_h = (card_w * (260.0 / 360.0)).round();
+                let (img_r, _) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::hover());
+                ui.painter().rect_filled(img_r, CornerRadius::same(8), CARD_2);
+                if let Some(tex_id) = card_tex {
+                    ui.painter().image(
+                        tex_id,
+                        img_r,
+                        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                } else {
+                    icons::draw_agent_mark(
+                        ui.painter(),
+                        Rect::from_center_size(img_r.center(), vec2(32.0, 32.0)),
+                        if look == ChibiLook::Pixar { "claude" } else { "codex" },
+                    );
+                }
+                ui.add_space(6.0);
+                ui.label(heading_bold(i18n.tr(title_k), 12.0));
+                ui.label(RichText::new(i18n.tr(sub_k)).size(10.5).color(MUTED));
+            });
+            if resp.response.interact(Sense::click()).clicked() {
                 state.chibi_look = look;
                 state.push_action(UiAction::SetChibiLook(look));
             }

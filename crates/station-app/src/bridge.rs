@@ -619,6 +619,30 @@ fn parse_sessions_from_json(val: &Value) -> Vec<SessionCard> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
+            let ram_mb = s
+                .get("ram_mb")
+                .or_else(|| s.get("ramMb"))
+                .and_then(Value::as_u64)
+                .map(|m| m as u32);
+            let whereabouts = s
+                .get("whereabouts")
+                .and_then(Value::as_str)
+                .filter(|w| !w.is_empty())
+                .map(str::to_owned);
+            let mut activity_bars = [0.0_f32; 15];
+            if let Some(feed_arr) = val.get("feed").and_then(Value::as_array) {
+                let now = now_ms();
+                for f in feed_arr {
+                    if f.get("sess").and_then(Value::as_str) == Some(id.as_str())
+                        && let Some(ts) = f.get("ts").and_then(Value::as_u64)
+                    {
+                        let ago_bins = now.saturating_sub(ts) / 120_000;
+                        if ago_bins < 15 {
+                            activity_bars[14 - ago_bins as usize] += 1.0;
+                        }
+                    }
+                }
+            }
             Some(SessionCard {
                 id,
                 agent,
@@ -638,6 +662,9 @@ fn parse_sessions_from_json(val: &Value) -> Vec<SessionCard> {
                 desk,
                 cost_usd,
                 tokens,
+                ram_mb,
+                activity_bars,
+                whereabouts,
                 pinned: false,
                 age_label: String::new(),
                 ctx_pct,
@@ -4650,6 +4677,7 @@ impl Plugin for LiveServerBridgePlugin {
                     step_demo_simulation_system,
                     step_replay_system,
                     sync_live_sessions_to_3d,
+                    sync_portraits_to_ui_system,
                     sync_life_world_data_system,
                     handle_picking_events,
                 )
@@ -4769,6 +4797,16 @@ fn sync_office_core_to_ui(
                     ),
                     None => (None, 0),
                 };
+                let mut activity_bars = [0.0_f32; 15];
+                let now = now_ms();
+                for f in &office.feed {
+                    if f.sess == s.id {
+                        let ago_bins = now.saturating_sub(f.ts) / 120_000;
+                        if ago_bins < 15 {
+                            activity_bars[14 - ago_bins as usize] += 1.0;
+                        }
+                    }
+                }
                 SessionCard {
                     id: s.id.clone(),
                     agent: s.agent.clone(),
@@ -4788,6 +4826,9 @@ fn sync_office_core_to_ui(
                     desk: s.desk,
                     cost_usd: s.cost_usd,
                     tokens: if tok > 0 { tok } else { s.tool_calls * 420 },
+                    ram_mb: None,
+                    activity_bars,
+                    whereabouts: None,
                     pinned: office.pins.contains_key(&s.id),
                     age_label: String::new(),
                     ctx_pct,
@@ -5773,6 +5814,81 @@ fn sync_live_sessions_to_3d(
     );
 }
 
+#[allow(clippy::type_complexity)]
+fn sync_portraits_to_ui_system(
+    mut ui: ResMut<UiState>,
+    mut user_textures: Option<ResMut<bevy_egui::EguiUserTextures>>,
+    mut studio: Option<ResMut<station_3d::PortraitStudio>>,
+    mut images: Option<ResMut<Assets<Image>>>,
+    workers_q: Query<(
+        &station_3d::people::LiveSessionWorker,
+        Option<&station_3d::ActiveRoutine>,
+    )>,
+) {
+    for (w, routine) in &workers_q {
+        let where_txt = routine.map(|r| match r.kind {
+            station_3d::RoutineKind::ComNha | station_3d::RoutineKind::ComTrua => "Out for lunch",
+            station_3d::RoutineKind::Breaks | station_3d::RoutineKind::Teatime => "At pantry",
+            station_3d::RoutineKind::Outings => "Step out (street)",
+            station_3d::RoutineKind::Nhau => "Quán nhậu",
+            station_3d::RoutineKind::Payday => "ATM queue",
+            station_3d::RoutineKind::Photobooth => "Photo booth",
+            station_3d::RoutineKind::Pickleball => "Pickleball court",
+            station_3d::RoutineKind::EvSwap => "V-Green swap",
+            station_3d::RoutineKind::Billiards => "Billiards table",
+            station_3d::RoutineKind::Foosball => "Foosball table",
+            station_3d::RoutineKind::Karaoke => "Karaoke booth",
+            station_3d::RoutineKind::Gaming => "Arcade cabinet",
+            station_3d::RoutineKind::Gatherings => "Meeting table",
+            station_3d::RoutineKind::Duty | station_3d::RoutineKind::Errands => "Office chore",
+        });
+        if let Some(card) = ui.sessions.iter_mut().find(|s| s.id == w.session_id) {
+            card.whereabouts = where_txt.map(str::to_owned);
+        }
+    }
+
+    let (Some(ut), Some(ps), Some(imgs)) = (
+        user_textures.as_deref_mut(),
+        studio.as_deref_mut(),
+        images.as_deref_mut(),
+    ) else {
+        return;
+    };
+    if ui.view_mode != ViewMode::Mode3D {
+        return;
+    }
+
+    ps.queue_duo_cards(imgs);
+    let look = ui.chibi_look;
+    let sess_meta: Vec<(String, String, String)> = ui
+        .sessions
+        .iter()
+        .map(|s| (s.id.clone(), s.agent.clone(), s.project.clone()))
+        .collect();
+    for (idx, (id, agent, project)) in sess_meta.into_iter().enumerate() {
+        let key = station_3d::portrait_headshot_key(look, &id);
+        let mut cfg = station_3d::chibi::ChibiConfig::for_agent(&agent, &project, idx);
+        cfg.look = look;
+        let handle = ps.queue_headshot(imgs, key.clone(), cfg, idx);
+        if ps.is_headshot_ready(&key) {
+            let tex_id = ut.image_id(&handle).unwrap_or_else(|| ut.add_image(handle));
+            ui.portraits.headshots.insert(id, tex_id);
+        }
+    }
+    if ps.is_card_ready(station_3d::ChibiLook::Pixar)
+        && let Some(h) = ps.get_card(station_3d::ChibiLook::Pixar).cloned()
+    {
+        let tex_id = ut.image_id(&h).unwrap_or_else(|| ut.add_image(h));
+        ui.portraits.pixar_card = Some(tex_id);
+    }
+    if ps.is_card_ready(station_3d::ChibiLook::Toy)
+        && let Some(h) = ps.get_card(station_3d::ChibiLook::Toy).cloned()
+    {
+        let tex_id = ut.image_id(&h).unwrap_or_else(|| ut.add_image(h));
+        ui.portraits.toy_card = Some(tex_id);
+    }
+}
+
 fn handle_picking_events(
     mut ui: ResMut<UiState>,
     i18n: Res<I18nStore>,
@@ -6463,6 +6579,7 @@ struct WorldActionParams<'w, 's> {
     backdrop_assets: Option<ResMut<'w, BackdropAssets>>,
     ibl: Option<Res<'w, station_3d::OfficeIbl>>,
     chibi_meshes: Option<Res<'w, station_3d::ChibiMeshCache>>,
+    portrait_studio: Option<ResMut<'w, station_3d::PortraitStudio>>,
     meshes: Option<ResMut<'w, Assets<Mesh>>>,
     materials: Option<ResMut<'w, Assets<StandardMaterial>>>,
     images: Option<ResMut<'w, Assets<Image>>>,
@@ -7066,6 +7183,9 @@ fn unload_world_if_possible(commands: &mut Commands, wp: &mut WorldActionParams<
             mats,
             imgs,
         );
+        if let Some(ps) = wp.portrait_studio.as_deref_mut() {
+            ps.purge(commands, imgs);
+        }
     } else {
         for ent in &wp.world_q {
             commands.entity(ent).try_despawn();
@@ -7103,6 +7223,9 @@ fn rebuild_3d_office_world(
                 mats,
                 imgs,
             );
+            if let Some(ps) = wp.portrait_studio.as_deref_mut() {
+                ps.purge(commands, imgs);
+            }
         }
         let fonts = shared_fonts.get_or_init();
         let fallback_life = station_3d::life::OfficeLifeState::default();
@@ -7263,6 +7386,7 @@ fn process_ui_actions(
                 ui.fp_near_label = None;
                 ui.fp_billiards = None;
                 ui.fp_fade_alpha = 0.0;
+                ui.portraits = Default::default();
                 pending_op = PendingWorldOp::UnloadToLite;
                 for mut win in &mut tray_params.windows {
                     if mode == ViewMode::PanelCompact {
@@ -7294,6 +7418,10 @@ fn process_ui_actions(
             }
             UiAction::SetChibiLook(look) => {
                 ui.chibi_look = look;
+                ui.portraits.headshots.clear();
+                if let Some(ps) = world_params.portrait_studio.as_deref_mut() {
+                    ps.invalidate_headshots();
+                }
                 if ui.view_mode == ViewMode::Mode3D {
                     pending_op = PendingWorldOp::Rebuild3d;
                 }

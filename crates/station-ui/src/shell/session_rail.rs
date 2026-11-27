@@ -335,8 +335,8 @@ fn draw_session_row(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 9.0;
 
-                // 34x34 circular avatar with agent ring + status dot
-                draw_agent_avatar(ui, &sess.agent, &sess.status);
+                // 34x34 circular avatar with 3D headshot, agent ring, agentMark badge & status dot
+                draw_agent_avatar(ui, sess, state);
 
                 // Middle info stack
                 ui.vertical(|ui| {
@@ -360,8 +360,24 @@ fn draw_session_row(
                                 );
                             });
 
-                        // Right-aligned age/cost meta
+                        // Right-aligned age/cost + RAM + 15-bar activity sparkline
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            if let Some(mb) = sess.ram_mb.filter(|&m| m > 0) {
+                                let txt = if mb >= 1024 {
+                                    format!("{:.1}G", mb as f32 / 1024.0)
+                                } else {
+                                    format!("{mb}M")
+                                };
+                                ui.label(
+                                    RichText::new(txt)
+                                        .font(FontId::new(9.5, FontFamily::Monospace))
+                                        .color(FAINT),
+                                );
+                            }
+                            if sess.activity_bars.iter().any(|&v| v > 0.0) {
+                                draw_activity_sparkline(ui, &sess.activity_bars, is_work);
+                            }
                             let meta = if !sess.age_label.is_empty() {
                                 sess.age_label.clone()
                             } else if sess.cost_usd > 0.0 {
@@ -379,11 +395,13 @@ fn draw_session_row(
                         });
                     });
 
-                    // Doing line
+                    // Doing / whereabouts line
                     let doing = if state.streamer_mode {
                         i18n.tr("station.streamerRedacted")
                     } else if is_wait {
                         i18n.tr("activity.doing.wait")
+                    } else if let Some(whereabouts) = sess.whereabouts.as_deref() {
+                        clip_chars(whereabouts, 28)
                     } else if let Some(tool) = &sess.tool {
                         clip_chars(tool, 28)
                     } else if is_work {
@@ -445,36 +463,84 @@ fn draw_session_row(
     }
 }
 
-fn draw_agent_avatar(ui: &mut egui::Ui, agent: &str, status: &str) {
+fn draw_activity_sparkline(ui: &mut egui::Ui, bars: &[f32; 15], working: bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(30.0, 12.0), Sense::hover());
+    let max_v = bars.iter().copied().fold(0.0_f32, f32::max).max(1.0);
+    let col_on = if working { GREEN } else { BLUE };
+    for (i, &val) in bars.iter().enumerate() {
+        let norm = (val / max_v).clamp(0.0, 1.0);
+        let h = if val > 0.0 { 2.0 + norm * 10.0 } else { 1.5 };
+        let x = rect.left() + i as f32 * 2.0;
+        let bar_r = Rect::from_min_max(pos2(x, rect.bottom() - h), pos2(x + 1.4, rect.bottom()));
+        ui.painter().rect_filled(
+            bar_r,
+            CornerRadius::same(1),
+            if val > 0.0 { col_on } else { CARD_3 },
+        );
+    }
+}
+
+fn draw_agent_avatar(ui: &mut egui::Ui, sess: &SessionCard, state: &UiState) {
     let (rect, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
-    let ring = agent_accent(agent);
+    let ring = agent_accent(&sess.agent);
     let bg = Color32::from_rgba_unmultiplied(ring.r(), ring.g(), ring.b(), 52);
-    let dim = if status == "rest" { 0.65 } else { 1.0 };
+    let dim = if sess.status == "rest" { 0.65 } else { 1.0 };
     let ring_col = ring.linear_multiply(dim);
 
     ui.painter().circle_filled(rect.center(), 16.5, bg);
-    ui.painter()
-        .circle_stroke(rect.center(), 16.0, Stroke::new(1.6_f32, ring_col));
+    if let Some(&tex_id) = state.portraits.headshots.get(&sess.id) {
+        let inner = rect.shrink(2.5);
+        ui.painter().image(
+            tex_id,
+            inner,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE.linear_multiply(dim),
+        );
+    } else {
+        let mark_r = Rect::from_center_size(rect.center(), vec2(17.0, 17.0));
+        icons::draw_agent_mark(ui.painter(), mark_r, &sess.agent);
+    }
 
-    let initial = agent
-        .chars()
-        .next()
-        .unwrap_or('A')
-        .to_ascii_uppercase()
-        .to_string();
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        initial,
-        FontId::new(12.5, FontFamily::Name(crate::theme::FONT_BOLD.into())),
-        INK,
-    );
+    // Outer status/agent ring + circular context progress arc
+    ui.painter()
+        .circle_stroke(rect.center(), 16.0, Stroke::new(1.5_f32, ring_col));
+    if sess.ctx_pct > 0.02 {
+        let arc_col = if sess.ctx_pct >= 0.85 {
+            RED
+        } else if sess.ctx_pct >= 0.65 {
+            AMBER
+        } else {
+            BLUE
+        };
+        let steps = ((sess.ctx_pct.clamp(0.0, 1.0) * 20.0).ceil() as usize).max(2);
+        let a0 = -std::f32::consts::FRAC_PI_2;
+        let sweep = sess.ctx_pct.clamp(0.0, 1.0) * std::f32::consts::TAU;
+        let pts: Vec<egui::Pos2> = (0..=steps)
+            .map(|i| {
+                let a = a0 + sweep * (i as f32 / steps as f32);
+                rect.center() + vec2(a.cos(), a.sin()) * 16.0
+            })
+            .collect();
+        ui.painter()
+            .add(Shape::line(pts, Stroke::new(2.0_f32, arc_col)));
+    }
+
+    // Corner agentMark badge at top-right when headshot photo is visible
+    if state.portraits.headshots.contains_key(&sess.id) {
+        let mark_center = pos2(rect.right() - 5.0, rect.top() + 5.0);
+        ui.painter().circle_filled(mark_center, 6.0, SIDE);
+        icons::draw_agent_mark(
+            ui.painter(),
+            Rect::from_center_size(mark_center, vec2(8.5, 8.5)),
+            &sess.agent,
+        );
+    }
 
     // Bottom-right status dot
     let dot_center = pos2(rect.right() - 4.0, rect.bottom() - 4.0);
     ui.painter().circle_filled(dot_center, 6.0, SIDE);
     ui.painter()
-        .circle_filled(dot_center, 4.2, status_dot_color(status));
+        .circle_filled(dot_center, 4.2, status_dot_color(&sess.status));
 }
 
 fn draw_subagent_rows(ui: &mut egui::Ui, sess: &SessionCard, state: &mut UiState) {

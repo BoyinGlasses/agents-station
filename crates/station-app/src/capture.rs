@@ -47,7 +47,13 @@ fn setup_capture_target(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     mut state: ResMut<CaptureState>,
-    mut cameras: Query<&mut Camera, With<Camera3d>>,
+    mut cameras: Query<
+        &mut Camera,
+        (
+            With<Camera3d>,
+            Without<station_3d::portraits::PortraitCamera>,
+        ),
+    >,
 ) {
     let size = Extent3d {
         width: CAPTURE_WIDTH,
