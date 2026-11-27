@@ -236,7 +236,7 @@ pub fn draw_topbar(
         });
 
     draw_active_popover(ctx, state, i18n, layout.topbar_height);
-    draw_chat_peek_toast(ctx, state, layout.topbar_height);
+    draw_chat_peek_toast(ctx, state, layout);
 }
 
 fn toggle_popover(state: &mut UiState, target: TopBarPopover) {
@@ -438,15 +438,17 @@ fn draw_metric_pill(
         MUTED,
     );
 
-    let pad_x = 12.0;
-    let gap = 8.0;
+    let compact = ui.ctx().screen_rect().width() < 1360.0;
+    let pad_x = if compact { 8.0 } else { 12.0 };
+    let gap = if compact { 5.0 } else { 8.0 };
+    let bar_w = if compact { 44.0 } else { 84.0 };
     let mut w = pad_x + 12.0 + gap; // dot
     if let Some(g) = &label_galley {
         w += g.size().x + gap;
     }
     w += val_galley.size().x;
     if show_bar {
-        w += gap + 84.0;
+        w += gap + bar_w;
     }
     w += pad_x;
 
@@ -487,9 +489,9 @@ fn draw_metric_pill(
         .galley(egui::pos2(x, cy - vh * 0.5), val_galley, MUTED);
     x += vw + gap;
 
-    // 84x6 progress bar
+    // progress bar (84x6 on wide viewports, 44x6 on compact 1280px control room)
     if show_bar {
-        let bar_rect = Rect::from_min_size(egui::pos2(x, cy - 3.0), vec2(84.0, 6.0));
+        let bar_rect = Rect::from_min_size(egui::pos2(x, cy - 3.0), vec2(bar_w, 6.0));
         ui.painter()
             .rect_filled(bar_rect, CornerRadius::same(3), CARD_3);
         let clamped = pct.clamp(0.0, 1.0);
@@ -808,7 +810,7 @@ fn draw_plan_popover(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
     });
 }
 
-fn draw_chat_peek_toast(ctx: &egui::Context, state: &mut UiState, topbar_height: f32) {
+fn draw_chat_peek_toast(ctx: &egui::Context, state: &mut UiState, layout: &ShellLayout) {
     if state.unread_chat == 0
         || state.active_drawer == ActiveDrawer::GroupChat
         || state.open_popover.is_some()
@@ -826,7 +828,10 @@ fn draw_chat_peek_toast(ctx: &egui::Context, state: &mut UiState, topbar_height:
     };
     egui::Area::new(egui::Id::new("station_chat_peek_toast"))
         .order(egui::Order::Foreground)
-        .anchor(egui::Align2::RIGHT_TOP, vec2(-148.0, topbar_height + 6.0))
+        .anchor(
+            egui::Align2::LEFT_TOP,
+            vec2(layout.left_width + 14.0, layout.topbar_height + 10.0),
+        )
         .show(ctx, |ui| {
             let resp = egui::Frame::NONE
                 .fill(POPOVER_BG)

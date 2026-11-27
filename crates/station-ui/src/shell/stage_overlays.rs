@@ -1997,7 +1997,7 @@ pub fn draw_csgt_chip_and_modal(
     egui::Area::new(egui::Id::new("station_csgt_chip"))
         .order(egui::Order::Middle)
         .fade_in(false)
-        .fixed_pos(pos2(stage_rect.left() + 14.0, stage_rect.bottom() - 48.0))
+        .fixed_pos(pos2(stage_rect.left() + 14.0, stage_rect.bottom() - 102.0))
         .show(ctx, |ui| {
             let chip_resp = egui::Frame::NONE
                 .fill(glass_dark(224))

@@ -353,31 +353,10 @@ fn draw_session_row(
                 // Middle info stack
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        ui.label(
-                            heading_bold(clip_chars(&sess.project, 15), 12.5)
-                                .color(INK),
-                        );
-                        if state.unseen_sessions.contains(&sess.id) {
-                            let (ud_r, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
-                            ui.painter().circle_filled(ud_r.center(), 3.0, GREEN);
-                        }
-                        egui::Frame::NONE
-                            .fill(BADGE_BG)
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(5, 1))
-                            .stroke(Stroke::new(1.0_f32, LINE))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(clip_chars(&sess.agent, 11))
-                                        .size(9.5)
-                                        .color(MUTED),
-                                );
-                            });
-
-                        // Right-aligned age/cost + RAM + 15-bar activity sparkline
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 18.0),
+                        egui::Layout::right_to_left(Align::Center),
+                        |ui| {
                             ui.spacing_mut().item_spacing.x = 5.0;
                             if let Some(mb) = sess.ram_mb.filter(|&m| m > 0) {
                                 let txt = if mb >= 1024 {
@@ -391,8 +370,8 @@ fn draw_session_row(
                                         .color(FAINT),
                                 );
                             }
-                            if sess.activity_bars.iter().any(|&v| v > 0.0) {
-                                draw_activity_sparkline(ui, &sess.activity_bars, is_work);
+                            if is_work && sess.activity_bars.iter().any(|&v| v > 0.0) {
+                                draw_activity_sparkline(ui, &sess.activity_bars, true);
                             }
                             let meta = if !sess.age_label.is_empty() {
                                 sess.age_label.clone()
@@ -408,8 +387,34 @@ fn draw_session_row(
                                         .color(if is_work { GREEN_INK } else { MUTED }),
                                 );
                             }
-                        });
-                    });
+
+                            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                let name_limit = if is_work { 12 } else { 15 };
+                                ui.label(
+                                    heading_bold(clip_chars(&sess.project, name_limit), 12.5)
+                                        .color(INK),
+                                );
+                                if state.unseen_sessions.contains(&sess.id) {
+                                    let (ud_r, _) =
+                                        ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                                    ui.painter().circle_filled(ud_r.center(), 3.0, GREEN);
+                                }
+                                egui::Frame::NONE
+                                    .fill(BADGE_BG)
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(5, 1))
+                                    .stroke(Stroke::new(1.0_f32, LINE))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(clip_chars(&sess.agent, 11))
+                                                .size(9.5)
+                                                .color(MUTED),
+                                        );
+                                    });
+                            });
+                        },
+                    );
 
                     // Doing / whereabouts line
                     let doing = if state.streamer_mode {
