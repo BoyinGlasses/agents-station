@@ -649,6 +649,22 @@ pub fn spawn_office_camera_with_ibl(
     ibl: &OfficeIbl,
     night: bool,
 ) {
+    spawn_office_camera_with_ibl_and_backdrop(
+        commands,
+        spec,
+        ibl,
+        crate::backdrops::BackdropKind::City,
+        night,
+    );
+}
+
+pub fn spawn_office_camera_with_ibl_and_backdrop(
+    commands: &mut Commands,
+    spec: &LayoutSpec,
+    ibl: &OfficeIbl,
+    backdrop: crate::backdrops::BackdropKind,
+    night: bool,
+) {
     let rig = CameraRig::from_layout(spec);
     let tf = rig.compute_transform();
     let proj = rig.projection();
@@ -670,6 +686,13 @@ pub fn spawn_office_camera_with_ibl(
         },
         ..default()
     };
+    let fog = crate::sky::compute_fog_settings(
+        backdrop,
+        night,
+        0.0,
+        false,
+        std::f32::consts::FRAC_PI_2 - rig.pitch,
+    );
     commands.insert_resource(rig);
     commands.spawn((
         WorldEntity,
@@ -686,6 +709,7 @@ pub fn spawn_office_camera_with_ibl(
             ev100: if night { NIGHT_EV100 } else { DAY_EV100 },
         },
         env_map,
+        fog,
         if night { night_bloom() } else { day_bloom() },
         tf,
     ));

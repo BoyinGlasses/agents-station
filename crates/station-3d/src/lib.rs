@@ -26,6 +26,7 @@ pub mod quality;
 pub mod replay;
 pub mod rooms;
 pub mod shaders;
+pub mod sky;
 pub mod street;
 
 use bevy::prelude::*;
@@ -79,6 +80,7 @@ pub use rooms::WindowBlind;
 pub use shaders::{
     CupSteamMaterial, HoverOutlineMaterial, OfficeShadersPlugin, ShopGlowExt, ShopInteriorMaterial,
 };
+pub use sky::{SkyDome, SkyDomePlugin, compute_fog_settings};
 use station_canvas2d::{BrandRegistry, FontEngine};
 use std::path::{Path, PathBuf};
 
@@ -149,7 +151,7 @@ fn register_office_runtime(
         .insert_resource(replay::ReplayState::default())
         .insert_resource(audio::SfxEngine::new(true))
         .insert_resource(interact::PlaceCardState::default())
-        .add_plugins(shaders::OfficeShadersPlugin)
+        .add_plugins((shaders::OfficeShadersPlugin, sky::SkyDomePlugin))
         .insert_resource(furniture::RocketLaunchQueue::default())
         .insert_resource(furniture::ServerRackTelemetry::default())
         .insert_resource(props_detail::PropsLiveTelemetry::default())
@@ -277,7 +279,8 @@ pub fn spawn_full_office_world_with_life(
 
     let ibl = ibl::OfficeIbl::generate(images);
     lights::spawn_office_lights(commands, &spec, night);
-    camera::spawn_office_camera_with_ibl(commands, &spec, &ibl, night);
+    camera::spawn_office_camera_with_ibl_and_backdrop(commands, &spec, &ibl, backdrop, night);
+    sky::spawn_sky_dome(commands, &mut pal, meshes, materials, night);
     rooms::spawn_office_shell(
         commands,
         &mut pal,
