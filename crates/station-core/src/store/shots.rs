@@ -287,10 +287,29 @@ where
     capture(url, opts)
 }
 
+struct ShotTempDir(PathBuf);
+impl ShotTempDir {
+    fn create() -> std::io::Result<Self> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("station-shot-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+impl Drop for ShotTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 pub fn shoot_local_page(url: &str, opts: ShotOpts, fallback_hwnd: Option<isize>) -> Option<String> {
     shoot_local_page_with(url, opts, |local_url, o| {
         if let Some(browser) = find_chromium_binary()
-            && let Ok(tmp) = tempfile::tempdir()
+            && let Ok(tmp) = ShotTempDir::create()
         {
             let png = tmp.path().join("shot.png");
             let profile = tmp.path().join("profile");
