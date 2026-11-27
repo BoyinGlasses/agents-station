@@ -119,8 +119,8 @@ impl EffectiveQuality {
                 full_res_atlases: true,
                 bloom: true,
                 hair_ni_nj: (14, 16),
-                city_half_extent: (3, 3),
-                max_vehicles: 38,
+                city_half_extent: (-6, 4),
+                max_vehicles: 166,
                 rain_streaks: 220,
             },
             Self::Medium => QualityProfile {
@@ -130,8 +130,8 @@ impl EffectiveQuality {
                 full_res_atlases: true,
                 bloom: true,
                 hair_ni_nj: (10, 12),
-                city_half_extent: (2, 2),
-                max_vehicles: 24,
+                city_half_extent: (-6, 4),
+                max_vehicles: 96,
                 rain_streaks: 140,
             },
             Self::Low => QualityProfile {
@@ -141,8 +141,8 @@ impl EffectiveQuality {
                 full_res_atlases: false,
                 bloom: false,
                 hair_ni_nj: (6, 8),
-                city_half_extent: (1, 1),
-                max_vehicles: 12,
+                city_half_extent: (-3, 3),
+                max_vehicles: 36,
                 rain_streaks: 60,
             },
         }

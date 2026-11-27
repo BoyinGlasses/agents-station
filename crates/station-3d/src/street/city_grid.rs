@@ -4,6 +4,7 @@
 use crate::backdrops::{BackdropAssets, BackdropEntity};
 use crate::layout::{LayoutSpec, OfficeLayout};
 use crate::palette::{WorldEntity, srgb_hex};
+use crate::quality::EffectiveQuality;
 use crate::street::{CityRng, GY, StreetMeshBuilder, linear_rgba};
 use bevy::prelude::*;
 use station_canvas2d::street_surfaces::{
@@ -253,6 +254,11 @@ struct CandidateFront {
     is_store: bool,
 }
 
+pub fn city_block_range(quality: EffectiveQuality) -> std::ops::Range<i32> {
+    let (lo, hi) = quality.profile().city_half_extent;
+    lo..hi
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_city_grid(
     commands: &mut Commands,
@@ -263,19 +269,49 @@ pub fn spawn_city_grid(
     spec: &LayoutSpec,
     night: bool,
 ) -> CityGridData {
+    spawn_city_grid_with_quality(
+        commands,
+        meshes,
+        materials,
+        images,
+        ba,
+        spec,
+        night,
+        EffectiveQuality::Medium,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_city_grid_with_quality(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    ba: &mut BackdropAssets,
+    spec: &LayoutSpec,
+    night: bool,
+    quality: EffectiveQuality,
+) -> CityGridData {
     let mut rng = CityRng::new(2026_1026);
     let half = STREET_W * 0.5;
+    let prof = quality.profile();
+    let full_res = prof.full_res_atlases;
 
-    // 1. Repeating asphalt ground plane (320×320, tiled 64×64)
-    let asphalt_img = ba.upload_repeating_image(images, draw_asphalt_tile());
+    // 1. Repeating asphalt ground plane (`440 × 440` spanning 10×10 supergrid cleanly)
+    let asphalt_surf = if full_res {
+        draw_asphalt_tile()
+    } else {
+        draw_asphalt_tile().downsample_half()
+    };
+    let asphalt_img = ba.upload_repeating_image(images, asphalt_surf);
     let asphalt_mat = ba.textured_tiled(
         materials,
         asphalt_img,
-        Vec2::splat(64.0),
+        Vec2::splat(88.0),
         if night { "#1B1F27" } else { "#5B616A" },
         0.92,
     );
-    let ground_mesh = ba.add_mesh(meshes, Mesh::from(Plane3d::new(Vec3::Y, Vec2::splat(160.0))));
+    let ground_mesh = ba.add_mesh(meshes, Mesh::from(Plane3d::new(Vec3::Y, Vec2::splat(220.0))));
     commands.spawn((
         WorldEntity,
         BackdropEntity,
@@ -286,10 +322,14 @@ pub fn spawn_city_grid(
         Transform::from_xyz(0.0, GY, 0.0),
     ));
 
-    // 2. Supergrid coordinates XS & ZS matching city.js:34-37 (8x8 core supergrid covering
-    // [-57..+63] x [-59..+61], keeping all 10+ walk-in shop fronts while pruning outer off-screen ring).
-    let xs: Vec<f32> = (-5..=3).map(|k| 18.0 + k as f32 * BLOCK).collect();
-    let zs: Vec<f32> = (-5..=3).map(|k| 16.2 + k as f32 * BLOCK).collect();
+    // 2. Supergrid coordinates XS & ZS matching city.js:34 (`-6..=4` -> 11 streets = 10×10 = 100 blocks on High/Medium)
+    let block_r = city_block_range(quality);
+    let xs: Vec<f32> = (block_r.start..=block_r.end)
+        .map(|k| 18.0 + k as f32 * BLOCK)
+        .collect();
+    let zs: Vec<f32> = (block_r.start..=block_r.end)
+        .map(|k| 16.2 + k as f32 * BLOCK)
+        .collect();
     let sb = SuperBlock {
         x0: -12.0 + half,
         x1: 18.0 - half,
@@ -340,8 +380,18 @@ pub fn spawn_city_grid(
     let mut style_mats = Vec::with_capacity(4);
     let mut style_night_imgs = Vec::with_capacity(4);
     for (idx, &(rough, metal)) in style_specs.iter().enumerate() {
-        let day_img = ba.upload_repeating_image(images, draw_facade_day_tile(idx));
-        let night_img = ba.upload_repeating_image(images, draw_facade_night_atlas(idx));
+        let day_surf = if full_res {
+            draw_facade_day_tile(idx)
+        } else {
+            draw_facade_day_tile(idx).downsample_half()
+        };
+        let night_surf = if full_res {
+            draw_facade_night_atlas(idx)
+        } else {
+            draw_facade_night_atlas(idx).downsample_half()
+        };
+        let day_img = ba.upload_repeating_image(images, day_surf);
+        let night_img = ba.upload_repeating_image(images, night_surf);
         let em = if night { 0.9 } else { 0.0 };
         let mat = ba.add_material(
             materials,
@@ -809,6 +859,53 @@ pub fn spawn_city_grid(
         }
     }
 
+    // Plant boulevard sidewalk shade trees along xs/zs avenues clear of junctions, terrace, and shops
+    let near_any_shop = |x: f32, z: f32| -> bool {
+        shop_fronts
+            .iter()
+            .chain(plain_fronts.iter())
+            .any(|sf| (sf.x - x).hypot(sf.z - z) < 4.5)
+    };
+    let near_junction = |coord: f32, axis_lines: &[f32]| -> bool {
+        axis_lines.iter().any(|&v| (v - coord).abs() < half + 2.8)
+    };
+    for &rx in &xs {
+        let mut z = zs[0] + 6.5;
+        let mut side_i = 0usize;
+        while z < zs[zs.len() - 1] - 4.0 {
+            let sx = rx + if side_i % 2 == 0 { -half - 0.85 } else { half + 0.85 };
+            if !sb.contains(sx, z)
+                && !near_junction(z, &zs)
+                && !rect_contains_padded(terrace_excl, sx, z, 1.0)
+                && !on_court(sx, z, 1.2)
+                && !near_any_shop(sx, z)
+            {
+                let s = rng.range(0.85, 1.15);
+                add_tree(&mut rng, &mut greens, &mut trees, sx, z, s);
+            }
+            z += 15.0;
+            side_i += 1;
+        }
+    }
+    for &rz in &zs {
+        let mut x = xs[0] + 6.5;
+        let mut side_i = 0usize;
+        while x < xs[xs.len() - 1] - 4.0 {
+            let sz = rz + if side_i % 2 == 0 { -half - 0.85 } else { half + 0.85 };
+            if !sb.contains(x, sz)
+                && !near_junction(x, &xs)
+                && !rect_contains_padded(terrace_excl, x, sz, 1.0)
+                && !on_court(x, sz, 1.2)
+                && !near_any_shop(x, sz)
+            {
+                let s = rng.range(0.85, 1.15);
+                add_tree(&mut rng, &mut greens, &mut trees, x, sz, s);
+            }
+            x += 15.0;
+            side_i += 1;
+        }
+    }
+
     // Office superblock sidewalk slab
     slabs.push_box(
         Vec3::new((sb.x0 + sb.x1) * 0.5, GY + 0.06, (sb.z0 + sb.z1) * 0.5),
@@ -912,7 +1009,7 @@ pub fn spawn_city_grid(
         }
     }
 
-    // 8. Streetlamps every 9m on alternating sidewalks + night light pools (`city.js:264-273`)
+    // 8. Full-grid streetlamps every 9m on alternating sidewalks + night pools + shopfront pools
     let mut lamp_positions: Vec<[f32; 2]> = Vec::new();
     let mut add_lamp = |x: f32, z: f32, ax: f32, az: f32| {
         if rect_contains_padded(terrace_excl, x, z, 0.0) || on_court(x, z, 0.3) {
@@ -936,7 +1033,7 @@ pub fn spawn_city_grid(
         let mut z = z_min + 4.0;
         let mut k = 0usize;
         while z < z_max {
-            if !sb.contains(x, z) && (x - office_mid.x).hypot(z - office_mid.y) < 58.0 {
+            if !sb.contains(x, z) {
                 if k % 2 == 1 {
                     add_lamp(x - half - 0.5, z, 1.0, 0.0);
                 } else {
@@ -951,7 +1048,7 @@ pub fn spawn_city_grid(
         let mut x = x_min + 4.0;
         let mut k = 0usize;
         while x < x_max {
-            if !sb.contains(x, z) && (x - office_mid.x).hypot(z - office_mid.y) < 58.0 {
+            if !sb.contains(x, z) {
                 if k % 2 == 1 {
                     add_lamp(x, z - half - 0.5, 0.0, 1.0);
                 } else {
@@ -960,6 +1057,16 @@ pub fn spawn_city_grid(
             }
             x += 9.0;
             k += 1;
+        }
+    }
+    // 4.4 x 2.4 m warm ground light pools spilling out of shopfronts & generic stores
+    for sf in shop_fronts.iter().chain(plain_fronts.iter()) {
+        let (px, pz, pw, pd) = match sf.dir {
+            ShopDir::PosX => (sf.x + 1.25, sf.z, 2.4, 4.4),
+            ShopDir::PosZ => (sf.x, sf.z + 1.25, 4.4, 2.4),
+        };
+        if !rect_contains_padded(terrace_excl, px, pz, 0.0) && !on_court(px, pz, 0.3) {
+            pool_geo.push_flat(Vec3::new(px, GY + 0.145, pz), pw, pd, "#FFFFFF");
         }
     }
 
@@ -1370,5 +1477,13 @@ mod tests {
         assert_eq!(world.resource::<Assets<Mesh>>().len(), 0);
         assert_eq!(world.resource::<Assets<StandardMaterial>>().len(), 0);
         assert_eq!(world.resource::<Assets<Image>>().len(), 0);
+        assert!(grid.trees.len() >= 10, "expected boulevard & park shade trees, got {}", grid.trees.len());
+    }
+
+    #[test]
+    fn medium_and_high_city_grid_spans_100_blocks_and_low_spans_36_blocks() {
+        assert_eq!(city_block_range(EffectiveQuality::High).count().pow(2), 100);
+        assert_eq!(city_block_range(EffectiveQuality::Medium).count().pow(2), 100);
+        assert_eq!(city_block_range(EffectiveQuality::Low).count().pow(2), 36);
     }
 }

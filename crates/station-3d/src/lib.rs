@@ -366,7 +366,7 @@ pub fn spawn_full_office_world_with_life_and_quality(
         life_state,
         &chibi_cache,
     );
-    backdrops::spawn_backdrop(
+    backdrops::spawn_backdrop_with_quality(
         commands,
         &mut pal,
         meshes,
@@ -380,6 +380,7 @@ pub fn spawn_full_office_world_with_life_and_quality(
         night,
         &life_state.weather_city,
         life_state.temp_c.unwrap_or(31.0),
+        effective_quality,
     );
     brands.clear();
     interact::spawn_hover_ring(commands, &mut pal, materials);

@@ -475,7 +475,7 @@ pub fn unload_backdrop(
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_backdrop(
     commands: &mut Commands,
-    _pal: &mut WorldPalette,
+    pal: &mut WorldPalette,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
@@ -488,13 +488,48 @@ pub fn spawn_backdrop(
     city: &str,
     temp_c: f32,
 ) {
+    spawn_backdrop_with_quality(
+        commands,
+        pal,
+        meshes,
+        materials,
+        images,
+        backdrop_assets,
+        brands,
+        fonts,
+        spec,
+        kind,
+        night,
+        city,
+        temp_c,
+        crate::quality::EffectiveQuality::Medium,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_backdrop_with_quality(
+    commands: &mut Commands,
+    _pal: &mut WorldPalette,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    backdrop_assets: &mut BackdropAssets,
+    brands: &mut BrandRegistry,
+    fonts: &mut FontEngine,
+    spec: &LayoutSpec,
+    kind: BackdropKind,
+    night: bool,
+    city: &str,
+    temp_c: f32,
+    quality: crate::quality::EffectiveQuality,
+) {
     backdrop_assets.active = Some(kind);
     commands.insert_resource(kind);
 
     match kind {
         BackdropKind::City => {
             let is_friday = chrono::Local::now().weekday() == chrono::Weekday::Fri;
-            crate::street::spawn_city_backdrop(
+            crate::street::spawn_city_backdrop_with_quality(
                 commands,
                 meshes,
                 materials,
@@ -507,6 +542,7 @@ pub fn spawn_backdrop(
                 night,
                 temp_c,
                 is_friday,
+                quality,
             );
         }
         BackdropKind::Countryside => {

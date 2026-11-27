@@ -794,7 +794,49 @@ pub fn spawn_city_backdrop(
     temp_c: f32,
     is_friday: bool,
 ) {
-    let grid = city_grid::spawn_city_grid(commands, meshes, materials, images, ba, spec, night);
+    spawn_city_backdrop_with_quality(
+        commands,
+        meshes,
+        materials,
+        images,
+        ba,
+        brands,
+        fonts,
+        spec,
+        city,
+        night,
+        temp_c,
+        is_friday,
+        crate::quality::EffectiveQuality::Medium,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_city_backdrop_with_quality(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    ba: &mut BackdropAssets,
+    brands: &mut BrandRegistry,
+    fonts: &mut FontEngine,
+    spec: &LayoutSpec,
+    city: &str,
+    night: bool,
+    temp_c: f32,
+    is_friday: bool,
+    quality: crate::quality::EffectiveQuality,
+) {
+    let grid = city_grid::spawn_city_grid_with_quality(
+        commands,
+        meshes,
+        materials,
+        images,
+        ba,
+        spec,
+        night,
+        quality,
+    );
     let signs_mat = ba.textured(images, materials, draw_street_signs_atlas(fonts), false, 0.45);
     shops_walkin::spawn_walkin_shops(
         commands,
