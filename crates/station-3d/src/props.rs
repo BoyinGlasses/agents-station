@@ -3,16 +3,17 @@ use crate::interact::{InteractiveProp, PropActivated};
 use crate::layout::{DeskCoord, LayoutSpec, OfficeLayout};
 use crate::life::{OfficeLifeState, SeasonTheme};
 use crate::lights::LightingState;
+use crate::nav::NavGraph;
 use crate::palette::{WorldEntity, WorldPalette};
 use crate::props_detail::PropsLiveTelemetry;
 use crate::SharedFontEngine;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use station_canvas2d::FontEngine;
 use station_canvas2d::boards_and_social::{
     DutyBoardInput, DutyRowInput, draw_duty_board, draw_duty_board_live,
 };
 use station_canvas2d::office_surfaces::draw_dev_server_badge;
+use station_canvas2d::{Canvas2d, FontEngine, RgbaSurface, TextAlign, hex};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 pub use crate::props_detail::cat::OfficeCat;
@@ -114,6 +115,9 @@ pub struct RobotVacuum {
     pub progress: f32,
     pub spin_left: f32,
     pub led_mat: Handle<StandardMaterial>,
+    pub nav_node: Option<usize>,
+    pub nav_target: Option<usize>,
+    pub nav_prev: Option<usize>,
 }
 
 #[derive(Component, Debug, Clone, Copy)]
@@ -142,6 +146,8 @@ pub struct DevServerBox {
     pub lost: bool,
     pub cpu_pct: f32,
     pub phase: f32,
+    pub port: Option<u16>,
+    pub badge_mat: Handle<StandardMaterial>,
     pub led_mat: Handle<StandardMaterial>,
     pub ring_ent: Entity,
     pub lost_anchor: Vec3,
@@ -151,6 +157,12 @@ pub struct DevServerBox {
 
 #[derive(Component, Debug, Clone, Copy)]
 pub struct DevServerRing;
+
+#[derive(Component, Debug, Clone)]
+pub struct DevServerLostBadge {
+    pub mat: Handle<StandardMaterial>,
+    pub last_count: usize,
+}
 
 #[derive(Component, Debug, Clone)]
 pub struct StringLightsRoot {
@@ -259,8 +271,8 @@ pub fn spawn_all_props(
     // 12. Live per-owner & forgotten DevServer mini boxes (`dev-servers.js`)
     spawn_dev_server_pool(commands, palette, materials, images, fonts, spec);
 
-    // 13. 20+ part articulated tabby OfficeCat (`props_detail::cat`) + Parented-LED patrolling RobotVacuum (`vacuum.js`)
-    crate::props_detail::cat::spawn_office_cat(commands, palette, materials, spec);
+    // 13. Articulated tabby OfficeCat (`props_detail::cat`) + Parented-LED patrolling RobotVacuum (`vacuum.js`)
+    crate::props_detail::cat::spawn_office_cat(commands, palette, materials, images, fonts, spec);
     spawn_robot_vacuum(commands, palette, materials, spec);
 }
 
@@ -847,6 +859,26 @@ fn spawn_wall_switch(
     });
 }
 
+fn draw_forgotten_dev_badge(n: usize, fonts: &mut FontEngine) -> RgbaSurface {
+    let mut c = Canvas2d::new(256, 56);
+    c.round_rect(2.0, 2.0, 252.0, 52.0, 14.0, [26, 20, 24, 225]);
+    c.fill_circle(24.0, 28.0, 7.0, hex("#FF4D4D"));
+    let txt = format!("{n} forgotten dev servers");
+    fonts.draw_text(
+        &mut c,
+        &txt,
+        40.0,
+        17.0,
+        17.0,
+        hex("#FFD4D4"),
+        TextAlign::Left,
+        Some(204.0),
+        true,
+        false,
+    );
+    c.into_surface()
+}
+
 fn spawn_dev_server_pool(
     commands: &mut Commands,
     palette: &mut WorldPalette,
@@ -859,11 +891,12 @@ fn spawn_dev_server_pool(
     let body_m = palette.mat(materials, "#232830", 0.5, 0.45);
     let vent_m = palette.mat(materials, "#3A414C", 0.5, 0.25);
     let ring_m = palette.emissive(materials, "#FF4D4D", 1.3);
-    let badge_m = palette.textured_unlit(images, materials, draw_dev_server_badge(Some(4310), fonts));
 
-    // Reusable pool of 8 DevServer mini boxes (`dev-servers.js:15-30`); slot 0 shown in preview mode
-    for slot in 0..8 {
+    // Reusable pool of 16 DevServer mini boxes (`dev-servers.js:15-44`); slot 0 `:4310` shown in preview
+    for slot in 0..16 {
         let led_mat = palette.owned_emissive(materials, "#3DDC84", 1.5);
+        let init_port = (slot == 0).then_some(4310);
+        let badge_mat = palette.textured_unlit(images, materials, draw_dev_server_badge(init_port, fonts));
         let init_vis = if slot == 0 {
             Visibility::Inherited
         } else {
@@ -914,7 +947,7 @@ fn spawn_dev_server_pool(
             g.spawn((
                 WorldEntity,
                 Mesh3d(palette.unit_plane.clone()),
-                MeshMaterial3d(badge_m.clone()),
+                MeshMaterial3d(badge_mat.clone()),
                 Transform::from_xyz(0.012, 0.185, 0.094).with_scale(Vec3::new(0.13, 0.043, 1.0)),
             ));
             // Pulsing red alert floor ring for forgotten servers (`dev-servers.js:22-23`)
@@ -935,6 +968,8 @@ fn spawn_dev_server_pool(
             lost: false,
             cpu_pct: 12.0,
             phase: slot as f32 * 0.9,
+            port: init_port,
+            badge_mat,
             led_mat,
             ring_ent,
             lost_anchor: Vec3::new(lx, 0.0, lz),
@@ -942,6 +977,21 @@ fn spawn_dev_server_pool(
             desks: spec.desks.clone(),
         });
     }
+
+    let lost_mat = palette.textured_unlit(images, materials, draw_forgotten_dev_badge(1, fonts));
+    commands.spawn((
+        WorldEntity,
+        DevServerLostBadge {
+            mat: lost_mat.clone(),
+            last_count: 1,
+        },
+        Mesh3d(palette.unit_plane.clone()),
+        MeshMaterial3d(lost_mat),
+        Transform::from_xyz(lx, 0.92, lz + 0.4)
+            .with_rotation(Quat::from_rotation_y(lry))
+            .with_scale(Vec3::new(0.84, 0.18, 1.0)),
+        Visibility::Hidden,
+    ));
 }
 
 fn spawn_robot_vacuum(
@@ -989,6 +1039,9 @@ fn spawn_robot_vacuum(
                 progress: 0.0,
                 spin_left: 0.0,
                 led_mat: led_mat.clone(),
+                nav_node: None,
+                nav_target: None,
+                nav_prev: None,
             },
             InteractiveProp::new("vacuum", "office", "Robot Vacuum"),
             Transform::from_xyz(start.x, 0.0, start.y),
@@ -1248,14 +1301,28 @@ pub struct DevicePropsAnimParams<'w, 's> {
 #[derive(SystemParam)]
 pub struct DutySyncParams<'w, 's> {
     meals: Option<Res<'w, MealsBreaksState>>,
+    nav: Option<Res<'w, NavGraph>>,
     fonts: Option<ResMut<'w, SharedFontEngine>>,
     images: Option<ResMut<'w, Assets<Image>>>,
     duty_q: Query<'w, 's, &'static mut DutyBoardScreen>,
+    lost_badge_q: Query<
+        'w,
+        's,
+        (&'static mut DevServerLostBadge, &'static mut Visibility),
+        (
+            Without<SinkMug>,
+            Without<PrinterPaper>,
+            Without<DevServerBox>,
+            Without<DevServerRing>,
+            Without<StringLightsRoot>,
+        ),
+    >,
     mugs_q: Query<
         'w,
         's,
         (&'static SinkMug, &'static mut Visibility),
         (
+            Without<DevServerLostBadge>,
             Without<PrinterPaper>,
             Without<DevServerBox>,
             Without<DevServerRing>,
@@ -1359,9 +1426,9 @@ pub fn animate_props_system(
         }
     }
 
-    // 2. Seasonal string lights (`string-lights.js`): auto-on at night or festive seasons
+    // 2. Seasonal string lights (`string-lights.js:28`): strictly off by day, auto-on at night
     for (mut sl, mut vis) in &mut dev.string_lights {
-        *vis = if is_night || season != SeasonTheme::Normal {
+        *vis = if is_night {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -1481,7 +1548,74 @@ pub fn animate_props_system(
             }
             continue;
         }
-        if v.waypoints.len() >= 2 {
+        let mut edge_pts: Option<(Vec2, Vec2)> = None;
+        if let Some(ref ng) = duty.nav {
+            let cur = match v.nav_node {
+                Some(idx) => idx,
+                None => {
+                    let c = ng.nearest_node(tf.translation);
+                    v.nav_node = Some(c);
+                    c
+                }
+            };
+            let next = match v.nav_target {
+                Some(nxt) => nxt,
+                None => {
+                    let nbrs = ng.neighbors(cur);
+                    let mut chosen = nbrs
+                        .iter()
+                        .copied()
+                        .find(|&n| Some(n) != v.nav_prev)
+                        .or_else(|| nbrs.first().copied())
+                        .unwrap_or(cur);
+                    if nbrs.len() > 1 {
+                        let pick = ((t * 1.7) as usize) % nbrs.len();
+                        let cand = nbrs[pick];
+                        if Some(cand) != v.nav_prev {
+                            chosen = cand;
+                        }
+                    }
+                    v.nav_target = Some(chosen);
+                    chosen
+                }
+            };
+            if let (Some(a3), Some(b3)) = (ng.node_pos_by_index(cur), ng.node_pos_by_index(next)) {
+                let a = Vec2::new(a3.x, a3.z);
+                let b = Vec2::new(b3.x, b3.z);
+                let len = a.distance(b).max(0.1);
+                v.progress += (0.42 * dt) / len;
+                if v.progress >= 1.0 {
+                    v.progress = 0.0;
+                    v.nav_prev = Some(cur);
+                    v.nav_node = Some(next);
+                    let nbrs = ng.neighbors(next);
+                    let pick_next = if nbrs.len() > 1 {
+                        let start = ((t * 3.1) as usize) % nbrs.len();
+                        (0..nbrs.len())
+                            .map(|off| nbrs[(start + off) % nbrs.len()])
+                            .find(|&n| Some(n) != v.nav_prev)
+                            .unwrap_or(nbrs[0])
+                    } else {
+                        nbrs.first().copied().unwrap_or(cur)
+                    };
+                    v.nav_target = Some(pick_next);
+                }
+                let c3 = v.nav_node.and_then(|idx| ng.node_pos_by_index(idx)).unwrap_or(a3);
+                let d3 = v.nav_target.and_then(|idx| ng.node_pos_by_index(idx)).unwrap_or(b3);
+                edge_pts = Some((Vec2::new(c3.x + 0.35, c3.z + 0.35), Vec2::new(d3.x + 0.35, d3.z + 0.35)));
+            }
+        }
+        if let Some((p, q)) = edge_pts {
+            let pos = p.lerp(q, v.progress);
+            tf.translation = Vec3::new(pos.x, 0.0, pos.y);
+            let dir = q - p;
+            if dir.length_squared() > 1e-6 {
+                let target_yaw = dir.x.atan2(dir.y);
+                let cur_yaw = tf.rotation.to_euler(EulerRot::YXZ).0;
+                let next_yaw = cur_yaw + wrap_angle(target_yaw - cur_yaw) * (dt * 4.0).min(1.0);
+                tf.rotation = Quat::from_rotation_y(next_yaw);
+            }
+        } else if v.waypoints.len() >= 2 {
             let n = v.waypoints.len();
             let a = v.waypoints[v.cur_idx % n];
             let b = v.waypoints[(v.cur_idx + 1) % n];
@@ -1569,7 +1703,7 @@ pub fn animate_props_system(
         }
     }
 
-    // 6. Live per-owner & forgotten DevServer mini boxes (`dev-servers.js`)
+    // 6. Live per-owner & forgotten DevServer mini boxes (`dev-servers.js`: up to 16 boxes + `:port` + forgotten badge)
     if let Some(ref tel) = telemetry
         && tel.live_synced
     {
@@ -1581,6 +1715,18 @@ pub fn animate_props_system(
                 continue;
             };
             bx.cpu_pct = srv.cpu_pct;
+            if bx.port != srv.port
+                && let (Some(sf), Some(mats), Some(imgs)) = (
+                    duty.fonts.as_deref_mut(),
+                    materials.as_deref(),
+                    duty.images.as_deref_mut(),
+                )
+            {
+                let surf = draw_dev_server_badge(srv.port, sf.get_or_init());
+                if WorldPalette::update_material_surface(&bx.badge_mat, mats, imgs, surf) {
+                    bx.port = srv.port;
+                }
+            }
             if srv.alive
                 && let Some(d_idx) = srv.desk_index
                 && let Some(desk) = bx.desks.get(d_idx)
@@ -1614,6 +1760,25 @@ pub fn animate_props_system(
                 }
             } else {
                 *vis = Visibility::Hidden;
+            }
+        }
+        for (mut badge, mut bvis) in &mut duty.lost_badge_q {
+            if lost_count == 0 {
+                *bvis = Visibility::Hidden;
+            } else {
+                *bvis = Visibility::Inherited;
+                if badge.last_count != lost_count
+                    && let (Some(sf), Some(mats), Some(imgs)) = (
+                        duty.fonts.as_deref_mut(),
+                        materials.as_deref(),
+                        duty.images.as_deref_mut(),
+                    )
+                {
+                    let surf = draw_forgotten_dev_badge(lost_count, sf.get_or_init());
+                    if WorldPalette::update_material_surface(&badge.mat, mats, imgs, surf) {
+                        badge.last_count = lost_count;
+                    }
+                }
             }
         }
     }
@@ -2004,16 +2169,33 @@ mod tests {
             .query_filtered::<Entity, With<MicrowaveLunchbox>>()
             .iter(app.world())
             .count();
-        assert!(
-            lunchbox_count >= 5,
-            "Pro microwaves/pantry must include all 5 typed lunchboxes, got {lunchbox_count}"
+        assert_eq!(
+            lunchbox_count, 2,
+            "Pro microwaves must hold 2 hidden in-oven lunchboxes with 0 stray counter boxes, got {lunchbox_count}"
+        );
+        assert_eq!(
+            app.world_mut().query::<&SinkMug>().iter(app.world()).count(),
+            24,
+            "Pro pantry must spawn 24 handled sink mug slots"
         );
 
         let plate_rot_0 = app.world().get::<Transform>(ovens[0].2).unwrap().rotation;
         step_app(&mut app, 0.4);
-        let plate_rot_1 = app.world().get::<Transform>(ovens[0].2).unwrap().rotation;
+        let plate_rot_idle = app.world().get::<Transform>(ovens[0].2).unwrap().rotation;
+        assert_eq!(
+            plate_rot_0, plate_rot_idle,
+            "Idle MicrowavePlate must stay stationary until heating starts"
+        );
+
+        app.world_mut().send_event(PropActivated {
+            id: "microwave",
+            place: "pantry",
+            label: "Microwave Oven",
+        });
+        step_app(&mut app, 0.4);
+        let plate_rot_active = app.world().get::<Transform>(ovens[0].2).unwrap().rotation;
         assert_ne!(
-            plate_rot_0, plate_rot_1,
+            plate_rot_idle, plate_rot_active,
             "active MicrowavePlate must rotate during heating"
         );
     }
