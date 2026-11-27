@@ -15,7 +15,7 @@ use crate::chibi::{ChibiWorker, WorkerAnim};
 use crate::chibi_meshes::ChibiMeshCache;
 use crate::chibi_props::{ActivePropEntity, PropKind};
 use crate::interact::PropActivated;
-use crate::nav::{NavGraph, StationKind};
+use crate::nav::{NavGraph, OutdoorDest, StationKind};
 use crate::palette::WorldPalette;
 use crate::people::{LiveSessionWorker, NavWalker, SubagentWorker, WorkerLifecycle};
 use crate::props_detail::microwave::{MicrowaveOven, MicrowaveStage};
@@ -87,7 +87,8 @@ pub struct MealsBreaksState {
 
 #[allow(clippy::too_many_arguments)]
 fn send_home(
-    nav: &NavGraph,
+    nav: &mut NavGraph,
+    ent: Entity,
     live: &LiveSessionWorker,
     chibi: &ChibiWorker,
     walker: &mut NavWalker,
@@ -96,19 +97,26 @@ fn send_home(
     routine: &mut ActiveRoutine,
     recalled: bool,
 ) {
+    nav.release_entity(ent);
     routine.returning = true;
     routine.desired_prop = None;
     *vis = Visibility::Visible;
     let anim = return_arrive_anim(live, recalled);
     sync_home_lifecycle(lifecycle, anim);
-    walker.set_destination(
-        nav,
-        chibi.base_pos,
-        routine.home_pos,
-        routine.home_yaw,
-        routine.home_sit,
-        anim,
-    );
+    if chibi.base_pos.z > 8.5 || chibi.base_pos.x.abs() > 8.0 {
+        let path = nav.find_return_from_outdoor(chibi.base_pos, routine.home_pos);
+        walker.set_path(path, routine.home_yaw, routine.home_sit, anim);
+        walker.speed = 3.2;
+    } else {
+        walker.set_destination(
+            nav,
+            chibi.base_pos,
+            routine.home_pos,
+            routine.home_yaw,
+            routine.home_sit,
+            anim,
+        );
+    }
 }
 
 fn comnha_oven_spot(nav: &NavGraph, slot: usize) -> (Vec3, f32) {
@@ -197,7 +205,7 @@ fn errand_target(nav: &NavGraph, errand: ErrandKind) -> (Vec3, f32, PropKind) {
 pub fn step_meals_breaks_system(
     time: Res<Time>,
     mut commands: Commands,
-    nav: Option<Res<NavGraph>>,
+    mut nav: Option<ResMut<NavGraph>>,
     clock: Option<Res<CastClock>>,
     mut events: Option<ResMut<CastEvents>>,
     mut coord: Option<ResMut<RoutineCoordinator>>,
@@ -232,7 +240,7 @@ pub fn step_meals_breaks_system(
         Some(pal),
         Some(mats),
     ) = (
-        nav.as_deref(),
+        nav.as_deref_mut(),
         clock.as_deref(),
         events.as_deref_mut(),
         coord.as_deref_mut(),
@@ -306,7 +314,7 @@ pub fn step_meals_breaks_system(
 
         // Recall back to desk immediately if work arrives
         if is_worker_recalled(live) {
-            send_home(nav, live, &chibi, &mut walker, lifecycle, &mut vis, &mut routine, true);
+            send_home(nav, ent, live, &chibi, &mut walker, lifecycle, &mut vis, &mut routine, true);
             sync_lazy_prop(&mut commands, cache, pal, mats, ent, active_prop, None);
             continue;
         }
@@ -344,11 +352,13 @@ pub fn step_meals_breaks_system(
                         // Stage 2 -> 3: heating done -> stop oven, pick up HomeBox/Noodle, walk to eat
                         stop_oven[oven_idx] = true;
                         let eat_kind = if pro {
-                            StationKind::Dining
+                            StationKind::PantryChair
                         } else {
                             StationKind::Meeting
                         };
-                        let seat = nav.station_spot_for(eat_kind, routine.slot as usize);
+                        let seat = nav
+                            .claim_spot_pos(eat_kind, Some(routine.slot as usize), ent)
+                            .unwrap_or_else(|| nav.station_spot_for(eat_kind, routine.slot as usize));
                         let food_prop = if routine.slot % 2 == 0 {
                             PropKind::HomeBox
                         } else {
@@ -370,6 +380,7 @@ pub fn step_meals_breaks_system(
                         state.comnha_served += 1;
                         send_home(
                             nav,
+                            ent,
                             live,
                             &chibi,
                             &mut walker,
@@ -383,16 +394,17 @@ pub fn step_meals_breaks_system(
             }
             RoutineKind::ComTrua => {
                 comtrua_active += 1;
+                *vis = Visibility::Visible;
                 if !walker.is_walking() && routine.dwell_secs <= 0.0 {
                     if routine.stage == 0 {
-                        // Reached lift -> down to street quán cơm / bún đậu mắm tôm
-                        *vis = Visibility::Hidden;
+                        // Reached street quán cơm / bún đậu mắm tôm -> stay visible while dining outdoors
                         routine.stage = 1;
-                        routine.dwell_secs = 8.0;
+                        routine.dwell_secs = 6.0;
                     } else {
-                        // Paid "Cô ơi, tính tiền!" -> back up lift to desk
+                        // Paid "Cô ơi, tính tiền!" -> walk back through door to desk
                         send_home(
                             nav,
+                            ent,
                             live,
                             &chibi,
                             &mut walker,
@@ -407,12 +419,17 @@ pub fn step_meals_breaks_system(
             RoutineKind::Breaks => {
                 if !walker.is_walking() && routine.dwell_secs <= 0.0 {
                     if routine.stage == 0 {
-                        // Brewed coffee -> carry Cup/Coffee to dining/desk to sip
-                        let seat = if pro {
-                            nav.station_spot_for(StationKind::Dining, routine.slot as usize + 4)
+                        // Brewed coffee -> claim free PantryChair/Meeting seat to sip
+                        let seat_kind = if pro {
+                            StationKind::PantryChair
                         } else {
-                            nav.station_spot_for(StationKind::Meeting, routine.slot as usize)
+                            StationKind::Meeting
                         };
+                        let seat = nav
+                            .claim_spot_pos(seat_kind, Some(routine.slot as usize + 4), ent)
+                            .unwrap_or_else(|| {
+                                nav.station_spot_for(seat_kind, routine.slot as usize + 4)
+                            });
                         let prop = if routine.slot % 2 == 0 {
                             PropKind::Coffee
                         } else {
@@ -433,6 +450,7 @@ pub fn step_meals_breaks_system(
                         state.breaks_served += 1;
                         send_home(
                             nav,
+                            ent,
                             live,
                             &chibi,
                             &mut walker,
@@ -449,6 +467,7 @@ pub fn step_meals_breaks_system(
                 if !walker.is_walking() && routine.dwell_secs <= 0.0 {
                     send_home(
                         nav,
+                        ent,
                         live,
                         &chibi,
                         &mut walker,
@@ -470,6 +489,7 @@ pub fn step_meals_breaks_system(
                     state.duty_active_chore = None;
                     send_home(
                         nav,
+                        ent,
                         live,
                         &chibi,
                         &mut walker,
@@ -488,6 +508,7 @@ pub fn step_meals_breaks_system(
                     state.errands_completed += 1;
                     send_home(
                         nav,
+                        ent,
                         live,
                         &chibi,
                         &mut walker,
@@ -503,6 +524,7 @@ pub fn step_meals_breaks_system(
                 if !walker.is_walking() && routine.dwell_secs <= 0.0 {
                     send_home(
                         nav,
+                        ent,
                         live,
                         &chibi,
                         &mut walker,
@@ -599,7 +621,9 @@ pub fn step_meals_breaks_system(
             if !coord.claim(ent) {
                 continue;
             }
-            let sp = nav.station_spot_for(StationKind::Meeting, slot);
+            let sp = nav
+                .claim_spot_pos(StationKind::Meeting, Some(slot), ent)
+                .unwrap_or_else(|| nav.station_spot_for(StationKind::Meeting, slot));
             if let Ok((_, _, chibi, mut walker, _, _, _, _)) = workers_q.get_mut(ent) {
                 walker.set_destination(
                     nav,
@@ -704,7 +728,6 @@ pub fn step_meals_breaks_system(
             COM_TRUA_WEEKDAY_DIALOGUE
         };
         let count = free_len.saturating_sub(next_free).min(4);
-        let door = nav.door_in();
         for slot in 0..count {
             let Some((ent, home_pos, home_yaw, home_sit)) = free_buf[next_free] else {
                 break;
@@ -714,14 +737,12 @@ pub fn step_meals_breaks_system(
                 continue;
             }
             if let Ok((_, _, chibi, mut walker, _, _, _, _)) = workers_q.get_mut(ent) {
-                walker.set_destination(
-                    nav,
-                    chibi.base_pos,
-                    door.pos,
-                    door.face,
-                    false,
-                    WorkerAnim::Rest,
-                );
+                let mut path = nav.find_outdoor_route_from(chibi.base_pos, OutdoorDest::ComBinhDan);
+                if let Some(last) = path.last_mut() {
+                    last.x += (slot as f32 - 1.5) * 0.5;
+                }
+                walker.set_path(path, PI, false, WorkerAnim::Rest);
+                walker.speed = 3.2;
                 commands.entity(ent).insert(ActiveRoutine::new(
                     RoutineKind::ComTrua,
                     slot as u8,
@@ -799,7 +820,7 @@ pub fn step_meals_breaks_system(
         events.force_teatime = false;
         state.teatime_day = Some(clock.day_index);
         let seat_kind = if pro {
-            StationKind::Dining
+            StationKind::PantryChair
         } else {
             StationKind::Meeting
         };
@@ -812,7 +833,9 @@ pub fn step_meals_breaks_system(
             if !coord.claim(ent) {
                 continue;
             }
-            let seat = nav.station_spot_for(seat_kind, slot);
+            let seat = nav
+                .claim_spot_pos(seat_kind, Some(slot), ent)
+                .unwrap_or_else(|| nav.station_spot_for(seat_kind, slot));
             if let Ok((_, _, chibi, mut walker, _, _, _, active_prop)) = workers_q.get_mut(ent) {
                 walker.set_destination(
                     nav,

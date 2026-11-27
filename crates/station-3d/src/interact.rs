@@ -46,6 +46,7 @@ pub struct PlaceCardState {
     pub active_prop_label: Option<String>,
     pub hovered_label: Option<String>,
     pub hovered_prop_pos: Option<Vec3>,
+    pub hovered_session_id: Option<String>,
     pub selected_session_id: Option<String>,
     pub outline_material: Option<Handle<HoverOutlineMaterial>>,
     hovered_root: Option<Entity>,
@@ -290,12 +291,15 @@ fn on_pointer_over(
         return;
     };
     trigger.propagate(false);
-    let (is_person, pos, label) = match target {
-        PickTarget::Prop { label, pos, .. } => (false, pos, label.to_owned()),
-        PickTarget::Worker { agent, name, pos, .. } => {
-            (true, pos, format!("{} · {}", agent.to_uppercase(), name))
-        }
-        PickTarget::Desk { index, pos } => (false, pos, format!("Desk #{}", index + 1)),
+    let (is_person, pos, label, hovered_sid) = match target {
+        PickTarget::Prop { label, pos, .. } => (false, pos, label.to_owned(), None),
+        PickTarget::Worker {
+            session_id,
+            agent,
+            name,
+            pos,
+        } => (true, pos, format!("{} · {}", agent.to_uppercase(), name), Some(session_id)),
+        PickTarget::Desk { index, pos } => (false, pos, format!("Desk #{}", index + 1), None),
     };
 
     for (mut tf, mut vis) in &mut ring_q {
@@ -316,6 +320,7 @@ fn on_pointer_over(
         pc.hovered_parts.insert(hit_ent);
         pc.hovered_label = Some(label);
         pc.hovered_prop_pos = if !is_person { Some(pos) } else { None };
+        pc.hovered_session_id = hovered_sid;
 
         if !is_person && pc.outlined_root != Some(root) {
             pc.outlined_root = Some(root);
@@ -399,6 +404,7 @@ fn on_pointer_out(
         pc.hovered_root = None;
         pc.hovered_label = None;
         pc.hovered_prop_pos = None;
+        pc.hovered_session_id = None;
         pc.clear_prop_outline(&mut commands, mats.as_deref_mut());
     }
     for mut vis in &mut ring_q {
