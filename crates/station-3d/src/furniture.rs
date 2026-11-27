@@ -6,8 +6,10 @@ use crate::palette::{
     WorldEntity, WorldPalette, srgb_hex, spawn_box, spawn_box_rot, spawn_cyl, spawn_quad,
     spawn_sphere, spawn_torus_rot,
 };
+use crate::pro_floor::CoolerScreen;
 use crate::rooms::{PlantKind, RoomPlant, spawn_sofa, spawn_typed_plant};
 use crate::shaders::CupSteamMaterial;
+use crate::SharedFontEngine;
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::event::EventCursor;
 use bevy::ecs::system::SystemParam;
@@ -15,7 +17,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use chrono::{Local, Timelike};
 use station_canvas2d::boards_and_social::{
-    WhiteboardInput, WhiteboardTask, draw_sticky_note, draw_whiteboard,
+    WhiteboardInput, WhiteboardTask, draw_cooler_screen_live, draw_sticky_note, draw_whiteboard,
 };
 use station_canvas2d::office_surfaces::{
     draw_cozy_sun_poster, draw_globe_map, draw_neon_ship_it,
@@ -48,6 +50,12 @@ pub struct ServerLed {
 
 #[derive(Component)]
 pub struct WhiteboardSurface;
+
+#[derive(Component, Debug, Clone)]
+pub struct WhiteboardSticky {
+    pub slot: usize,
+    pub mat: Handle<StandardMaterial>,
+}
 
 #[derive(Component, Debug, Clone)]
 pub struct NeonSign {
@@ -267,6 +275,51 @@ pub fn redraw_whiteboard_surface(
     true
 }
 
+/// Redraws up to 6 3D sticky notes on the right half of the Whiteboard when todos change.
+pub fn redraw_whiteboard_stickies(
+    text: &str,
+    streamer: bool,
+    stickies_q: &mut Query<(&WhiteboardSticky, &mut Visibility)>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    fonts: &mut FontEngine,
+) {
+    const STICKY_HEX: [&str; 4] = ["#FFE787", "#FFB5C2", "#BDE7C8", "#BFDDF7"];
+    let parsed: Vec<(&str, bool)> = text
+        .lines()
+        .filter_map(|raw| {
+            let trimmed = raw.trim().trim_start_matches("- ").trim_start_matches("* ").trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let done = trimmed.starts_with("[x]") || trimmed.starts_with("[X]");
+            let clean = trimmed
+                .trim_start_matches("[x]")
+                .trim_start_matches("[X]")
+                .trim_start_matches("[ ]")
+                .trim();
+            (!clean.is_empty()).then_some((clean, done))
+        })
+        .take(6)
+        .collect();
+
+    for (sticky, mut vis) in stickies_q.iter_mut() {
+        if let Some(&(txt, done)) = parsed.get(sticky.slot) {
+            let surf = draw_sticky_note(
+                txt,
+                done,
+                hex(STICKY_HEX[sticky.slot % STICKY_HEX.len()]),
+                streamer,
+                fonts,
+            );
+            WorldPalette::update_material_surface(&sticky.mat, materials, images, surf);
+            *vis = Visibility::Inherited;
+        } else {
+            *vis = Visibility::Hidden;
+        }
+    }
+}
+
 /// Exact Oracle `plants-lamps.js:11-20` floor lamp with open-ended double-sided tapered shade,
 /// night bulb, clickable toggle (`lamp0..3`), and dedicated `PointLight`.
 #[allow(clippy::too_many_arguments)]
@@ -414,22 +467,56 @@ pub fn spawn_furniture(
             InteractiveProp::new("whiteboard", "office", "Office Whiteboard"),
         ));
 
-        let stickies = [
-            ("Ship P3 3D world", false, hex("#FFE787"), 0.25_f32, -0.47_f32),
-            ("Verify RAM ≤ 300MB", true, hex("#BDE7C8"), 0.25, -0.89),
-            ("Mua cà phê sữa đá", false, hex("#FFB5C2"), -0.18, -0.47),
+        let sticky_slots: [(f32, f32, &str, bool, &str); 6] = [
+            (0.25, -0.47, "Ship P3 3D world", false, "#FFE787"),
+            (0.25, -0.89, "Verify RAM <= 300MB", true, "#BDE7C8"),
+            (0.25, -1.31, "", false, "#BFDDF7"),
+            (-0.18, -0.47, "Mua cà phê sữa đá", false, "#FFB5C2"),
+            (-0.18, -0.89, "", false, "#FFE787"),
+            (-0.18, -1.31, "", false, "#BDE7C8"),
         ];
-        for (txt, done, col, sy, sz) in stickies {
-            let st_surf = draw_sticky_note(txt, done, col, false, fonts);
-            let st_mat = palette.textured_lit(images, materials, st_surf, 0.85);
-            spawn_quad(
-                commands,
-                palette,
-                st_mat,
-                Vec3::new(bx + 0.075, by + sy, bz + sz),
-                Vec2::new(0.36, 0.36),
-                rot * Quat::from_rotation_y(FRAC_PI_2),
+        for (slot, (sy, sz, txt, done, col_hex)) in sticky_slots.into_iter().enumerate() {
+            let show = !txt.is_empty();
+            let st_surf = draw_sticky_note(
+                if show { txt } else { " " },
+                done,
+                hex(col_hex),
+                false,
+                fonts,
             );
+            let st_mat = palette.textured_lit(images, materials, st_surf, 0.85);
+            let back_m = palette.mat(materials, col_hex, 0.9, 0.0);
+            let face_rot = rot * Quat::from_rotation_y(FRAC_PI_2);
+            commands
+                .spawn((
+                    WorldEntity,
+                    WhiteboardSticky {
+                        slot,
+                        mat: st_mat.clone(),
+                    },
+                    Transform::from_xyz(bx, by, bz)
+                        * Transform::from_translation(rot * Vec3::new(0.056, sy, sz))
+                        * Transform::from_rotation(face_rot),
+                    if show {
+                        Visibility::default()
+                    } else {
+                        Visibility::Hidden
+                    },
+                ))
+                .with_children(|st| {
+                    st.spawn((
+                        WorldEntity,
+                        Mesh3d(palette.unit_box.clone()),
+                        MeshMaterial3d(back_m),
+                        Transform::from_xyz(0.0, 0.0, 0.01).with_scale(Vec3::new(0.36, 0.36, 0.02)),
+                    ));
+                    st.spawn((
+                        WorldEntity,
+                        Mesh3d(palette.unit_plane.clone()),
+                        MeshMaterial3d(st_mat),
+                        Transform::from_xyz(0.0, 0.0, 0.021).with_scale(Vec3::new(0.36, 0.36, 1.0)),
+                    ));
+                });
         }
     }
 
@@ -1134,6 +1221,9 @@ pub struct FurnitureAnimParams<'w, 's> {
     lamps_q: Query<'w, 's, &'static mut FloorLamp>,
     point_lights_q: Query<'w, 's, &'static mut PointLight>,
     coffee_q: Query<'w, 's, &'static mut CoffeeMachine>,
+    coolers_q: Query<'w, 's, &'static mut CoolerScreen>,
+    fonts: Option<ResMut<'w, SharedFontEngine>>,
+    images: Option<ResMut<'w, Assets<Image>>>,
     vis_q: Query<'w, 's, &'static mut Visibility>,
     tfs: ParamSet<
         'w,
@@ -1270,6 +1360,29 @@ pub fn animate_furniture_system(
                 led.lit = next_lit;
                 if let Some(mat) = mats.get_mut(&led.material) {
                     mat.emissive = LinearRgba::new(lin.red * intensity, lin.green * intensity, lin.blue * intensity, 1.0);
+                }
+            }
+        }
+    }
+
+    // 4b. Server-room precision AC CoolerScreen (1.5 s live CPU% + °C canvas update)
+    {
+        let pct = (cpu_load * 100.0).round().clamp(0.0, 100.0) as u8;
+        let temp_c = 19.5 + (pct as f32 / 100.0) * 14.0;
+        let key = (pct, (temp_c * 10.0).round() as i32);
+        for mut cooler in &mut q.coolers_q {
+            cooler.timer += dt;
+            if cooler.timer >= 1.5 && cooler.last_key != key {
+                cooler.timer = 0.0;
+                if let (Some(sf), Some(mats), Some(imgs)) = (
+                    q.fonts.as_deref_mut(),
+                    materials.as_deref(),
+                    q.images.as_deref_mut(),
+                ) {
+                    let surf = draw_cooler_screen_live(sf.get_or_init(), pct, temp_c, "COOLER");
+                    if WorldPalette::update_material_surface(&cooler.material, mats, imgs, surf) {
+                        cooler.last_key = key;
+                    }
                 }
             }
         }

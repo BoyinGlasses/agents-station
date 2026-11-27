@@ -70,6 +70,8 @@ pub struct FoosballBall {
 #[derive(Component, Debug, Clone)]
 pub struct CoolerScreen {
     pub material: Handle<StandardMaterial>,
+    pub timer: f32,
+    pub last_key: (u8, i32),
 }
 
 fn spawn_back_panel(
@@ -655,7 +657,11 @@ pub fn spawn_pro_floor(
         Vec2::new(0.32, 0.19),
         Quat::from_rotation_y(FRAC_PI_2),
     );
-    commands.entity(cooler_ent).insert(CoolerScreen { material: cooler_mat });
+    commands.entity(cooler_ent).insert(CoolerScreen {
+        material: cooler_mat,
+        timer: 0.0,
+        last_key: (14, 214),
+    });
     let ext_m = palette.mat(materials, "#D62828", 0.4, 0.15);
     spawn_cyl(commands, palette, ext_m, Vec3::new(-3.88, 0.25, 0.3), 0.16, 0.5);
     spawn_cyl(commands, palette, metal.clone(), Vec3::new(-3.88, 0.54, 0.3), 0.06, 0.08);
