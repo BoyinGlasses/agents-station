@@ -898,7 +898,7 @@ pub fn spawn_city_backdrop_with_quality(
         grid.trees.clone(),
     );
     eat_com::spawn_eat_com(commands, meshes, materials, images, ba, fonts, &mut finder, is_friday);
-    scenes_a::spawn_street_scenes_a(
+    scenes_a::spawn_street_scenes_a_with_city(
         commands,
         meshes,
         materials,
@@ -908,8 +908,9 @@ pub fn spawn_city_backdrop_with_quality(
         &grid,
         &mut finder,
         night,
+        city,
     );
-    scenes_b::spawn_street_scenes_b(
+    scenes_b::spawn_street_scenes_b_with_city(
         commands,
         meshes,
         materials,
@@ -918,6 +919,7 @@ pub fn spawn_city_backdrop_with_quality(
         &mut finder,
         signs_mat,
         night,
+        city,
     );
 }
 

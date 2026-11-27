@@ -184,6 +184,7 @@ fn register_office_runtime(
         .insert_resource(cast::StreetOutingsState::default())
         .insert_resource(SharedFontEngine::new(assets_dir))
         .init_resource::<UiInputCapture>()
+        .init_resource::<street::scenes_b::CsgtCheckpointState>()
         .add_event::<interact::PropActivated>()
         .add_event::<interact::WorkerSelected>()
         .add_event::<camera::FirstPersonActionEvent>();

@@ -7,10 +7,11 @@ use crate::palette::WorldEntity;
 use crate::street::city_grid::{CityGridData, STREET_W};
 use crate::street::{GY, PAVE_Y, SpotFinder, StreetMeshBuilder, spawn_backdrop_uv_quad};
 use bevy::prelude::*;
-use station_canvas2d::FontEngine;
+use chrono::Weekday;
 use station_canvas2d::street_surfaces::{
     draw_atm_atlas, draw_ev_cabinet_atlas, draw_photo_studio_atlas, draw_pickleball_atlas,
 };
+use station_canvas2d::{FontEngine, RgbaSurface};
 use std::f32::consts::{FRAC_PI_2, PI};
 
 // USA Pickleball official court dimensions in metres (`street-pickle.js:30`)
@@ -25,6 +26,9 @@ pub struct StreetAtmBooth;
 
 #[derive(Component)]
 pub struct StreetEvStation;
+
+#[derive(Component)]
+pub struct StreetHanoiLezSign;
 
 #[derive(Component)]
 pub struct StreetEvScooterRow {
@@ -44,10 +48,62 @@ pub struct StreetPhotoFlash {
 pub struct StreetPickleCourt;
 
 #[derive(Component)]
+pub struct StreetPickleFence;
+
+#[derive(Component)]
+pub struct PicklePlayerPaddle {
+    pub base_rot: Quat,
+    pub phase: f32,
+}
+
+#[derive(Component)]
 pub struct PickleRallyBall {
     pub origin: Vec3,
     pub axis_x: bool,
     pub court_y: f32,
+}
+
+fn build_chain_link_surface() -> RgbaSurface {
+    let w = 32_usize;
+    let h = 32_usize;
+    let mut rgba = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let dx = (x as i32 - 16).abs();
+            let dy = (y as i32 - 16).abs();
+            if (dx + dy - 16).abs() <= 1 {
+                let i = (y * w + x) * 4;
+                rgba[i] = 40;
+                rgba[i + 1] = 52;
+                rgba[i + 2] = 48;
+                rgba[i + 3] = 228;
+            }
+        }
+    }
+    RgbaSurface {
+        width: w as u32,
+        height: h as u32,
+        rgba,
+    }
+}
+
+fn push_figure_with_headband(
+    b: &mut StreetMeshBuilder,
+    pos: Vec3,
+    yaw: f32,
+    shirt: &str,
+    pants: &str,
+    hair: &str,
+    headband: Option<&str>,
+) {
+    push_figure(b, pos, yaw, shirt, pants, hair);
+    if let Some(band_col) = headband {
+        b.push_cyl(pos + Vec3::new(0.0, 1.50, 0.0), 0.12, 0.12, 0.03, 10, band_col);
+        for side in [-0.07_f32, 0.07] {
+            let rot = Quat::from_rotation_y(yaw);
+            b.push_cyl_rot(pos + rot * Vec3::new(0.0, 1.56, side), 0.008, 0.03, 0.09, 6, rot, band_col);
+        }
+    }
 }
 
 fn push_figure(b: &mut StreetMeshBuilder, pos: Vec3, yaw: f32, shirt: &str, pants: &str, hair: &str) {
@@ -70,6 +126,24 @@ pub fn spawn_street_scenes_a(
     grid: &CityGridData,
     finder: &mut SpotFinder,
     night: bool,
+) {
+    spawn_street_scenes_a_with_city(
+        commands, meshes, materials, images, ba, fonts, grid, finder, night, "hn",
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_street_scenes_a_with_city(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    ba: &mut BackdropAssets,
+    fonts: &mut FontEngine,
+    grid: &CityGridData,
+    finder: &mut SpotFinder,
+    night: bool,
+    city: &str,
 ) {
     let mut solid = StreetMeshBuilder::default();
     let mut glass = StreetMeshBuilder::default();
@@ -163,9 +237,18 @@ pub fn spawn_street_scenes_a(
         solid.push_box_rot(f.at(0.0, 0.0, 0.04), Vec3::new(cw + 0.24, 0.08, cd + 0.24), rot, "#A9AEB4");
         solid.push_box_rot(f.at(0.0, 0.0, 0.08 + ch * 0.5), Vec3::new(cw, ch, cd), rot, "#F4F6F5");
         solid.push_box_rot(f.at(0.0, 0.12, 0.08 + ch + 0.04), Vec3::new(cw + 0.22, 0.08, cd + 0.36), rot, "#00A651");
-        // Hanoi Ring Road 1 LEZ signpost beside cabinet
-        solid.push_cyl(f.at(1.32, 0.25, 1.10), 0.03, 0.03, 2.20, 8, "#5E6670");
-        solid.push_box_rot(f.at(1.32, 0.25, 1.88), Vec3::new(0.54, 0.68, 0.04), rot, "#1F5FB4");
+        let spawn_lez = crate::street::scenes_b::VignetteSchedule::is_active(
+            crate::street::scenes_b::VignetteKind::HanoiLezSign,
+            10.0,
+            Weekday::Mon,
+            false,
+            city,
+        );
+        if spawn_lez {
+            // Hanoi Ring Road 1 LEZ signpost beside cabinet (Hanoi only)
+            solid.push_cyl(f.at(1.32, 0.25, 1.10), 0.03, 0.03, 2.20, 8, "#5E6670");
+            solid.push_box_rot(f.at(1.32, 0.25, 1.88), Vec3::new(0.54, 0.68, 0.04), rot, "#1F5FB4");
+        }
 
         // UV-cropped V-Green EV cabinet atlas (downsampled 2x for lean VRAM/RAM; UVs stay normalized)
         let ev_mat = ba.textured(
@@ -186,10 +269,13 @@ pub fn spawn_street_scenes_a(
                 rot * Quat::from_rotation_y(s * FRAC_PI_2),
             );
         }
-        spawn_backdrop_uv_quad(
-            commands, meshes, ba, ev_mat, 1024.0, 640.0, [768.0, 0.0, 256.0, 320.0],
-            f.at(1.32, 0.28, 1.88), Vec2::new(0.50, 0.64), rot,
-        );
+        if spawn_lez {
+            let lez_quad = spawn_backdrop_uv_quad(
+                commands, meshes, ba, ev_mat, 1024.0, 640.0, [768.0, 0.0, 256.0, 320.0],
+                f.at(1.32, 0.28, 1.88), Vec2::new(0.50, 0.64), rot,
+            );
+            commands.entity(lez_quad).insert(StreetHanoiLezSign);
+        }
 
         // Row of 5 parked electric scooters on unobstructed sidewalk (far-side kerb in HQ to clear terrace)
         let ev_cols = ["#F2F4F7", "#22B8BE", "#3B7AD9", "#E85D4A", "#2B2F36"];
@@ -282,10 +368,24 @@ pub fn spawn_street_scenes_a(
                 Visibility::Hidden,
             ));
         }
-        // Props table by door (headband basket + mirror) + sidewalk A-frame board
+        // Props table with 4 legs + headband basket + full-length mirror + sidewalk A-frame board
         solid.push_box_rot(f.at(1.25, -0.75, fl + 0.78), Vec3::new(0.70, 0.05, 0.45), rot, "#F4F4F2");
+        for lx in [-0.30_f32, 0.30] {
+            for lz in [-0.18_f32, 0.18] {
+                solid.push_box_rot(f.at(1.25 + lx, -0.75 + lz, fl + 0.39), Vec3::new(0.03, 0.78, 0.03), rot, "#C9CED6");
+            }
+        }
         solid.push_cyl(f.at(1.25, -0.75, fl + 0.88), 0.20, 0.16, 0.16, 10, "#C9A86A");
+        solid.push_cyl(f.at(1.18, -0.75, fl + 0.98), 0.07, 0.07, 0.025, 10, "#FF8FB8");
+        solid.push_cyl(f.at(1.33, -0.72, fl + 0.98), 0.07, 0.07, 0.025, 10, "#FFD84A");
+        solid.push_box_rot(f.at(x1 - 0.07, -0.55, fl + 1.25), Vec3::new(0.04, 1.40, 0.70), rot, "#DCEAF2");
         solid.push_box_rot(f.at(2.15, 1.55, 0.56), Vec3::new(0.76, 1.06, 0.06), rot * Quat::from_rotation_x(-0.15), "#E8327A");
+
+        // Populated studio visitors: 2 posing in booths behind curtains (headbands on) + 2 friends at prop rack/entrance
+        push_figure_with_headband(&mut solid, f.at(-1.62, -0.45, fl), f.yaw - FRAC_PI_2, "#FFB5C8", "#F4F4F2", "#1E1A18", Some("#FF8FB8"));
+        push_figure_with_headband(&mut solid, f.at(-0.25, -0.45, fl), f.yaw - FRAC_PI_2, "#B8E3F2", "#2B2F36", "#2B2420", Some("#FFD84A"));
+        push_figure_with_headband(&mut solid, f.at(1.28, -0.18, fl), f.yaw + 2.4, "#F4F4F2", "#2B3A55", "#3A2A20", Some("#FF8FB8"));
+        push_figure_with_headband(&mut solid, f.at(1.75, 0.55, fl), f.yaw - 0.5, "#C9B8FF", "#2B2F36", "#5A3A2A", None);
 
         // UV-cropped Korean Photo Studio atlas (downsampled 2x for lean VRAM/RAM; UVs stay normalized)
         let photo_mat = ba.textured(
@@ -355,29 +455,135 @@ pub fn spawn_street_scenes_a(
         solid.push_box_rot(pt(0.0, PB_TOP + 0.88, 0.0), Vec3::new(0.04, 0.06, cw + 0.44), court_rot, "#F6F8FA");
         glass.push_box_rot(pt(0.0, PB_TOP + 0.48, 0.0), Vec3::new(0.02, 0.74, cw + 0.40), court_rot, "#2A3038");
 
-        // Fence posts + 4 corner LED floodlight poles + 2 benches
+        // 3.0 m chain-link perimeter fence + open entrance gate + 4 corner LED floodlight poles + 2 legged benches
         let hf = lf * 0.5 - 0.08;
         let hwf = wf * 0.5 - 0.08;
+        let fh = 3.0_f32;
+        let gate0 = hf - 2.6;
+        let gate1 = hf - 1.4;
+        let fence_post_hex = "#24463A";
+
+        // Corner LED floodlight poles
         for sx in [-1.0_f32, 1.0] {
             for sz in [-1.0_f32, 1.0] {
-                solid.push_cyl(pt(sx * hf, PB_TOP + 2.1, sz * hwf), 0.045, 0.055, 4.2, 8, "#24463A");
+                solid.push_cyl(pt(sx * hf, PB_TOP + 2.1, sz * hwf), 0.045, 0.055, 4.2, 8, fence_post_hex);
                 solid.push_box_rot(pt(sx * (hf - 0.18), PB_TOP + 4.18, sz * (hwf - 0.18)), Vec3::new(0.42, 0.16, 0.22), court_rot, "#EEF6FF");
             }
         }
-        for bx in [-2.6_f32, 2.6] {
-            solid.push_box_rot(pt(bx, PB_TOP + 0.42, hwf - 0.42), Vec3::new(1.5, 0.06, 0.36), court_rot, "#3B6B8A");
+        // Perimeter intermediate fence posts every ~2.5 m along sidelines & ends + gate frame posts
+        let n_posts_x = ((lf / 2.5).round() as usize).max(2);
+        for i in 0..=n_posts_x {
+            let fx = -hf + (i as f32 / n_posts_x as f32) * (hf * 2.0);
+            solid.push_cyl(pt(fx, PB_TOP + fh * 0.5, -hwf), 0.032, 0.035, fh, 6, fence_post_hex);
+            if !(fx > gate0 + 0.08 && fx < gate1 - 0.08) {
+                solid.push_cyl(pt(fx, PB_TOP + fh * 0.5, hwf), 0.032, 0.035, fh, 6, fence_post_hex);
+            }
+        }
+        let n_posts_z = ((wf / 2.5).round() as usize).max(2);
+        for j in 1..n_posts_z {
+            let fz = -hwf + (j as f32 / n_posts_z as f32) * (hwf * 2.0);
+            for sx in [-hf, hf] {
+                solid.push_cyl(pt(sx, PB_TOP + fh * 0.5, fz), 0.032, 0.035, fh, 6, fence_post_hex);
+            }
+        }
+        // Gate posts + transom + swung-open gate leaf on +hwf kerb side
+        for gx in [gate0, gate1] {
+            solid.push_cyl(pt(gx, PB_TOP + fh * 0.5, hwf), 0.04, 0.04, fh, 6, fence_post_hex);
+        }
+        solid.push_box_rot(pt((gate0 + gate1) * 0.5, PB_TOP + 2.1, hwf), Vec3::new(gate1 - gate0, 0.05, 0.05), court_rot, fence_post_hex);
+        solid.push_box_rot(pt(gate1 - 0.03, PB_TOP + 1.05, hwf + 0.55), Vec3::new(0.04, 1.95, 1.10), court_rot, fence_post_hex);
+        // Perimeter bottom & top rails
+        for ry in [PB_TOP + 0.08, PB_TOP + fh - 0.02] {
+            solid.push_box_rot(pt(0.0, ry, -hwf), Vec3::new(hf * 2.0, 0.04, 0.04), court_rot, fence_post_hex);
+            solid.push_box_rot(pt(-hf, ry, 0.0), Vec3::new(0.04, 0.04, hwf * 2.0), court_rot, fence_post_hex);
+            solid.push_box_rot(pt(hf, ry, 0.0), Vec3::new(0.04, 0.04, hwf * 2.0), court_rot, fence_post_hex);
+            let seg_l_len = (gate0 - (-hf)).max(0.2);
+            let seg_r_len = (hf - gate1).max(0.2);
+            solid.push_box_rot(pt(-hf + seg_l_len * 0.5, ry, hwf), Vec3::new(seg_l_len, 0.04, 0.04), court_rot, fence_post_hex);
+            solid.push_box_rot(pt(gate1 + seg_r_len * 0.5, ry, hwf), Vec3::new(seg_r_len, 0.04, 0.04), court_rot, fence_post_hex);
         }
 
-        // 4 doubles players on court (2 per side, visors + paddles!)
+        // Diamond chain-link mesh panels around all 4 perimeter sides + upper gate/windscreen gap
+        let mut link_builder = StreetMeshBuilder::default();
+        let push_link_panel = |lb: &mut StreetMeshBuilder, a_pt: Vec3, b_pt: Vec3, y0: f32, h: f32, nrm_local: Vec3| {
+            let p0 = pt(a_pt.x, y0, a_pt.z);
+            let p1 = pt(b_pt.x, y0, b_pt.z);
+            let p2 = pt(b_pt.x, y0 + h, b_pt.z);
+            let p3 = pt(a_pt.x, y0 + h, a_pt.z);
+            let w_span = (b_pt - a_pt).length().max(0.2);
+            let u_rep = w_span * 8.0;
+            let v_rep = h * 8.0;
+            lb.push_quad(
+                p0,
+                p1,
+                p2,
+                p3,
+                court_rot * nrm_local,
+                [[0.0, 0.0], [u_rep, 0.0], [u_rep, v_rep], [0.0, v_rep]],
+                [1.0, 1.0, 1.0, 1.0],
+            );
+        };
+        // Back sideline (-hwf) & front sideline (+hwf left/right of gate + above gate)
+        push_link_panel(&mut link_builder, Vec3::new(-hf, 0.0, -hwf), Vec3::new(hf, 0.0, -hwf), PB_TOP, fh, Vec3::Z);
+        push_link_panel(&mut link_builder, Vec3::new(-hf, 0.0, hwf), Vec3::new(gate0, 0.0, hwf), PB_TOP, fh, Vec3::Z);
+        push_link_panel(&mut link_builder, Vec3::new(gate1, 0.0, hwf), Vec3::new(hf, 0.0, hwf), PB_TOP, fh, Vec3::Z);
+        push_link_panel(&mut link_builder, Vec3::new(gate0, 0.0, hwf), Vec3::new(gate1, 0.0, hwf), PB_TOP + 2.10, fh - 2.10, Vec3::Z);
+        // End panels above the 1.25 m windscreens
+        push_link_panel(&mut link_builder, Vec3::new(-hf, 0.0, -hwf), Vec3::new(-hf, 0.0, hwf), PB_TOP + 1.98, fh - 1.98, Vec3::X);
+        push_link_panel(&mut link_builder, Vec3::new(hf, 0.0, -hwf), Vec3::new(hf, 0.0, hwf), PB_TOP + 1.98, fh - 1.98, Vec3::NEG_X);
+        let link_img = ba.upload_repeating_image(images, build_chain_link_surface());
+        let link_mat = ba.add_material(
+            materials,
+            StandardMaterial {
+                base_color_texture: Some(link_img),
+                alpha_mode: AlphaMode::Blend,
+                unlit: true,
+                double_sided: true,
+                cull_mode: None,
+                perceptual_roughness: 0.7,
+                ..default()
+            },
+        );
+        if let Some(fence_ent) = link_builder.spawn(commands, meshes, ba, link_mat) {
+            commands.entity(fence_ent).insert(StreetPickleFence);
+        }
+
+        for bx in [-2.6_f32, 2.6] {
+            solid.push_box_rot(pt(bx, PB_TOP + 0.42, hwf - 0.42), Vec3::new(1.5, 0.06, 0.36), court_rot, "#3B6B8A");
+            for leg_dx in [-0.65_f32, 0.65] {
+                for leg_dz in [-0.14_f32, 0.14] {
+                    solid.push_box_rot(pt(bx + leg_dx, PB_TOP + 0.21, hwf - 0.42 + leg_dz), Vec3::new(0.04, 0.42, 0.04), court_rot, "#3A3F47");
+                }
+            }
+        }
+
+        // 4 doubles players on court (2 per side, visors + animated swinging paddles!)
         let players = [
             (-kl - 1.3, -1.25, 0.0_f32, "#F2C230", "#2B2F36"),
             (-kl - 0.3, 1.25, 0.0, "#FF6B9A", "#F4F4F2"),
             (kl + 1.3, 1.25, PI, "#3F7CC4", "#2B2F36"),
             (kl + 0.3, -1.25, PI, "#3DDC84", "#F4F4F2"),
         ];
-        for (px, pz, pyaw, sh, pa) in players {
-            let py = if site.axis_x { pyaw } else { pyaw + FRAC_PI_2 };
-            push_figure(&mut solid, pt(px, PB_TOP + 0.02, pz), py, sh, pa, "#241E1A");
+        let mut paddle_builder = StreetMeshBuilder::default();
+        paddle_builder.push_cyl(Vec3::new(0.0, 0.11, 0.0), 0.015, 0.015, 0.22, 6, "#1E2125");
+        paddle_builder.push_box(Vec3::new(0.0, 0.31, 0.0), Vec3::new(0.02, 0.24, 0.19), "#F2C230");
+        let paddle_mesh = ba.add_mesh(meshes, paddle_builder.build());
+        let paddle_mat = ba.mat(materials, "#FFFFFF", 0.45, 0.1);
+        for (idx, (px, pz, pyaw, sh, pa)) in players.iter().enumerate() {
+            let py = if site.axis_x { *pyaw } else { *pyaw + FRAC_PI_2 };
+            push_figure(&mut solid, pt(*px, PB_TOP + 0.02, *pz), py, sh, pa, "#241E1A");
+            let base_rot = Quat::from_rotation_y(py) * Quat::from_rotation_x(0.4);
+            commands.spawn((
+                WorldEntity,
+                BackdropEntity,
+                PicklePlayerPaddle {
+                    base_rot,
+                    phase: idx as f32 * 1.57,
+                },
+                Mesh3d(paddle_mesh.clone()),
+                MeshMaterial3d(paddle_mat.clone()),
+                Transform::from_translation(pt(*px, PB_TOP + 0.92, *pz + 0.22)).with_rotation(base_rot),
+            ));
         }
 
         // UV-cropped Pickleball windscreen banners [0,0,1024,128] & gate board [0,128,512,384]
@@ -424,10 +630,12 @@ pub fn spawn_street_scenes_a(
     glass.spawn(commands, meshes, ba, glass_mat);
 }
 
-/// Zero-allocation animation for Pickleball doubles rally arc & Korean Photo Studio booth flash.
+/// Zero-allocation animation for Pickleball doubles rally arc, player paddles, & Korean Photo Studio booth flash.
+#[allow(clippy::type_complexity)]
 pub fn animate_street_scenes_a_system(
     time: Res<Time>,
-    mut balls: Query<(&PickleRallyBall, &mut Transform)>,
+    mut balls: Query<(&PickleRallyBall, &mut Transform), Without<PicklePlayerPaddle>>,
+    mut paddles: Query<(&PicklePlayerPaddle, &mut Transform), Without<PickleRallyBall>>,
     mut flashes: Query<(&StreetPhotoFlash, &mut Visibility)>,
 ) {
     let t = time.elapsed_secs();
@@ -442,6 +650,10 @@ pub fn animate_street_scenes_a_system(
             Vec3::new(across, 0.0, -along)
         };
         tf.translation = Vec3::new(b.origin.x + offset.x, b.court_y + arc_y, b.origin.z + offset.z);
+    }
+    for (p, mut tf) in &mut paddles {
+        let swing = (t * 2.8 + p.phase).sin().max(0.0).powi(2) * 0.85;
+        tf.rotation = p.base_rot * Quat::from_rotation_z(-swing);
     }
     for (f, mut vis) in &mut flashes {
         let cyc = (t + f.phase).rem_euclid(5.2);

@@ -24,6 +24,32 @@ pub struct ComSteamPuff {
     pub phase: f32,
 }
 
+fn push_com_seller(b: &mut StreetMeshBuilder, pos: Vec3, yaw: f32) {
+    let rot = Quat::from_rotation_y(yaw);
+    for leg_z in [-0.08_f32, 0.08] {
+        b.push_box_rot(pos + rot * Vec3::new(0.0, 0.35, leg_z), Vec3::new(0.13, 0.70, 0.13), rot, "#2B2F36");
+    }
+    b.push_box_rot(pos + rot * Vec3::new(0.0, 0.96, 0.0), Vec3::new(0.24, 0.52, 0.36), rot, "#E8742A");
+    // Blue vendor apron front
+    b.push_box_rot(pos + rot * Vec3::new(0.11, 0.80, 0.0), Vec3::new(0.04, 0.58, 0.32), rot, "#2E6FD1");
+    b.push_sphere(pos + Vec3::new(0.0, 1.38, 0.0), Vec3::splat(0.125), "#E8C2A0");
+    b.push_sphere(pos + Vec3::new(0.0, 1.44, 0.0), Vec3::new(0.13, 0.09, 0.13), "#241E1A");
+}
+
+fn push_com_seated_diner(b: &mut StreetMeshBuilder, pos: Vec3, yaw: f32, shirt: &str, pants: &str) {
+    let rot = Quat::from_rotation_y(yaw);
+    // Seated thighs forward toward table + calves down to pavement (total stool height 0.44)
+    for leg_z in [-0.09_f32, 0.09] {
+        b.push_box_rot(pos + rot * Vec3::new(0.0, 0.22, leg_z), Vec3::new(0.12, 0.44, 0.12), rot, pants);
+        b.push_box_rot(pos + rot * Vec3::new(0.15, 0.42, leg_z), Vec3::new(0.26, 0.12, 0.12), rot, pants);
+    }
+    b.push_box_rot(pos + rot * Vec3::new(-0.04, 0.70, 0.0), Vec3::new(0.22, 0.46, 0.34), rot, shirt);
+    b.push_box_rot(pos + rot * Vec3::new(0.12, 0.72, -0.14), Vec3::new(0.22, 0.09, 0.09), rot, "#E8C2A0");
+    b.push_box_rot(pos + rot * Vec3::new(0.12, 0.72, 0.14), Vec3::new(0.22, 0.09, 0.09), rot, "#E8C2A0");
+    b.push_sphere(pos + rot * Vec3::new(-0.02, 1.08, 0.0), Vec3::splat(0.115), "#E8C2A0");
+    b.push_sphere(pos + rot * Vec3::new(-0.02, 1.13, 0.0), Vec3::new(0.12, 0.08, 0.12), "#241E1A");
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_eat_com(
     commands: &mut Commands,
@@ -133,6 +159,23 @@ pub fn spawn_eat_com(
     for (i, &(stx, stz)) in stools.iter().enumerate() {
         let col = if i % 2 == 0 { "#D62F2F" } else { "#2E6FD1" };
         b.push_cyl(f.at(stx, stz, STOOL_H * 0.5), 0.15, 0.18, STOOL_H, 10, col);
+    }
+
+    // Standing vendor behind display cabinet + 4 seated lunch diners with bowls on the inox tables
+    push_com_seller(&mut b, f.at(cx, cz - 0.56, 0.0), f.out.x.atan2(f.out.y) - FRAC_PI_2);
+    let diner_looks = [
+        (0usize, "#3F7CC4", "#2B2F36", true),
+        (1usize, "#2A9D8F", "#363D4C", true),
+        (4usize, "#F2C230", "#2F3A4C", true),
+        (7usize, "#B85C7A", "#1F2430", false),
+    ];
+    let face_out_yaw = f.out.x.atan2(f.out.y) - FRAC_PI_2;
+    for (idx, shirt, pants, face_in) in diner_looks {
+        let (dx, dz) = stools[idx];
+        let yaw = if face_in { face_out_yaw } else { face_out_yaw + std::f32::consts::PI };
+        push_com_seated_diner(&mut b, f.at(dx, dz, 0.0), yaw, shirt, pants);
+        let bowl_z = if face_in { 0.02 } else { 0.08 };
+        b.push_cyl(f.at(dx, bowl_z, TOP + 0.03), 0.065, 0.04, 0.045, 10, "#F7F5EE");
     }
 
     // Big red-and-white market umbrella over second table
