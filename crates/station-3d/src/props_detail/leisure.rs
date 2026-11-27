@@ -5,27 +5,49 @@
 //! - `billiards.js` (`BilliardsTable`, 16 numbered balls, 6 pockets, cue stand + chalk + break physics)
 //! - `karaoke.js` (`KaraokeBooth`, hinged glass door, bench, dual speakers, 2 mics, headphones, scrolling lyric bar)
 
+use crate::cast::{CastClock, KARAOKE_SONGS, KaraokeStage, OfficeGamesState};
+use crate::furniture::{ClockTimeOverride, ServerRackTelemetry};
 use crate::interact::{InteractiveProp, PropActivated};
 use crate::layout::LayoutSpec;
 use crate::lights::LightingState;
 use crate::palette::{WorldEntity, WorldPalette};
+use crate::people::LiveSessionWorker;
+use crate::props_detail::PropsLiveTelemetry;
+use crate::SharedFontEngine;
+use bevy::ecs::event::EventCursor;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use station_canvas2d::boards_and_social::{
+    KaraokeScreenStage, draw_karaoke_screen_live, draw_wall_tv_live,
+};
 use station_canvas2d::office_surfaces::{
     TvStatsInput, draw_arcade_marquee, draw_billiards_ball, draw_billiards_felt, draw_karaoke_band,
-    draw_karaoke_qr_badge, draw_karaoke_screen, draw_radial_glow, draw_stats_tv,
+    draw_karaoke_qr_badge, draw_radial_glow, draw_stats_tv,
 };
 use station_canvas2d::{
-    ARCADE_H, ARCADE_W, ArcadeScreenSim, FontEngine, TV_H, TV_W, TvGameKind, TvGamesSim,
+    ARCADE_H, ARCADE_W, ArcadeScreenSim, Canvas2d, FontEngine, RgbaSurface, TV_H, TV_W,
+    TextAlign, TvGameKind, TvGamesSim, hex,
 };
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use std::collections::hash_map::DefaultHasher;
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+use std::hash::{Hash, Hasher};
+
+/// Returns `true` only for the lounge console `GameTv` prop ids — never `"tv"` (`WallTv`).
+pub fn is_game_tv_prop_id(id: &str) -> bool {
+    matches!(id, "game-tv" | "game_tv" | "gametv")
+}
 
 /* ---------- Components ---------- */
 
 #[derive(Component)]
 pub struct WallTv {
     pub screen_mat: Handle<StandardMaterial>,
+    pub timer: f32,
+    pub last_hash: u64,
 }
+
+#[derive(Component, Debug, Clone, Copy)]
+pub struct GameTvGamepad;
 
 #[derive(Component)]
 pub struct GameTv {
@@ -34,6 +56,10 @@ pub struct GameTv {
     pub ambilight: Entity,
     pub glow_mat: Handle<StandardMaterial>,
     pub router_led_mat: Handle<StandardMaterial>,
+    pub power_led_mat: Handle<StandardMaterial>,
+    pub gamepad_ents: [Entity; 2],
+    pub preview_active: bool,
+    pub was_active: bool,
     pub accum: f32,
     pub smooth_rgb: Vec3,
 }
@@ -77,6 +103,11 @@ pub struct BilliardsBall {
 #[derive(Component, Debug, Clone, Copy)]
 pub struct BilliardsPocket;
 
+#[derive(Component, Debug, Clone, Copy)]
+pub struct KaraokeNoteSprite {
+    pub slot: usize,
+}
+
 #[derive(Component)]
 pub struct KaraokeBooth {
     pub door_pivot: Entity,
@@ -84,6 +115,11 @@ pub struct KaraokeBooth {
     pub target_open: f32,
     pub led_mat: Handle<StandardMaterial>,
     pub ceil_mat: Handle<StandardMaterial>,
+    pub screen_mat: Handle<StandardMaterial>,
+    pub mic_ents: [Entity; 2],
+    pub note_ents: [Entity; 4],
+    pub note_mats: [Handle<StandardMaterial>; 4],
+    pub last_draw_t: f32,
 }
 
 #[derive(Component)]
@@ -203,6 +239,8 @@ fn spawn_wall_tv(
             WorldEntity,
             WallTv {
                 screen_mat: screen_mat.clone(),
+                timer: 0.0,
+                last_hash: 0,
             },
             InteractiveProp::new("tv", "server", "Live Machine Stats TV"),
             Transform::from_xyz(tx, ty, tz).with_rotation(rot),
@@ -354,11 +392,10 @@ fn spawn_game_tv(
     let pad_dark = palette.mat(materials, "#1F2329", 0.45, 0.0);
     let pad_trim = palette.mat(materials, "#1C1F25", 0.5, 0.0);
     let pad_bar = palette.emissive(materials, "#5FA8FF", 1.1);
-    let power_led = palette.emissive(materials, "#3DDC84", 1.2);
+    let power_led = palette.owned_emissive(materials, "#D63A3A", 1.1);
 
     let mut sim = TvGamesSim::new(TvGameKind::Football, 2026);
-    sim.step(0.8);
-    let dom = sim.dominant_rgb();
+    sim.fill_standby();
     let (screen_image, screen_mat) = palette.dynamic_pixel_screen(
         images,
         materials,
@@ -367,12 +404,12 @@ fn spawn_game_tv(
         sim.rgba(),
     );
 
-    // Soft additive wall glow behind TV (`game-tv.js:69-74`)
+    // Soft additive wall glow behind TV (`game-tv.js:69-74`: hidden while TV is in standby)
     let glow_tex = palette.upload_surface(images, draw_radial_glow());
     let glow_mat = palette.textured_additive_unlit(
         materials,
         glow_tex,
-        Color::srgba(dom[0], dom[1], dom[2], 0.42),
+        Color::srgba(0.37, 0.66, 1.0, 0.0),
     );
 
     let tv_y0 = 0.995_f32;
@@ -381,8 +418,8 @@ fn spawn_game_tv(
             WorldEntity,
             GameTvAmbilight,
             PointLight {
-                color: Color::srgb(dom[0], dom[1], dom[2]),
-                intensity: 1_500.0,
+                color: Color::srgb(0.05, 0.05, 0.05),
+                intensity: 0.0,
                 range: 5.5,
                 shadows_enabled: false,
                 ..default()
@@ -391,18 +428,10 @@ fn spawn_game_tv(
         ))
         .id();
 
+    let mut pad_ids = [Entity::PLACEHOLDER; 2];
     let root = commands
         .spawn((
             WorldEntity,
-            GameTv {
-                sim,
-                screen_image,
-                ambilight: ambilight_ent,
-                glow_mat: glow_mat.clone(),
-                router_led_mat: router_led_mat.clone(),
-                accum: 0.0,
-                smooth_rgb: Vec3::new(dom[0], dom[1], dom[2]),
-            },
             InteractiveProp::new("game-tv", "lounge", "Lounge Console TV"),
             Transform::from_xyz(gx, 0.0, gz),
             Visibility::default(),
@@ -501,7 +530,7 @@ fn spawn_game_tv(
         g.spawn((
             WorldEntity,
             Mesh3d(palette.unit_box.clone()),
-            MeshMaterial3d(router_led_mat),
+            MeshMaterial3d(router_led_mat.clone()),
             Transform::from_xyz(-0.06, 0.135, 0.077).with_scale(Vec3::new(0.06, 0.008, 0.004)),
         ));
         for (i, hex) in ["#2B6CB0", "#C53030", "#2F855A", "#E0A526"]
@@ -558,14 +587,14 @@ fn spawn_game_tv(
         g.spawn((
             WorldEntity,
             Mesh3d(palette.unit_box.clone()),
-            MeshMaterial3d(power_led),
+            MeshMaterial3d(power_led.clone()),
             Transform::from_xyz(0.50, tv_y0 - 0.354, -0.043)
                 .with_scale(Vec3::new(0.014, 0.006, 0.004)),
         ));
         g.spawn((
             WorldEntity,
             Mesh3d(palette.unit_plane.clone()),
-            MeshMaterial3d(glow_mat),
+            MeshMaterial3d(glow_mat.clone()),
             Transform::from_xyz(0.0, tv_y0 + 0.05, -0.195).with_scale(Vec3::new(2.3, 1.45, 1.0)),
         ));
 
@@ -633,17 +662,22 @@ fn spawn_game_tv(
             ));
         }
 
-        // Two detailed gamepads on unit (`game-tv.js:14-23, 89-90`)
-        for (px, pz, ry, body_m) in [
+        // Two detailed gamepads on unit (`game-tv.js:14-23, 89-90`: hidden in standby)
+        for (idx, (px, pz, ry, body_m)) in [
             (-0.57_f32, 0.11_f32, 0.30_f32, pad_light),
             (0.55, 0.15, -0.22, pad_dark),
-        ] {
-            g.spawn((
-                WorldEntity,
-                Transform::from_xyz(px, 0.53, pz).with_rotation(Quat::from_rotation_y(ry)),
-                Visibility::default(),
-            ))
-            .with_children(|p| {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            pad_ids[idx] = g
+                .spawn((
+                    WorldEntity,
+                    GameTvGamepad,
+                    Transform::from_xyz(px, 0.53, pz).with_rotation(Quat::from_rotation_y(ry)),
+                    Visibility::Hidden,
+                ))
+                .with_children(|p| {
                 p.spawn((
                     WorldEntity,
                     Mesh3d(palette.unit_box.clone()),
@@ -680,8 +714,23 @@ fn spawn_game_tv(
                     Transform::from_xyz(0.0, 0.026, -0.034)
                         .with_scale(Vec3::new(0.044, 0.004, 0.005)),
                 ));
-            });
+                })
+                .id();
         }
+    });
+
+    commands.entity(root).insert(GameTv {
+        sim,
+        screen_image,
+        ambilight: ambilight_ent,
+        glow_mat,
+        router_led_mat,
+        power_led_mat: power_led,
+        gamepad_ents: pad_ids,
+        preview_active: false,
+        was_active: false,
+        accum: 0.0,
+        smooth_rgb: Vec3::ZERO,
     });
 }
 
@@ -1056,6 +1105,23 @@ fn spawn_billiards(
         });
 }
 
+fn draw_karaoke_note_glyph(glyph: &str, color_hex: &str, fonts: &mut FontEngine) -> RgbaSurface {
+    let mut c = Canvas2d::new(64, 64);
+    fonts.draw_text(
+        &mut c,
+        glyph,
+        32.0,
+        10.0,
+        44.0,
+        hex(color_hex),
+        TextAlign::Center,
+        None,
+        true,
+        false,
+    );
+    c.into_surface()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_karaoke_booth(
     commands: &mut Commands,
@@ -1098,10 +1164,32 @@ fn spawn_karaoke_booth(
     let ktv_scr = palette.textured_unlit(
         images,
         materials,
-        draw_karaoke_screen("Agents Station KTV", "Lạc trôi giữa codebase Rust ♪", 0.45, fonts),
+        draw_karaoke_screen_live(fonts, &KaraokeScreenStage::Idle { phase: 0.0 }, "en"),
     );
+    let note_tex_a = palette.upload_surface(images, draw_karaoke_note_glyph("♪", "#FF7AC6", fonts));
+    let note_tex_b = palette.upload_surface(images, draw_karaoke_note_glyph("♫", "#74D7FF", fonts));
+    let note_mats: [Handle<StandardMaterial>; 4] = std::array::from_fn(|s| {
+        let tex = if s % 2 == 0 {
+            note_tex_a.clone()
+        } else {
+            note_tex_b.clone()
+        };
+        palette.add_owned_material(
+            materials,
+            StandardMaterial {
+                base_color_texture: Some(tex),
+                base_color: Color::srgba(1.0, 1.0, 1.0, 0.0),
+                unlit: true,
+                alpha_mode: AlphaMode::Blend,
+                cull_mode: None,
+                ..default()
+            },
+        )
+    });
 
     let mut door_pivot_id = Entity::PLACEHOLDER;
+    let mut mic_ids = [Entity::PLACEHOLDER; 2];
+    let mut note_ids = [Entity::PLACEHOLDER; 4];
     let root = commands
         .spawn((
             WorldEntity,
@@ -1197,9 +1285,21 @@ fn spawn_karaoke_booth(
             g.spawn((
                 WorldEntity,
                 Mesh3d(palette.unit_plane.clone()),
-                MeshMaterial3d(ktv_scr),
+                MeshMaterial3d(ktv_scr.clone()),
                 Transform::from_xyz(0.0, 1.42, -HZ + 0.089).with_scale(Vec3::new(0.76, 0.43, 1.0)),
             ));
+            for (s, nm) in note_mats.iter().enumerate() {
+                note_ids[s] = g
+                    .spawn((
+                        WorldEntity,
+                        KaraokeNoteSprite { slot: s },
+                        Mesh3d(palette.unit_plane.clone()),
+                        MeshMaterial3d(nm.clone()),
+                        Transform::from_xyz(0.0, 2.35, 0.0).with_scale(Vec3::splat(0.24)),
+                        Visibility::Hidden,
+                    ))
+                    .id();
+            }
             g.spawn((
                 WorldEntity,
                 KaraokeLyricBar { phase: 0.0 },
@@ -1244,15 +1344,16 @@ fn spawn_karaoke_booth(
                 MeshMaterial3d(shelf_m),
                 Transform::from_xyz(0.0, 0.98, -HZ + 0.12).with_scale(Vec3::new(0.56, 0.03, 0.14)),
             ));
-            for mx in [-0.12_f32, 0.12] {
-                g.spawn((
-                    WorldEntity,
-                    KaraokeMic,
-                    Transform::from_xyz(mx, 1.01, -HZ + 0.12)
-                        .with_rotation(Quat::from_rotation_z(FRAC_PI_2 - 0.1)),
-                    Visibility::default(),
-                ))
-                .with_children(|m| {
+            for (idx, mx) in [-0.12_f32, 0.12].into_iter().enumerate() {
+                mic_ids[idx] = g
+                    .spawn((
+                        WorldEntity,
+                        KaraokeMic,
+                        Transform::from_xyz(mx, 1.01, -HZ + 0.12)
+                            .with_rotation(Quat::from_rotation_z(FRAC_PI_2 - 0.1)),
+                        Visibility::Hidden,
+                    ))
+                    .with_children(|m| {
                     m.spawn((
                         WorldEntity,
                         Mesh3d(palette.unit_cyl.clone()),
@@ -1265,7 +1366,8 @@ fn spawn_karaoke_booth(
                         MeshMaterial3d(mic_grille.clone()),
                         Transform::from_xyz(0.0, 0.09, 0.0).with_scale(Vec3::splat(0.062)),
                     ));
-                });
+                    })
+                    .id();
             }
 
             // Hanging headphones on wall hook (`karaoke.js:67-70`)
@@ -1471,6 +1573,11 @@ fn spawn_karaoke_booth(
         target_open: 0.0,
         led_mat,
         ceil_mat,
+        screen_mat: ktv_scr,
+        mic_ents: mic_ids,
+        note_ents: note_ids,
+        note_mats,
+        last_draw_t: -10.0,
     });
 }
 
@@ -1511,40 +1618,97 @@ pub struct BilliardsRunParams<'w, 's> {
     >,
 }
 
-/// Steps animated leisure props (`GameTv`, `ArcadeCabinet`, `BilliardsTable` 16-ball elastic physics,
-/// 3D cue aim ray/ghost ring + NPC turn, and `KaraokeBooth` door/bars) with zero per-frame allocations.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub fn animate_leisure_system(
-    time: Res<Time>,
-    lighting: Option<Res<LightingState>>,
-    mut fp: Option<ResMut<crate::camera::FirstPersonController>>,
-    mut prop_events: EventReader<PropActivated>,
-    mut images: Option<ResMut<Assets<Image>>>,
-    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
-    mut game_tv_q: Query<&mut GameTv>,
-    mut ambilight_q: Query<&mut PointLight, With<GameTvAmbilight>>,
-    mut arcade_q: Query<&mut ArcadeCabinet>,
-    mut bil: BilliardsRunParams,
-    mut ktv_q: Query<&mut KaraokeBooth>,
-    mut ktv_door_q: Query<
-        &mut Transform,
+#[derive(SystemParam)]
+pub struct LeisureScreenParams<'w, 's> {
+    wall_tv_q: Query<'w, 's, &'static mut WallTv>,
+    game_tv_q: Query<'w, 's, &'static mut GameTv>,
+    ambilight_q: Query<'w, 's, &'static mut PointLight, With<GameTvAmbilight>>,
+    arcade_q: Query<'w, 's, &'static mut ArcadeCabinet>,
+}
+
+#[derive(SystemParam)]
+pub struct LeisureTelemetryParams<'w, 's> {
+    games_state: Option<Res<'w, OfficeGamesState>>,
+    server_tel: Option<Res<'w, ServerRackTelemetry>>,
+    props_tel: Option<Res<'w, PropsLiveTelemetry>>,
+    clock: Option<Res<'w, CastClock>>,
+    clock_ov: Option<Res<'w, ClockTimeOverride>>,
+    workers_q: Query<'w, 's, &'static LiveSessionWorker>,
+}
+
+#[derive(SystemParam)]
+pub struct KaraokeRunParams<'w, 's> {
+    ktv_q: Query<'w, 's, &'static mut KaraokeBooth>,
+    ktv_door_q: Query<
+        'w,
+        's,
+        &'static mut Transform,
         (
             With<KaraokeDoorPivot>,
             Without<BilliardsBall>,
+            Without<KaraokeLyricBar>,
+            Without<KaraokeNoteSprite>,
+            Without<BilliardsAimGuide>,
+            Without<BilliardsAimGhost>,
+        ),
+    >,
+    ktv_bar_q: Query<
+        'w,
+        's,
+        (&'static mut KaraokeLyricBar, &'static mut Transform),
+        (
+            Without<BilliardsBall>,
+            Without<KaraokeDoorPivot>,
+            Without<KaraokeNoteSprite>,
+            Without<BilliardsAimGuide>,
+            Without<BilliardsAimGhost>,
+        ),
+    >,
+    ktv_note_q: Query<
+        'w,
+        's,
+        (&'static KaraokeNoteSprite, &'static mut Transform),
+        (
+            Without<BilliardsBall>,
+            Without<KaraokeDoorPivot>,
             Without<KaraokeLyricBar>,
             Without<BilliardsAimGuide>,
             Without<BilliardsAimGhost>,
         ),
     >,
-    mut ktv_bar_q: Query<
-        (&mut KaraokeLyricBar, &mut Transform),
+    vis_q: Query<
+        'w,
+        's,
+        &'static mut Visibility,
         (
             Without<BilliardsBall>,
-            Without<KaraokeDoorPivot>,
             Without<BilliardsAimGuide>,
             Without<BilliardsAimGhost>,
+            Without<KaraokeBooth>,
+            Without<WallTv>,
+            Without<GameTv>,
+            Without<ArcadeCabinet>,
+            Without<BilliardsTable>,
         ),
     >,
+}
+
+/// Steps animated leisure props (`WallTv` live 2s stats, standby/active `GameTv`, `ArcadeCabinet`,
+/// `BilliardsTable` 16-ball elastic physics, and `KaraokeBooth` door/notes/lyrics) with zero leaks.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn animate_leisure_system(
+    time: Res<Time>,
+    lighting: Option<Res<LightingState>>,
+    mut fp: Option<ResMut<crate::camera::FirstPersonController>>,
+    prop_events: Option<Res<Events<PropActivated>>>,
+    mut prop_cursor: bevy::prelude::Local<EventCursor<PropActivated>>,
+    mut fonts: Option<ResMut<SharedFontEngine>>,
+    mut images: Option<ResMut<Assets<Image>>>,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut screens: LeisureScreenParams,
+    tel: LeisureTelemetryParams,
+    mut bil: BilliardsRunParams,
+    mut ktv_sys: KaraokeRunParams,
 ) {
     let dt = time.delta_secs().clamp(0.0, 0.1);
     let t = time.elapsed_secs();
@@ -1555,22 +1719,114 @@ pub fn animate_leisure_system(
     let fp_bil_shot = fp.as_deref_mut().and_then(|c| c.pending_billiards_shot.take());
 
     let mut cycle_tv = false;
+    let mut wall_tv_clicked = false;
     let mut coin_arcade = false;
     let mut break_billiards = false;
     let mut toggle_karaoke = false;
-    for ev in prop_events.read() {
-        match ev.id {
-            "game-tv" | "game_tv" | "tv" => cycle_tv = true,
-            "arcade" => coin_arcade = true,
-            "billiards" => break_billiards = true,
-            "karaoke" => toggle_karaoke = true,
-            _ => {}
+    if let Some(ev_res) = prop_events.as_deref() {
+        for ev in prop_cursor.read(ev_res) {
+            if is_game_tv_prop_id(ev.id) {
+                cycle_tv = true;
+            } else {
+                match ev.id {
+                    "tv" => wall_tv_clicked = true,
+                    "arcade" => coin_arcade = true,
+                    "billiards" => break_billiards = true,
+                    "karaoke" => toggle_karaoke = true,
+                    _ => {}
+                }
+            }
         }
     }
 
-    // 1. GameTv: throttled ~15 Hz zero-allocation in-place 256×144 texture mutation + ambilight sync
-    for mut gtv in &mut game_tv_q {
+    // 0. WallTv: throttled 2.0 s dirty-checked live telemetry screen redraw (`tv.js`)
+    if !screens.wall_tv_q.is_empty() {
+        let mut working = 0usize;
+        let mut waiting = 0usize;
+        let mut resting = 0usize;
+        for w in &tel.workers_q {
+            match w.status.as_str() {
+                "work" | "busy" | "doing" | "working" => working += 1,
+                "wait" | "waiting" => waiting += 1,
+                _ => resting += 1,
+            }
+        }
+        let cpu_pct = tel
+            .server_tel
+            .as_deref()
+            .map(|s| (s.cpu_load * 100.0).round().clamp(0.0, 100.0) as u8)
+            .unwrap_or(14);
+        let ram_pct = tel
+            .server_tel
+            .as_deref()
+            .map(|s| (s.ram_load * 100.0).round().clamp(0.0, 100.0) as u8);
+        let ram_critical = ram_pct.is_some_and(|p| p >= 85);
+        let clock_hhmm = if let Some(ov) = tel.clock_ov.as_deref() {
+            format!("{:02}:{:02}", ov.hour % 24, ov.minute % 60)
+        } else if let Some(c) = tel.clock.as_deref() {
+            let m = c.minutes;
+            format!("{:02}:{:02}", (m / 60) % 24, m % 60)
+        } else {
+            "16:20".to_owned()
+        };
+        let dev_alive = tel
+            .props_tel
+            .as_deref()
+            .map(|p| p.dev_servers.iter().filter(|d| d.alive).count())
+            .unwrap_or(0);
+        let today_summary = format!("{dev_alive} servers · {} workers", working + waiting + resting);
+        let mut hasher = DefaultHasher::new();
+        clock_hhmm.hash(&mut hasher);
+        cpu_pct.hash(&mut hasher);
+        ram_pct.hash(&mut hasher);
+        working.hash(&mut hasher);
+        waiting.hash(&mut hasher);
+        resting.hash(&mut hasher);
+        dev_alive.hash(&mut hasher);
+        let snap_hash = hasher.finish();
+
+        for mut wtv in &mut screens.wall_tv_q {
+            wtv.timer += dt;
+            if wall_tv_clicked {
+                wtv.timer = 2.5;
+            }
+            if wtv.timer >= 2.0 && wtv.last_hash != snap_hash {
+                wtv.timer = 0.0;
+                if let (Some(shared_f), Some(mats), Some(imgs)) = (
+                    fonts.as_deref_mut(),
+                    materials.as_deref(),
+                    images.as_deref_mut(),
+                ) {
+                    let fe = shared_f.get_or_init();
+                    let surf = draw_wall_tv_live(
+                        fe,
+                        &TvStatsInput {
+                            title: "AGENTS STATION · LIVE".into(),
+                            clock_hhmm: clock_hhmm.clone(),
+                            ram_pct,
+                            ram_critical,
+                            cpu_pct,
+                            working,
+                            waiting,
+                            resting,
+                            today_summary: today_summary.clone(),
+                            plan_pct: Some(52),
+                            pulse_30m: [((working + 1) as u32).min(9); 30],
+                        },
+                    );
+                    if WorldPalette::update_material_surface(&wtv.screen_mat, mats, imgs, surf) {
+                        wtv.last_hash = snap_hash;
+                    }
+                }
+            }
+        }
+    }
+
+    // 1. GameTv: standby (`#15171B`, red LED, 0 ambilight, hidden gamepads) when idle; active ~15 Hz when played/clicked
+    let games_active = tel.games_state.as_deref().is_some_and(|s| s.gaming_active);
+    for mut gtv in &mut screens.game_tv_q {
         if let Some(idx) = fp_tv_idx {
+            gtv.preview_active = true;
             let target = match idx % 3 {
                 0 => TvGameKind::Football,
                 1 => TvGameKind::Racing,
@@ -1581,9 +1837,64 @@ pub fn animate_leisure_system(
             }
             gtv.accum = 1.0;
         } else if cycle_tv {
-            gtv.sim.cycle_game();
-            gtv.accum = 1.0; // flush immediately on game switch
+            if !gtv.preview_active {
+                gtv.preview_active = true;
+            } else {
+                gtv.sim.cycle_game();
+            }
+            gtv.accum = 1.0;
         }
+
+        let active = gtv.preview_active || games_active;
+        let pad_vis = if active {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        for pad_ent in gtv.gamepad_ents {
+            if let Ok(mut vis) = ktv_sys.vis_q.get_mut(pad_ent)
+                && *vis != pad_vis
+            {
+                *vis = pad_vis;
+            }
+        }
+
+        if !active {
+            if gtv.was_active {
+                gtv.was_active = false;
+                gtv.sim.fill_standby();
+                if let Some(imgs) = images.as_deref_mut()
+                    && let Some(img) = imgs.get_mut(&gtv.screen_image)
+                    && let Some(data) = img.data.as_mut()
+                {
+                    let src = gtv.sim.rgba();
+                    if data.len() == src.len() {
+                        data.copy_from_slice(src);
+                    }
+                }
+            }
+            gtv.smooth_rgb = Vec3::ZERO;
+            if let Ok(mut pl) = screens.ambilight_q.get_mut(gtv.ambilight) {
+                pl.color = Color::srgb(0.05, 0.05, 0.05);
+                pl.intensity = 0.0;
+            }
+            if let Some(mats) = materials.as_deref_mut() {
+                if let Some(gm) = mats.get_mut(&gtv.glow_mat) {
+                    gm.base_color = Color::srgba(0.37, 0.66, 1.0, 0.0);
+                }
+                if let Some(pm) = mats.get_mut(&gtv.power_led_mat) {
+                    pm.base_color = crate::palette::srgb_hex("#D63A3A");
+                    pm.emissive = LinearRgba::new(0.84, 0.23, 0.23, 1.0);
+                }
+                if let Some(rm) = mats.get_mut(&gtv.router_led_mat) {
+                    let blink = if ((t * 4.0) as i32 & 1) == 0 { 1.4 } else { 0.35 };
+                    rm.emissive = LinearRgba::new(0.15 * blink, 0.85 * blink, 0.25 * blink, 1.0);
+                }
+            }
+            continue;
+        }
+
+        gtv.was_active = true;
         gtv.accum += dt;
         const TV_STEP: f32 = 1.0 / 15.0;
         if gtv.accum >= TV_STEP {
@@ -1605,13 +1916,17 @@ pub fn animate_leisure_system(
         let blend = (dt * 6.0).clamp(0.08, 1.0);
         gtv.smooth_rgb = gtv.smooth_rgb.lerp(target, blend);
         let c = gtv.smooth_rgb;
-        if let Ok(mut pl) = ambilight_q.get_mut(gtv.ambilight) {
+        if let Ok(mut pl) = screens.ambilight_q.get_mut(gtv.ambilight) {
             pl.color = Color::srgb(c.x.clamp(0.05, 1.0), c.y.clamp(0.05, 1.0), c.z.clamp(0.05, 1.0));
             pl.intensity = if night { 3_600.0 } else { 1_450.0 };
         }
         if let Some(mats) = materials.as_deref_mut() {
             if let Some(gm) = mats.get_mut(&gtv.glow_mat) {
                 gm.base_color = Color::srgba(c.x, c.y, c.z, if night { 0.65 } else { 0.35 });
+            }
+            if let Some(pm) = mats.get_mut(&gtv.power_led_mat) {
+                pm.base_color = crate::palette::srgb_hex("#3DDC84");
+                pm.emissive = LinearRgba::new(0.24 * 1.4, 0.86 * 1.4, 0.52 * 1.4, 1.0);
             }
             if let Some(rm) = mats.get_mut(&gtv.router_led_mat) {
                 let blink = if ((t * 4.0) as i32 & 1) == 0 { 1.4 } else { 0.35 };
@@ -1621,7 +1936,7 @@ pub fn animate_leisure_system(
     }
 
     // 2. ArcadeCabinet: throttled ~14 Hz zero-allocation in-place 128×96 texture mutation
-    for mut arc in &mut arcade_q {
+    for mut arc in &mut screens.arcade_q {
         if coin_arcade {
             arc.sim.insert_coin();
             arc.accum = 1.0;
@@ -1917,15 +2232,124 @@ pub fn animate_leisure_system(
         }
     }
 
-    // 4. KaraokeBooth: hinged glass door swing + neon pulse + scrolling lyric progress bar
-    for mut ktv in &mut ktv_q {
+    // 4. KaraokeBooth: +1.25 rad door swing + hidden idle mics + floating ♪/♫ sprites + live 512×288 screen
+    let ktv_stage_enum = tel
+        .games_state
+        .as_deref()
+        .map(|s| s.karaoke_stage)
+        .unwrap_or(KaraokeStage::Idle);
+    let ktv_song_idx = tel
+        .games_state
+        .as_deref()
+        .map(|s| s.karaoke_song_index)
+        .unwrap_or(0);
+    let ktv_elapsed = tel
+        .games_state
+        .as_deref()
+        .map(|s| s.karaoke_elapsed)
+        .unwrap_or(0.0);
+    let ktv_score = tel
+        .games_state
+        .as_deref()
+        .and_then(|s| s.karaoke_last_score)
+        .unwrap_or(92);
+
+    for mut ktv in &mut ktv_sys.ktv_q {
         if toggle_karaoke {
-            ktv.target_open = if ktv.target_open > 0.2 { 0.0 } else { 1.15 };
+            ktv.target_open = if ktv.target_open > 0.2 { 0.0 } else { 1.25 };
         }
         ktv.door_open += (ktv.target_open - ktv.door_open) * (dt * 6.0).min(1.0);
-        if let Ok(mut dtf) = ktv_door_q.get_mut(ktv.door_pivot) {
+        if let Ok(mut dtf) = ktv_sys.ktv_door_q.get_mut(ktv.door_pivot) {
             dtf.rotation = Quat::from_rotation_y(-ktv.door_open);
         }
+
+        let ktv_active = ktv_stage_enum != KaraokeStage::Idle || ktv.target_open > 0.2;
+        let mic_vis = if ktv_active {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        for m_ent in ktv.mic_ents {
+            if let Ok(mut mv) = ktv_sys.vis_q.get_mut(m_ent)
+                && *mv != mic_vis
+            {
+                *mv = mic_vis;
+            }
+        }
+        let singing = ktv_stage_enum == KaraokeStage::Singing;
+        let note_vis = if singing {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        for (slot, n_ent) in ktv.note_ents.iter().copied().enumerate() {
+            if let Ok(mut nv) = ktv_sys.vis_q.get_mut(n_ent)
+                && *nv != note_vis
+            {
+                *nv = note_vis;
+            }
+            let u = (t * 0.45 + slot as f32 * 0.25).fract();
+            if singing
+                && let Ok((_, mut ntf)) = ktv_sys.ktv_note_q.get_mut(n_ent)
+            {
+                let a = t * 1.4 + slot as f32 * FRAC_PI_2;
+                ntf.translation = Vec3::new(a.cos() * 0.34, 2.35 + u * 0.9, a.sin() * 0.30);
+                ntf.scale = Vec3::splat(0.22 + 0.06 * (1.0 - u));
+            }
+            if let Some(mats) = materials.as_deref_mut()
+                && let Some(nm) = mats.get_mut(&ktv.note_mats[slot])
+            {
+                let alpha = if singing { (1.0 - u) * 0.85 } else { 0.0 };
+                nm.base_color = Color::srgba(1.0, 1.0, 1.0, alpha);
+            }
+        }
+
+        if (t - ktv.last_draw_t).abs() >= 0.25
+            && let (Some(shared_f), Some(mats), Some(imgs)) = (
+                fonts.as_deref_mut(),
+                materials.as_deref(),
+                images.as_deref_mut(),
+            )
+        {
+            ktv.last_draw_t = t;
+            let song = &KARAOKE_SONGS[ktv_song_idx % KARAOKE_SONGS.len()];
+            let stage_data = match ktv_stage_enum {
+                KaraokeStage::Idle if ktv.target_open > 0.2 => KaraokeScreenStage::Menu {
+                    titles: KARAOKE_SONGS.iter().map(|s| s.title_en.to_owned()).collect(),
+                    selected: ktv_song_idx % KARAOKE_SONGS.len(),
+                },
+                KaraokeStage::Idle => KaraokeScreenStage::Idle { phase: t },
+                KaraokeStage::WalkIn => KaraokeScreenStage::Menu {
+                    titles: KARAOKE_SONGS.iter().map(|s| s.title_en.to_owned()).collect(),
+                    selected: ktv_song_idx % KARAOKE_SONGS.len(),
+                },
+                KaraokeStage::Singing => {
+                    let words: Vec<String> = song.lyrics_en[0]
+                        .split_whitespace()
+                        .map(|w| w.to_owned())
+                        .collect();
+                    let wc = words.len().max(1) as f32;
+                    let prog = (ktv_elapsed / 18.0).clamp(0.0, 1.0);
+                    KaraokeScreenStage::Singing {
+                        title: song.title_en.to_owned(),
+                        singer: "Soloists".to_owned(),
+                        words,
+                        active_word: prog * wc,
+                        song_progress: prog,
+                        night,
+                        lead_dots: ((ktv_elapsed * 2.0) as u8 % 4),
+                    }
+                }
+                KaraokeStage::Scored => KaraokeScreenStage::Scored {
+                    score: ktv_score as u32,
+                    title: song.title_en.to_owned(),
+                    lang: "en".to_owned(),
+                },
+            };
+            let surf = draw_karaoke_screen_live(shared_f.get_or_init(), &stage_data, "en");
+            WorldPalette::update_material_surface(&ktv.screen_mat, mats, imgs, surf);
+        }
+
         let pulse = 0.85 + 0.15 * (t * 2.6).sin();
         let boost = if night { 2.2 } else { 1.4 } * pulse;
         if let Some(mats) = materials.as_deref_mut() {
@@ -1943,11 +2367,104 @@ pub fn animate_leisure_system(
             }
         }
     }
-    for (mut bar, mut tf) in &mut ktv_bar_q {
+    for (mut bar, mut tf) in &mut ktv_sys.ktv_bar_q {
         bar.phase = (bar.phase + dt * 0.22) % 1.0;
         let fill = 0.08 + bar.phase * 0.54;
         tf.scale.x = fill;
         tf.translation.x = -0.31 + fill * 0.5;
     }
-    let _ = PI;
+    let _ = (PI, TAU);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backdrops::BackdropKind;
+    use crate::chibi::ChibiLook;
+    use crate::layout::OfficeLayout;
+    use crate::spawn_full_office_world;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    #[test]
+    fn wall_tv_click_does_not_toggle_game_tv_and_standby_karaoke_hides_mics() {
+        assert!(!is_game_tv_prop_id("tv"), "server WallTv id 'tv' must never match GameTv");
+        assert!(is_game_tv_prop_id("gametv"));
+        assert!(is_game_tv_prop_id("game-tv"));
+
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<StandardMaterial>::default())
+            .insert_resource(Assets::<Image>::default())
+            .insert_resource(SharedFontEngine::new(assets_dir.clone()))
+            .insert_resource(OfficeGamesState::default())
+            .add_event::<PropActivated>()
+            .add_systems(Update, animate_leisure_system);
+        app.world_mut().resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut sf: Mut<SharedFontEngine>| {
+                        let fonts = sf.get_or_init();
+                        let mut cmds = world.commands();
+                        spawn_full_office_world(
+                            &mut cmds,
+                            &mut meshes,
+                            &mut mats,
+                            &mut imgs,
+                            fonts,
+                            &assets_dir,
+                            OfficeLayout::Pro,
+                            BackdropKind::City,
+                            ChibiLook::Pixar,
+                            false,
+                        );
+                    });
+                });
+            });
+        });
+        app.update();
+
+        let (screen_img, ambi_ent, pads) = {
+            let gtv = app.world_mut().query::<&GameTv>().single(app.world()).unwrap();
+            (gtv.screen_image.clone(), gtv.ambilight, gtv.gamepad_ents)
+        };
+        assert_eq!(app.world().get::<PointLight>(ambi_ent).unwrap().intensity, 0.0);
+        for p in pads {
+            assert_eq!(*app.world().get::<Visibility>(p).unwrap(), Visibility::Hidden);
+        }
+        let px0 = app.world().resource::<Assets<Image>>().get(&screen_img).unwrap().data.as_ref().unwrap()[0..4].to_vec();
+        assert_eq!(px0, vec![0x15, 0x17, 0x1B, 0xFF]);
+
+        // Idle karaoke hides both mics and floating note sprites
+        for (mic_v,) in app.world_mut().query_filtered::<(&Visibility,), With<KaraokeMic>>().iter(app.world()) {
+            assert_eq!(*mic_v, Visibility::Hidden);
+        }
+        for (note_v,) in app.world_mut().query_filtered::<(&Visibility,), With<KaraokeNoteSprite>>().iter(app.world()) {
+            assert_eq!(*note_v, Visibility::Hidden);
+        }
+
+        // Clicking WallTv ("tv") must leave GameTv completely in standby
+        app.world_mut().send_event(PropActivated { id: "tv", place: "server", label: "TV" });
+        for _ in 0..4 {
+            app.world_mut().resource_mut::<Time>().advance_by(Duration::from_millis(80));
+            app.update();
+        }
+        assert_eq!(app.world().get::<PointLight>(ambi_ent).unwrap().intensity, 0.0);
+        for p in pads {
+            assert_eq!(*app.world().get::<Visibility>(p).unwrap(), Visibility::Hidden);
+        }
+
+        // Clicking GameTv wakes it up
+        app.world_mut().send_event(PropActivated { id: "game-tv", place: "lounge", label: "Console TV" });
+        for _ in 0..4 {
+            app.world_mut().resource_mut::<Time>().advance_by(Duration::from_millis(80));
+            app.update();
+        }
+        assert!(app.world().get::<PointLight>(ambi_ent).unwrap().intensity > 0.0);
+        for p in pads {
+            assert_eq!(*app.world().get::<Visibility>(p).unwrap(), Visibility::Inherited);
+        }
+    }
 }
