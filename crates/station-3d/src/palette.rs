@@ -30,6 +30,8 @@ pub struct WorldPalette {
     pub cabinet_rounded: Handle<Mesh>,
     pub planter_rounded: Handle<Mesh>,
     pub unit_rug_rounded: Handle<Mesh>,
+    pub nap_blanket_mesh: Handle<Mesh>,
+    pub bag_handle_mesh: Handle<Mesh>,
     pub trophy_meshes: [Handle<Mesh>; 5],
     materials: HashMap<MaterialKey, Handle<StandardMaterial>>,
     owned_meshes: Vec<Handle<Mesh>>,
@@ -144,6 +146,8 @@ impl WorldPalette {
             cabinet_rounded: meshes.add(rounded_box_mesh(3.0, 0.07, 0.84, 0.018, 2)),
             planter_rounded: meshes.add(rounded_box_mesh(1.0, 0.5, 1.0, 0.05, 2)),
             unit_rug_rounded: meshes.add(rug_mesh(1.0, 1.0, 0.08, 1.0)),
+            nap_blanket_mesh: meshes.add(crate::desks::build_nap_blanket_mesh(20, 26)),
+            bag_handle_mesh: meshes.add(crate::chibi_meshes::torus_arc(0.04, 0.011, 6, 12, std::f32::consts::PI)),
             trophy_meshes: {
                 use crate::life_systems::workflow_life::{TrophyShape, build_trophy_mesh};
                 [
@@ -548,14 +552,13 @@ impl WorldPalette {
         mat
     }
 
-    /// Uploads a vertically-repeating 2×-height scrolling desk screen (`RENDER_WORLD`) with a
-    /// `0.5` V-window `uv_transform` so `animate_desks_system` can scroll it in-place with zero allocations.
-    pub fn repeating_screen_mat(
+    /// Uploads a vertically-repeating 2×-height scrolling screen texture (`RENDER_WORLD`) so
+    /// per-desk materials can swap image handles without reallocating textures or rebuilding shaders.
+    pub fn upload_repeating_screen_image(
         &mut self,
         images: &mut Assets<Image>,
-        materials: &mut Assets<StandardMaterial>,
         surface: RgbaSurface,
-    ) -> Handle<StandardMaterial> {
+    ) -> Handle<Image> {
         let mut img = Image::new(
             Extent3d {
                 width: surface.width.max(1),
@@ -577,6 +580,18 @@ impl WorldPalette {
         });
         let tex = images.add(img);
         self.owned_images.push(tex.clone());
+        tex
+    }
+
+    /// Uploads a vertically-repeating 2×-height scrolling desk screen (`RENDER_WORLD`) with a
+    /// `0.5` V-window `uv_transform` so `animate_desks_system` can scroll it in-place with zero allocations.
+    pub fn repeating_screen_mat(
+        &mut self,
+        images: &mut Assets<Image>,
+        materials: &mut Assets<StandardMaterial>,
+        surface: RgbaSurface,
+    ) -> Handle<StandardMaterial> {
+        let tex = self.upload_repeating_screen_image(images, surface);
         let mat = materials.add(StandardMaterial {
             base_color_texture: Some(tex),
             unlit: true,
@@ -761,6 +776,8 @@ impl WorldPalette {
             &self.cabinet_rounded,
             &self.planter_rounded,
             &self.unit_rug_rounded,
+            &self.nap_blanket_mesh,
+            &self.bag_handle_mesh,
             &self.trophy_meshes[0],
             &self.trophy_meshes[1],
             &self.trophy_meshes[2],
