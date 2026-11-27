@@ -13,6 +13,10 @@ pub struct RgbaSurface {
 }
 
 impl RgbaSurface {
+    pub fn data(&self) -> &[u8] {
+        &self.rgba
+    }
+
     pub fn save_png(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;

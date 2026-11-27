@@ -5,6 +5,7 @@ pub mod office_surfaces;
 pub mod street_surfaces;
 pub mod text;
 pub mod tv_games;
+pub mod vn_shop_brands;
 pub mod wrapped_card;
 
 pub use boards_and_social::{

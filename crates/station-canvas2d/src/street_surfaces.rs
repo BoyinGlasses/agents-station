@@ -309,110 +309,25 @@ pub fn draw_pickleball_atlas(fonts: &mut FontEngine) -> RgbaSurface {
     c.into_surface()
 }
 
-struct ShopMeta<'a> {
-    name: &'a str,
-    sub: &'a str,
-    logo: Option<&'a str>,
-    face: &'a str,
-    accent: &'a str,
-    fg: &'a str,
-    promo: (&'a str, &'a str, &'a str),
-}
-
-fn shop_meta(id: &str) -> ShopMeta<'static> {
-    match id {
-        "circlek" => ShopMeta { name: "Circle K", sub: "24/7 CONVENIENCE", logo: Some("circle-k.svg"), face: "#FFFFFF", accent: "#E21F26", fg: "#E21F26", promo: ("MÌ LY + TRÀ ĐÀO", "XÚC XÍCH NƯỚNG", "25K") },
-        "gs25" => ShopMeta { name: "GS25", sub: "24/7 CONVENIENCE", logo: Some("gs25.svg"), face: "#FFFFFF", accent: "#0068B7", fg: "#0068B7", promo: ("TOKBOKKI CHẢ CÁ", "MÌ HÀN NẤU MÁY", "35K") },
-        "seven" => ShopMeta { name: "7-Eleven", sub: "24/7 CONVENIENCE", logo: Some("7-eleven.svg"), face: "#FFFFFF", accent: "#008163", fg: "#008163", promo: ("ONIGIRI CƠM NẮM", "BÁNH BAO NÓNG", "17K") },
-        "ministop" => ShopMeta { name: "Ministop", sub: "24/7 CONVENIENCE", logo: Some("ministop.svg"), face: "#FFFFFF", accent: "#003894", fg: "#003894", promo: ("KEM TƯƠI ỐC QUẾ", "GÀ RÁN GIÒN TAN", "10K") },
-        "winmart" => ShopMeta { name: "WinMart+", sub: "TƯƠI NGON THƯỢNG HẠNG", logo: Some("winmart.png"), face: "#FFFFFF", accent: "#E21B2A", fg: "#E21B2A", promo: ("GIÁ TỐT MỖI NGÀY", "RAU CỦ TƯƠI MỚI", "-20%") },
-        "bhx" => ShopMeta { name: "Bách Hóa Xanh", sub: "THỊT CÁ RAU CỦ TƯƠI", logo: Some("bach-hoa-xanh.png"), face: "#008C44", accent: "#FFE600", fg: "#FFFFFF", promo: ("RAU TƯƠI MỖI NGÀY", "THỊT CÁ TƯƠI SỐNG", "9K") },
-        "mixue" => ShopMeta { name: "MIXUE", sub: "ICE CREAM & TEA", logo: None, face: "#E50914", accent: "#FFFFFF", fg: "#FFFFFF", promo: ("KEM TƯƠI 10K", "TRÀ SỮA TRÂN CHÂU", "25K") },
-        "highlands" => ShopMeta { name: "HIGHLANDS COFFEE", sub: "PHIN SỮA ĐÁ · FREEZE", logo: None, face: "#B22830", accent: "#F4E7D3", fg: "#FFFFFF", promo: ("PHIN SỮA ĐÁ", "FREEZE TRÀ XANH", "29K") },
-        "tgdd" => ShopMeta { name: "THẾ GIỚI DI ĐỘNG", sub: "ĐIỆN THOẠI · LAPTOP", logo: None, face: "#FFD400", accent: "#111111", fg: "#111111", promo: ("TRẢ GÓP 0%", "THU CŨ ĐỔI MỚI", "HOT") },
-        "katinat" => ShopMeta { name: "KATINAT", sub: "COFFEE & TEA HOUSE", logo: None, face: "#1C3247", accent: "#D4A66A", fg: "#F3E6D3", promo: ("TRÀ SỮA CHÔM CHÔM", "CÀ PHÊ SỮA ĐÁ", "45K") },
-        "phuclong" => ShopMeta { name: "PHÚC LONG", sub: "COFFEE & TEA · SINCE 1968", logo: None, face: "#0C713D", accent: "#FFFFFF", fg: "#FFFFFF", promo: ("TRÀ ĐÀO CAM SẢ", "TRÀ SỮA Ô LONG", "45K") },
-        "longchau" => ShopMeta { name: "NHÀ THUỐC LONG CHÂU", sub: "FPT RETAIL · CHÍNH HÃNG", logo: None, face: "#1250DC", accent: "#FFFFFF", fg: "#FFFFFF", promo: ("TƯ VẤN DƯỢC SĨ", "GIAO NHANH 1H", "24/7") },
-        "dmx" => ShopMeta { name: "ĐIỆN MÁY XANH", sub: "TIVI · TỦ LẠNH · MÁY LẠNH", logo: None, face: "#0072CE", accent: "#FFF200", fg: "#FFF200", promo: ("BAO LẮP ĐẶT", "BẢO HÀNH CHÍNH HÃNG", "-30%") },
-        "cong" => ShopMeta { name: "CỘNG CÀ PHÊ", sub: "CỐT DỪA CÀ PHÊ · HÀ NỘI", logo: None, face: "#3D4F35", accent: "#E8DFC5", fg: "#F5F0E1", promo: ("CỐT DỪA CÀ PHÊ", "BẠC XỈU ĐÁ", "45K") },
-        "pho" => ShopMeta { name: "PHỞ BÒ", sub: "GIA TRUYỀN – TÁI CHÍN NẠM", logo: None, face: "#7A1F12", accent: "#FFE7A8", fg: "#FFE7A8", promo: ("PHỞ TÁI NẠM", "QUẨY NÓNG", "45K") },
-        "bunbo" => ShopMeta { name: "BÚN BÒ HUẾ", sub: "GIÒ HEO – CHẢ CUA", logo: None, face: "#B3121E", accent: "#FFFFFF", fg: "#FFFFFF", promo: ("BÚN BÒ ĐẶC BIỆT", "CHẢ CUA HUẾ", "45K") },
-        "miquang" => ShopMeta { name: "MÌ QUẢNG", sub: "ĐẶC SẢN QUẢNG NAM – ĐÀ NẴNG", logo: None, face: "#B3121E", accent: "#FFD400", fg: "#FFD400", promo: ("MÌ QUẢNG TÔM THỊT", "BÁNH TRÁNG NƯỚNG", "40K") },
-        "haisan" => ShopMeta { name: "HẢI SẢN", sub: "TƯƠI SỐNG MỖI NGÀY", logo: None, face: "#0B4F8A", accent: "#FFE45C", fg: "#FFE45C", promo: ("TÔM HÙM · GHẸ XANH", "ỐC HƯƠNG NƯỚNG", "TƯƠI") },
-        "comhen" => ShopMeta { name: "CƠM HẾN", sub: "BÚN HẾN – HẾN XÚC BÁNH TRÁNG", logo: None, face: "#1F6F3B", accent: "#FFF2A8", fg: "#FFF2A8", promo: ("CƠM HẾN HUẾ", "CHÈ ĐẬU VÁN", "25K") },
-        "bunchaca" => ShopMeta { name: "BÚN CHẢ CÁ", sub: "ĐẶC SẢN NHA TRANG", logo: None, face: "#0B4F8A", accent: "#FFFFFF", fg: "#FFFFFF", promo: ("BÚN CHẢ CÁ SỨA", "NEM NƯỚNG", "40K") },
-        "banhcan" => ShopMeta { name: "BÁNH CĂN", sub: "ĐÀ LẠT", logo: None, face: "#7A3B12", accent: "#FFE7A8", fg: "#FFE7A8", promo: ("BÁNH CĂN TRỨNG", "XÍU MẠI NÓNG", "35K") },
-        "suadau" => ShopMeta { name: "SỮA ĐẬU NÀNH", sub: "NÓNG – BÁNH NGỌT", logo: None, face: "#2F6B3A", accent: "#FFFFFF", fg: "#FFFFFF", promo: ("SỮA ĐẬU NÀNH NÓNG", "BÁNH SỪNG TRÂU", "15K") },
-        "banhdacua" => ShopMeta { name: "BÁNH ĐA CUA", sub: "ĐẶC SẢN HẢI PHÒNG", logo: None, face: "#A0281C", accent: "#FFE45C", fg: "#FFE45C", promo: ("BÁNH ĐA CUA CHẢ LÁ LỐT", "BÁNH MÌ CAY", "40K") },
-        "hutieu" => ShopMeta { name: "HỦ TIẾU", sub: "CÁI RĂNG – CẦN THƠ", logo: None, face: "#B3121E", accent: "#FFFFFF", fg: "#FFFFFF", promo: ("HỦ TIẾU NAM VANG", "HỦ TIẾU KHÔ", "40K") },
-        "laumam" => ShopMeta { name: "LẨU MẮM", sub: "MIỀN TÂY", logo: None, face: "#5C2E7E", accent: "#FFE45C", fg: "#FFE45C", promo: ("LẨU MẮM CÁ LINH", "BÔNG ĐIÊN ĐIỂN", "199K") },
-        "buncha" => ShopMeta { name: "BÚN CHẢ", sub: "HÀ NỘI – NEM CUA BỂ", logo: None, face: "#2B4A1E", accent: "#FFE45C", fg: "#FFE45C", promo: ("BÚN CHẢ NƯỚNG THAN", "NEM CUA BỂ", "45K") },
-        _ => ShopMeta { name: "BÁNH XÈO", sub: "NÓNG GIÒN – RAU RỪNG", logo: None, face: "#B8620F", accent: "#FFFFFF", fg: "#FFFFFF", promo: ("BÁNH XÈO TÔM MỰC", "NEM LỤI", "35K") },
-    }
-}
-
-/// Exact Oracle `src/office/world/backdrops/shops.js` 1024×512 shop cell atlas (fascia + posters + menu + QR).
+/// Exact Oracle `src/office/world/backdrops/shops.js` 1024×512 shop cell atlas (fascia + posters + menu + QR),
+/// backed by bespoke artwork in `vn_shop_brands` for all 13 VN commercial brands and 13 regional eateries.
 pub fn draw_shop_cell(
     chain_id: &str,
     brands: &mut BrandRegistry,
     fonts: &mut FontEngine,
 ) -> RgbaSurface {
-    let m = shop_meta(chain_id);
-    let mut c = Canvas2d::new(1024, 512);
-    c.fill(hex("#F6F5F1"));
-
-    // Sign fascia [0, 0, 1024, 140]
-    c.fill_rect(0.0, 0.0, 1024.0, 140.0, hex(m.face));
-    c.fill_rect(0.0, 124.0, 1024.0, 16.0, hex(m.accent));
-
-    if let Some(logo_file) = m.logo
-        && let Ok(logo) = brands.load_brand_rgba(logo_file, 260, 100)
-    {
-        let lx = 36;
-        let ly = ((120 - logo.height as i32) / 2).max(6);
-        c.blit_rgba(&logo, lx, ly, logo.width, logo.height);
-        fonts.draw_text(&mut c, m.name, 330.0, 24.0, 52.0, hex(m.fg), TextAlign::Left, Some(650.0), true, false);
-        fonts.draw_text(&mut c, m.sub, 330.0, 84.0, 22.0, hex(m.fg), TextAlign::Left, Some(650.0), false, false);
-    } else {
-        fonts.draw_text(&mut c, m.name, 512.0, 22.0, 58.0, hex(m.fg), TextAlign::Center, Some(960.0), true, false);
-        fonts.draw_text(&mut c, m.sub, 512.0, 86.0, 22.0, hex(m.fg), TextAlign::Center, Some(960.0), false, false);
+    let today = chrono::Local::now().date_naive();
+    if let Some(brand) = crate::vn_shop_brands::VnShopBrand::from_chain_id(chain_id) {
+        return crate::vn_shop_brands::draw_brand_pack(brand, Some(brands), fonts, today).cell;
     }
-
-    let accent_col = hex(m.accent);
-    let accent_luma = (accent_col[0] as u32 * 299 + accent_col[1] as u32 * 587 + accent_col[2] as u32 * 114) / 1000;
-    let on_accent = if accent_luma > 165 { hex("#221814") } else { hex("#FFFFFF") };
-    let price_on_accent = if accent_luma > 165 { hex("#B3121E") } else { hex("#FFE600") };
-
-    // Promo Poster A [0, 140, 200, 290] & B [200, 140, 200, 290]
-    c.fill_rect(8.0, 148.0, 184.0, 274.0, accent_col);
-    fonts.draw_text(&mut c, m.promo.0, 100.0, 196.0, 24.0, on_accent, TextAlign::Center, Some(168.0), true, false);
-    fonts.draw_text(&mut c, m.promo.2, 100.0, 278.0, 52.0, price_on_accent, TextAlign::Center, Some(168.0), true, false);
-
-    c.fill_rect(208.0, 148.0, 184.0, 274.0, hex("#1E242E"));
-    fonts.draw_text(&mut c, m.promo.1, 300.0, 210.0, 22.0, hex("#FFFFFF"), TextAlign::Center, Some(168.0), true, false);
-    fonts.draw_text(&mut c, "MỞ CỬA", 300.0, 296.0, 26.0, hex("#3DDC84"), TextAlign::Center, Some(168.0), true, false);
-
-    // Menu board [400, 140, 420, 200]
-    c.fill_rect(408.0, 148.0, 404.0, 184.0, hex("#22262E"));
-    c.fill_rect(408.0, 148.0, 404.0, 38.0, accent_col);
-    fonts.draw_text(&mut c, "THỰC ĐƠN · MENU", 610.0, 156.0, 20.0, on_accent, TextAlign::Center, None, true, false);
-    fonts.draw_text(&mut c, m.promo.0, 428.0, 206.0, 20.0, hex("#F0F2F5"), TextAlign::Left, Some(280.0), false, false);
-    fonts.draw_text(&mut c, m.promo.2, 792.0, 206.0, 20.0, hex("#FFD400"), TextAlign::Right, None, true, false);
-    fonts.draw_text(&mut c, m.promo.1, 428.0, 246.0, 20.0, hex("#F0F2F5"), TextAlign::Left, Some(280.0), false, false);
-    fonts.draw_text(&mut c, "HOT", 792.0, 246.0, 20.0, hex("#3DDC84"), TextAlign::Right, None, true, false);
-
-    // Door & QR stand [820, 140, 204, 290]
-    c.round_rect(836.0, 156.0, 172.0, 172.0, 16.0, hex("#FFFFFF"));
-    c.stroke_round_rect(836.0, 156.0, 172.0, 172.0, 16.0, 4.0, accent_col);
-    fonts.draw_text(&mut c, "OPEN", 922.0, 202.0, 34.0, if accent_luma > 165 { hex("#7A1F12") } else { accent_col }, TextAlign::Center, None, true, false);
-    fonts.draw_text(&mut c, "PUSH · ĐẨY", 922.0, 256.0, 18.0, hex("#4A515B"), TextAlign::Center, None, false, false);
-    let _ = draw_qr_block(&mut c, 830.0, 346.0, 84.0, &format!("https://agents-station.local/shop/{chain_id}"));
-
-    // Back wall accent band [0, 432, 1024, 80]
-    c.fill_rect(0.0, 432.0, 1024.0, 80.0, accent_col);
-    fonts.draw_text(&mut c, &format!("{} · {}", m.name, m.sub), 512.0, 456.0, 28.0, on_accent, TextAlign::Center, Some(960.0), true, false);
-
-    c.into_surface()
+    if let Some(eatery) = crate::vn_shop_brands::RegionalEateryKind::from_chain_id(chain_id) {
+        return crate::vn_shop_brands::draw_distant_eatery_sign(eatery, fonts, false);
+    }
+    crate::vn_shop_brands::draw_distant_eatery_sign(
+        crate::vn_shop_brands::RegionalEateryKind::ChoThue,
+        fonts,
+        false,
+    )
 }
 
 /// Simple deterministic LCG matching Oracle procedural texture seeding.

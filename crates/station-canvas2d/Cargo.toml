@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 cosmic-text.workspace = true
 image.workspace = true
 qrcode.workspace = true
