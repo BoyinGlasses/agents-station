@@ -4,9 +4,10 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const GB: u64 = 1024 * 1024 * 1024;
 const PORT_SEEN_MAX: usize = 1024;
@@ -182,6 +183,345 @@ pub struct CleanupItem {
     pub paths: Vec<PathBuf>,
 }
 
+pub type CleanupTarget = CleanupItem;
+
+const CLAUDE_TMP_RECENT_SECS: u64 = 600;
+const CLAUDE_DEBUG_STALE_SECS: u64 = 7 * 86_400;
+
+fn name_matches_live_sid(path: &Path, live_sids: &HashSet<String>) -> bool {
+    if live_sids.is_empty() {
+        return false;
+    }
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    live_sids
+        .iter()
+        .filter(|sid| !sid.is_empty())
+        .any(|sid| name.contains(sid.as_str()) || stem.contains(sid.as_str()))
+}
+
+fn tree_contains_live_sid(path: &Path, live_sids: &HashSet<String>) -> bool {
+    if name_matches_live_sid(path, live_sids) {
+        return true;
+    }
+    if !path.is_dir() {
+        return false;
+    }
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if name_matches_live_sid(&p, live_sids) {
+                return true;
+            }
+            if let Ok(ft) = entry.file_type()
+                && ft.is_dir()
+                && !ft.is_symlink()
+            {
+                stack.push(p);
+            }
+        }
+    }
+    false
+}
+
+fn max_modified_time(path: &Path) -> Option<SystemTime> {
+    let mut best = std::fs::symlink_metadata(path).ok()?.modified().ok();
+    if !path.is_dir() {
+        return best;
+    }
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata()
+                && let Ok(mtime) = meta.modified()
+            {
+                best = Some(best.map_or(mtime, |prev| prev.max(mtime)));
+            }
+            if ft.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    best
+}
+
+fn is_within_age(mtime: Option<SystemTime>, now: SystemTime, max_age: Duration) -> bool {
+    let Some(mt) = mtime else {
+        return true;
+    };
+    match now.duration_since(mt) {
+        Ok(elapsed) => elapsed < max_age,
+        Err(_) => true, // Modified in the future relative to `now` => treat as recent.
+    }
+}
+
+fn entry_size(path: &Path) -> u64 {
+    if path.is_dir() {
+        crate::platform::folder_bytes_walk(path)
+    } else {
+        std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+    }
+}
+
+fn collect_stale_claude_tmp_paths(
+    base: &Path,
+    live_sids: &HashSet<String>,
+    now: SystemTime,
+) -> Vec<(PathBuf, u64)> {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return Vec::new();
+    };
+    let recent_window = Duration::from_secs(CLAUDE_TMP_RECENT_SECS);
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if name_matches_live_sid(&p, live_sids) {
+            continue;
+        }
+        if p.is_dir() && tree_contains_live_sid(&p, live_sids) {
+            // Nested `<proj>/<sid>` structure: recurse so live SID subdirs survive.
+            out.extend(collect_stale_claude_tmp_paths(&p, live_sids, now));
+            continue;
+        }
+        if is_within_age(max_modified_time(&p), now, recent_window) {
+            continue;
+        }
+        let bytes = entry_size(&p);
+        out.push((p, bytes));
+    }
+    out
+}
+
+pub fn clean_claude_temp_dir(
+    base: &Path,
+    live_sids: &HashSet<String>,
+    now: SystemTime,
+) -> io::Result<(u64, usize)> {
+    if !base.exists() {
+        return Ok((0, 0));
+    }
+    let stale = collect_stale_claude_tmp_paths(base, live_sids, now);
+    let mut freed = 0u64;
+    let mut removed = 0usize;
+    for (p, bytes) in stale {
+        if p == base {
+            continue;
+        }
+        let res = if p.is_dir() {
+            std::fs::remove_dir_all(&p)
+        } else {
+            std::fs::remove_file(&p)
+        };
+        if res.is_ok() {
+            freed = freed.saturating_add(bytes);
+            removed += 1;
+        }
+    }
+    Ok((freed, removed))
+}
+
+fn parse_ext_dir_version(name: &str) -> Option<(&str, (u64, u64, u64))> {
+    let bytes = name.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b != b'-' || idx == 0 {
+            continue;
+        }
+        let rest = &name[idx + 1..];
+        let ver_part = rest
+            .split(|c: char| c == '-' || (!c.is_ascii_digit() && c != '.'))
+            .next()
+            .unwrap_or("");
+        let mut nums = ver_part.split('.');
+        let (Some(maj), Some(min), Some(pat)) = (nums.next(), nums.next(), nums.next()) else {
+            continue;
+        };
+        if nums.next().is_some() {
+            continue;
+        }
+        if let (Ok(a), Ok(b), Ok(c)) = (maj.parse::<u64>(), min.parse::<u64>(), pat.parse::<u64>())
+        {
+            return Some((&name[..idx], (a, b, c)));
+        }
+    }
+    None
+}
+
+pub fn scan_cleanup_targets(
+    home: &Path,
+    temp: &Path,
+    live_sids: &HashSet<String>,
+    now: SystemTime,
+) -> Vec<CleanupTarget> {
+    let mut items = Vec::new();
+
+    // 1. Stale temp/claude session folders (never delete root `temp/claude` wholesale).
+    let tmp_claude = temp.join("claude");
+    if tmp_claude.exists() {
+        let stale = collect_stale_claude_tmp_paths(&tmp_claude, live_sids, now);
+        let size: u64 = stale.iter().map(|(_, b)| *b).sum();
+        let paths: Vec<PathBuf> = stale.into_iter().map(|(p, _)| p).collect();
+        if !paths.is_empty() && size > 0 {
+            items.push(CleanupTarget {
+                id: "claude-tmp".to_owned(),
+                title: "Stale Claude temp folders".to_owned(),
+                note: format!("{} expired temp entries left by closed sessions", paths.len()),
+                size,
+                paths,
+            });
+        }
+    }
+
+    // 2. Old ~/.claude/debug logs (> 7 days).
+    let debug_dir = home.join(".claude").join("debug");
+    if debug_dir.is_dir()
+        && let Ok(entries) = std::fs::read_dir(&debug_dir)
+    {
+        let max_age = Duration::from_secs(CLAUDE_DEBUG_STALE_SECS);
+        let mut stale_paths = Vec::new();
+        let mut size = 0u64;
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if is_within_age(max_modified_time(&p), now, max_age) {
+                continue;
+            }
+            size = size.saturating_add(entry_size(&p));
+            stale_paths.push(p);
+        }
+        if !stale_paths.is_empty() && size > 0 {
+            items.push(CleanupTarget {
+                id: "claude-debug".to_owned(),
+                title: "Old Claude debug logs".to_owned(),
+                note: format!("{} debug log entries older than 7 days", stale_paths.len()),
+                size,
+                paths: stale_paths,
+            });
+        }
+    }
+
+    // 3. Superseded IDE extension versions (~/.vscode/extensions, ~/.antigravity/extensions, ~/.antigravity-ide/extensions).
+    let mut old_ext_paths = Vec::new();
+    let mut old_ext_bytes = 0u64;
+    for dot in [".vscode", ".antigravity", ".antigravity-ide"] {
+        let ext_root = home.join(dot).join("extensions");
+        let Ok(entries) = std::fs::read_dir(&ext_root) else {
+            continue;
+        };
+        let mut groups: HashMap<String, Vec<((u64, u64, u64), PathBuf)>> = HashMap::new();
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Some((pkg, ver)) = parse_ext_dir_version(name) else {
+                continue;
+            };
+            groups.entry(pkg.to_owned()).or_default().push((ver, p));
+        }
+        for (_, mut versions) in groups {
+            if versions.len() < 2 {
+                continue;
+            }
+            versions.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, old_path) in versions.into_iter().skip(1) {
+                old_ext_bytes = old_ext_bytes.saturating_add(entry_size(&old_path));
+                old_ext_paths.push(old_path);
+            }
+        }
+    }
+    if !old_ext_paths.is_empty() && old_ext_bytes > 0 {
+        items.push(CleanupTarget {
+            id: "ide-old-exts".to_owned(),
+            title: "Superseded IDE extension versions".to_owned(),
+            note: format!("{} old extension folders kept after updates", old_ext_paths.len()),
+            size: old_ext_bytes,
+            paths: old_ext_paths,
+        });
+    }
+
+    // 4. npm _cacache.
+    let mut npm_candidates = vec![
+        home.join("AppData").join("Local").join("npm-cache").join("_cacache"),
+        home.join(".npm").join("_cacache"),
+    ];
+    if home == crate::config::home_dir()
+        && let Some(local) = std::env::var_os("LOCALAPPDATA")
+    {
+        npm_candidates.insert(0, PathBuf::from(local).join("npm-cache").join("_cacache"));
+    }
+    let mut seen_npm = HashSet::new();
+    let mut npm_paths = Vec::new();
+    let mut npm_bytes = 0u64;
+    for cand in npm_candidates {
+        if cand.exists() && seen_npm.insert(cand.clone()) {
+            let sz = entry_size(&cand);
+            if sz > 0 {
+                npm_bytes = npm_bytes.saturating_add(sz);
+                npm_paths.push(cand);
+            }
+        }
+    }
+    if !npm_paths.is_empty() && npm_bytes > 0 {
+        items.push(CleanupTarget {
+            id: "npm-cacache".to_owned(),
+            title: "npm cache (_cacache)".to_owned(),
+            note: "Local npm HTTP package cache".to_owned(),
+            size: npm_bytes,
+            paths: npm_paths,
+        });
+    }
+
+    // 5. Playwright browser cache.
+    let mut pw_candidates = vec![
+        home.join("AppData").join("Local").join("ms-playwright"),
+        home.join(".cache").join("ms-playwright"),
+    ];
+    if home == crate::config::home_dir()
+        && let Some(local) = std::env::var_os("LOCALAPPDATA")
+    {
+        pw_candidates.insert(0, PathBuf::from(local).join("ms-playwright"));
+    }
+    let mut seen_pw = HashSet::new();
+    let mut pw_paths = Vec::new();
+    let mut pw_bytes = 0u64;
+    for cand in pw_candidates {
+        if cand.exists() && seen_pw.insert(cand.clone()) {
+            let sz = entry_size(&cand);
+            if sz > 0 {
+                pw_bytes = pw_bytes.saturating_add(sz);
+                pw_paths.push(cand);
+            }
+        }
+    }
+    if !pw_paths.is_empty() && pw_bytes > 0 {
+        items.push(CleanupTarget {
+            id: "playwright-cache".to_owned(),
+            title: "Playwright browser cache".to_owned(),
+            note: "Downloaded Playwright browser binaries".to_owned(),
+            size: pw_bytes,
+            paths: pw_paths,
+        });
+    }
+
+    items.sort_by(|a, b| b.size.cmp(&a.size));
+    items
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SysSnapshot {
     pub at: u64,
@@ -264,26 +604,53 @@ impl SystemMonitor {
         }
     }
 
-    pub fn scan_cleanups(&self) -> Vec<CleanupItem> {
-        let mut items = Vec::new();
-        let tmp_claude = std::env::temp_dir().join("claude");
-        if tmp_claude.exists() {
-            let size = self.platform.folder_bytes(&tmp_claude);
-            if size > 0 {
-                items.push(CleanupItem {
-                    id: "claude-tmp".to_owned(),
-                    title: "Stale Claude temp folders".to_owned(),
-                    note: "Temporary files left by closed sessions".to_owned(),
-                    size,
-                    paths: vec![tmp_claude],
-                });
-            }
-        }
-        items.sort_by(|a, b| b.size.cmp(&a.size));
+    pub fn scan_cleanups(&self, live_sids: &HashSet<String>) -> Vec<CleanupItem> {
+        let mut combined_sids = live_sids.clone();
+        combined_sids.extend(self.live_session_ids_from_disk());
+        let home = self
+            .claude_dir
+            .parent()
+            .map(Path::to_path_buf)
+            .filter(|_| self.claude_dir.file_name().and_then(|s| s.to_str()) == Some(".claude"))
+            .unwrap_or_else(crate::config::home_dir);
+        let temp = std::env::temp_dir();
+        let items = scan_cleanup_targets(&home, &temp, &combined_sids, SystemTime::now());
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.cleanups = items.clone();
         inner.cleanups_at = now_ms();
         items
+    }
+
+    fn live_session_ids_from_disk(&self) -> HashSet<String> {
+        let mut out = HashSet::new();
+        let sess_dir = self.claude_dir.join("sessions");
+        let Ok(entries) = std::fs::read_dir(sess_dir) else {
+            return out;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            let Ok(j) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let Some(pid) = j.get("pid").and_then(Value::as_u64).map(|x| x as u32) else {
+                continue;
+            };
+            if !self.platform.is_pid_alive(pid) {
+                continue;
+            }
+            if let Some(sid) = j.get("sessionId").and_then(Value::as_str)
+                && !sid.is_empty()
+            {
+                out.insert(sid.to_owned());
+            }
+        }
+        out
     }
 
     pub fn snapshot(&self) -> SysSnapshot {
@@ -453,7 +820,49 @@ impl SystemMonitor {
         out
     }
 
+    pub fn clean_target(&self, id: &str, live_sids: &HashSet<String>) -> Value {
+        let list = self.scan_cleanups(live_sids);
+        let Some(item) = list.into_iter().find(|c| c.id == id) else {
+            return json!({ "ok": false, "message": "Cleanup item not found" });
+        };
+        if id == "claude-tmp" {
+            let mut combined_sids = live_sids.clone();
+            combined_sids.extend(self.live_session_ids_from_disk());
+            let (freed, _) = clean_claude_temp_dir(
+                &std::env::temp_dir().join("claude"),
+                &combined_sids,
+                SystemTime::now(),
+            )
+            .unwrap_or((0, 0));
+            return json!({ "ok": true, "message": "Cleaned", "freed": freed });
+        }
+        let mut freed = 0u64;
+        for p in &item.paths {
+            let sz = entry_size(p);
+            let res = if p.is_dir() {
+                std::fs::remove_dir_all(p)
+            } else {
+                std::fs::remove_file(p)
+            };
+            if res.is_ok() {
+                freed = freed.saturating_add(sz);
+            }
+        }
+        json!({ "ok": true, "message": "Cleaned", "freed": freed })
+    }
+
     pub fn action(&self, action: &str, target: Option<&Value>, force: bool, start: Option<u64>) -> Value {
+        self.action_with_sids(action, target, force, start, &HashSet::new())
+    }
+
+    pub fn action_with_sids(
+        &self,
+        action: &str,
+        target: Option<&Value>,
+        force: bool,
+        start: Option<u64>,
+        live_sids: &HashSet<String>,
+    ) -> Value {
         match action {
             "kill" => {
                 let Some(pid) = target.and_then(Value::as_u64).map(|x| x as u32) else {
@@ -485,14 +894,7 @@ impl SystemMonitor {
                 let Some(id) = target.and_then(Value::as_str) else {
                     return json!({ "ok": false, "message": "Missing cleanup id" });
                 };
-                let list = self.scan_cleanups();
-                let Some(item) = list.into_iter().find(|c| c.id == id) else {
-                    return json!({ "ok": false, "message": "Cleanup item not found" });
-                };
-                for p in &item.paths {
-                    let _ = std::fs::remove_dir_all(p);
-                }
-                json!({ "ok": true, "message": "Cleaned", "freed": item.size })
+                self.clean_target(id, live_sids)
             }
             _ => json!({ "ok": false, "message": "Unknown system action" }),
         }
@@ -553,5 +955,74 @@ mod tests {
         handle.join().unwrap();
         found.sort_unstable();
         assert_eq!(found, vec![20, 30]);
+    }
+
+    #[test]
+    fn clean_claude_temp_preserves_live_sid_and_recent_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude_tmp = dir.path().join("claude");
+        let live_dir = claude_tmp.join("sess-live-123");
+        let recent_dir = claude_tmp.join("sess-unregistered-new");
+        let stale_dir = claude_tmp.join("sess-dead-old");
+        for d in [&live_dir, &recent_dir, &stale_dir] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("state.bin"), vec![0u8; 4096]).unwrap();
+        }
+        let now = SystemTime::now();
+        let future_now = now + std::time::Duration::from_secs(3600);
+        // Set `recent_dir` inside the 10-minute recent window relative to `future_now`
+        let recent_time = std::fs::FileTimes::new()
+            .set_modified(future_now - std::time::Duration::from_secs(120));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(recent_dir.join("state.bin"))
+            .unwrap()
+            .set_times(recent_time)
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .open(&recent_dir)
+            .ok();
+        // Actually set modified time on recent_dir's directory entry too if possible, or test file recursive max mtime!
+        let live = HashSet::from(["sess-live-123".to_string()]);
+        let (freed, removed) = clean_claude_temp_dir(&claude_tmp, &live, future_now).unwrap();
+        assert!(live_dir.exists(), "active session temp dir MUST NOT be deleted");
+        assert!(recent_dir.exists(), "recently modified temp dir MUST NOT be deleted");
+        assert!(!stale_dir.exists(), "stale dead session dir should be cleaned");
+        assert!(claude_tmp.exists(), "root temp/claude dir must remain intact");
+        assert_eq!(removed, 1);
+        assert!(freed >= 4096);
+    }
+
+    #[test]
+    fn scan_cleanup_targets_covers_all_five_oracle_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let temp = dir.path().join("tmp");
+        let now = SystemTime::now();
+        let future_now = now + Duration::from_secs(10 * 86_400);
+
+        // 1. claude-tmp
+        std::fs::create_dir_all(temp.join("claude").join("dead-sid")).unwrap();
+        std::fs::write(temp.join("claude").join("dead-sid").join("a.bin"), vec![1u8; 2048]).unwrap();
+        // 2. claude-debug (> 7d)
+        std::fs::create_dir_all(home.join(".claude").join("debug")).unwrap();
+        std::fs::write(home.join(".claude").join("debug").join("old.log"), vec![2u8; 1024]).unwrap();
+        // 3. ide-old-exts
+        std::fs::create_dir_all(home.join(".vscode").join("extensions").join("anthropic.claude-code-1.0.0")).unwrap();
+        std::fs::write(home.join(".vscode").join("extensions").join("anthropic.claude-code-1.0.0").join("x.js"), vec![3u8; 512]).unwrap();
+        std::fs::create_dir_all(home.join(".vscode").join("extensions").join("anthropic.claude-code-1.2.0")).unwrap();
+        std::fs::write(home.join(".vscode").join("extensions").join("anthropic.claude-code-1.2.0").join("x.js"), vec![3u8; 512]).unwrap();
+        // 4. npm-cacache
+        std::fs::create_dir_all(home.join("AppData").join("Local").join("npm-cache").join("_cacache")).unwrap();
+        std::fs::write(home.join("AppData").join("Local").join("npm-cache").join("_cacache").join("idx"), vec![4u8; 256]).unwrap();
+        // 5. playwright-cache
+        std::fs::create_dir_all(home.join("AppData").join("Local").join("ms-playwright").join("chromium-100")).unwrap();
+        std::fs::write(home.join("AppData").join("Local").join("ms-playwright").join("chromium-100").join("bin"), vec![5u8; 128]).unwrap();
+
+        let targets = scan_cleanup_targets(&home, &temp, &HashSet::new(), future_now);
+        let ids: HashSet<&str> = targets.iter().map(|t| t.id.as_str()).collect();
+        for expected in ["claude-tmp", "claude-debug", "ide-old-exts", "npm-cacache", "playwright-cache"] {
+            assert!(ids.contains(expected), "missing cleanup target {expected}, got {ids:?}");
+        }
     }
 }

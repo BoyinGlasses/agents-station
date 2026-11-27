@@ -766,6 +766,11 @@ pub async fn get_sys(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .auto_close();
+    let live_sids: HashSet<String> = {
+        let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
+        office.sessions.keys().cloned().collect()
+    };
+    let _ = state.sys.scan_cleanups(&live_sids);
     let mut val = json!(state.sys.snapshot());
     if let Some(obj) = val.as_object_mut() {
         obj.insert("auto".to_owned(), json!({ "hours": auto_hours, "last": Value::Null }));
@@ -787,7 +792,17 @@ pub async fn post_sys_action(
     let action = body.get("action").and_then(Value::as_str).unwrap_or("");
     let force = body.get("force").and_then(Value::as_bool).unwrap_or(false);
     let start = body.get("start").and_then(Value::as_u64);
-    Ok(Json(state.sys.action(action, body.get("target"), force, start)))
+    let live_sids: HashSet<String> = {
+        let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
+        office.sessions.keys().cloned().collect()
+    };
+    Ok(Json(state.sys.action_with_sids(
+        action,
+        body.get("target"),
+        force,
+        start,
+        &live_sids,
+    )))
 }
 
 pub async fn post_sys_auto(
