@@ -555,7 +555,12 @@ pub fn spawn_furniture(
             spawn_box_rot(commands, palette, door_m.clone(), at(dx, 0.47, 0.38), Vec3::new(0.9, 0.7, 0.02), rot);
             spawn_box_rot(commands, palette, metal.clone(), at(dx, 0.7, 0.4), Vec3::new(0.2, 0.03, 0.03), rot);
         }
-        spawn_box_rot(commands, palette, top_m, at(0.0, 0.955, 0.0), Vec3::new(3.0, 0.07, 0.84), rot);
+        commands.spawn((
+            WorldEntity,
+            Mesh3d(palette.cabinet_rounded.clone()),
+            MeshMaterial3d(top_m),
+            Transform::from_translation(at(0.0, 0.955, 0.0)).with_rotation(rot),
+        ));
         spawn_box_rot(commands, palette, mach_m, at(-0.85, 1.3, 0.08), Vec3::new(0.52, 0.62, 0.46), rot);
         spawn_box_rot(commands, palette, metal.clone(), at(-0.85, 1.17, -0.2), Vec3::new(0.3, 0.05, 0.14), rot);
         spawn_cyl(commands, palette, white_m.clone(), at(-0.85, 1.06, -0.18), 0.12, 0.08);

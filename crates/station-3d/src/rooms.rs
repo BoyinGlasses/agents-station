@@ -371,7 +371,12 @@ pub fn spawn_rug_tiled(
     color: &str,
 ) {
     let border_m = palette.mat(materials, color, 0.94, 0.0);
-    spawn_box(commands, palette, border_m, Vec3::new(x, y - 0.008, z), Vec3::new(w, 0.016, d));
+    commands.spawn((
+        WorldEntity,
+        Mesh3d(palette.unit_rug_rounded.clone()),
+        MeshMaterial3d(border_m),
+        Transform::from_translation(Vec3::new(x, y - 0.008, z)).with_scale(Vec3::new(w, 0.016, d)),
+    ));
     let top_m = palette.tiled_mat_from_handle(
         materials,
         speckle,
@@ -699,7 +704,12 @@ fn spawn_terrace(
     let box_m = palette.mat(materials, "#4A4F57", 0.7, 0.0);
     let soil_m = palette.matte(materials, "#3E2C20");
     for (px, pz, kind) in planters {
-        spawn_box(commands, palette, box_m.clone(), Vec3::new(px, -0.02, pz), Vec3::new(1.0, 0.5, 1.0));
+        commands.spawn((
+            WorldEntity,
+            Mesh3d(palette.planter_rounded.clone()),
+            MeshMaterial3d(box_m.clone()),
+            Transform::from_xyz(px, -0.02, pz),
+        ));
         spawn_box(commands, palette, soil_m.clone(), Vec3::new(px, 0.24, pz), Vec3::new(0.9, 0.04, 0.9));
         spawn_typed_plant(commands, palette, materials, px, -0.15, pz, 1.25, kind);
     }

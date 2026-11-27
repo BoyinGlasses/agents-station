@@ -9,6 +9,101 @@ use chrono::Datelike;
 use station_canvas2d::{BrandRegistry, FontEngine, RgbaSurface};
 use std::collections::HashMap;
 
+fn srgb_u8_to_lin(c: u8) -> f32 {
+    let s = c as f32 / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn lin_to_srgb_u8(l: f32) -> u8 {
+    let c = l.clamp(0.0, 1.0);
+    let s = if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// Uploads an `Rgba8UnormSrgb` GPU texture with a full CPU box-filtered mipmap pyramid down to
+/// `1x1` and anisotropic filtering clamped to `aniso.max(1)` (`RENDER_WORLD` drops CPU copy).
+pub fn image_with_mipmaps(rgba: &[u8], w: u32, h: u32, repeat: bool, aniso: u16) -> Image {
+    let w0 = w.max(1);
+    let h0 = h.max(1);
+    let mip_levels = (32 - w0.max(h0).leading_zeros()).max(1);
+    let expected_l0 = (w0 as usize) * (h0 as usize) * 4;
+    let mut level = vec![255u8; expected_l0];
+    let copy_len = rgba.len().min(expected_l0);
+    level[..copy_len].copy_from_slice(&rgba[..copy_len]);
+
+    let mut all_bytes = Vec::with_capacity(expected_l0 + expected_l0 / 2 + 16);
+    all_bytes.extend_from_slice(&level);
+
+    let (mut cur_w, mut cur_h) = (w0 as usize, h0 as usize);
+    for _ in 1..mip_levels {
+        let next_w = (cur_w / 2).max(1);
+        let next_h = (cur_h / 2).max(1);
+        let mut next = vec![0u8; next_w * next_h * 4];
+        for y in 0..next_h {
+            let y0 = (y * 2).min(cur_h - 1);
+            let y1 = (y * 2 + 1).min(cur_h - 1);
+            for x in 0..next_w {
+                let x0 = (x * 2).min(cur_w - 1);
+                let x1 = (x * 2 + 1).min(cur_w - 1);
+                let coords = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
+                let (mut r_sum, mut g_sum, mut b_sum, mut a_sum) = (0.0_f32, 0.0, 0.0, 0.0);
+                for (px, py) in coords {
+                    let i = (py * cur_w + px) * 4;
+                    r_sum += srgb_u8_to_lin(level[i]);
+                    g_sum += srgb_u8_to_lin(level[i + 1]);
+                    b_sum += srgb_u8_to_lin(level[i + 2]);
+                    a_sum += level[i + 3] as f32;
+                }
+                let out_i = (y * next_w + x) * 4;
+                next[out_i] = lin_to_srgb_u8(r_sum * 0.25);
+                next[out_i + 1] = lin_to_srgb_u8(g_sum * 0.25);
+                next[out_i + 2] = lin_to_srgb_u8(b_sum * 0.25);
+                next[out_i + 3] = (a_sum * 0.25).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        all_bytes.extend_from_slice(&next);
+        level = next;
+        cur_w = next_w;
+        cur_h = next_h;
+    }
+
+    let addr = if repeat {
+        ImageAddressMode::Repeat
+    } else {
+        ImageAddressMode::ClampToEdge
+    };
+    let mut img = Image::new_uninit(
+        Extent3d {
+            width: w0,
+            height: h0,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.texture_descriptor.mip_level_count = mip_levels;
+    img.data = Some(all_bytes);
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: addr,
+        address_mode_v: addr,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: aniso.max(1),
+        ..default()
+    });
+    img
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Resource, Default)]
 pub enum BackdropKind {
     #[default]
@@ -254,31 +349,13 @@ impl BackdropAssets {
         img
     }
 
-    /// Uploads a repeating `RENDER_WORLD` GPU texture owned by this backdrop.
+    /// Uploads a repeating, mipmapped (`aniso: 8`) `RENDER_WORLD` GPU texture owned by this backdrop.
     pub fn upload_repeating_image(
         &mut self,
         images: &mut Assets<Image>,
         surface: RgbaSurface,
     ) -> Handle<Image> {
-        let mut img = Image::new(
-            Extent3d {
-                width: surface.width.max(1),
-                height: surface.height.max(1),
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            surface.rgba,
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-            address_mode_u: ImageAddressMode::Repeat,
-            address_mode_v: ImageAddressMode::Repeat,
-            mag_filter: ImageFilterMode::Linear,
-            min_filter: ImageFilterMode::Linear,
-            mipmap_filter: ImageFilterMode::Linear,
-            ..default()
-        });
+        let img = image_with_mipmaps(&surface.rgba, surface.width, surface.height, true, 8);
         let handle = images.add(img);
         self.owned_images.push(handle.clone());
         handle

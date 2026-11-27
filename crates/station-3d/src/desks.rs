@@ -967,15 +967,15 @@ pub fn spawn_desks(
         let rot = Quat::from_rotation_y(d.ry);
         let at = |lx: f32, ly: f32, lz: f32| desk_pos + rot * Vec3::new(lx, ly, lz);
 
-        // Desk top, legs + side runner bars, modesty panel, desk mat (`desks.js:90-96`)
-        let desk_ent = spawn_box_rot(
-            commands,
-            palette,
-            desk_top.clone(),
-            at(0.0, 0.75, 0.0),
-            Vec3::new(1.5, 0.05, 0.74),
-            rot,
-        );
+        // Desk top (filleted RoundedBox), legs + side runner bars, modesty panel, desk mat (`desks.js:90-96`)
+        let desk_ent = commands
+            .spawn((
+                WorldEntity,
+                Mesh3d(palette.desk_top_rounded.clone()),
+                MeshMaterial3d(desk_top.clone()),
+                Transform::from_translation(at(0.0, 0.75, 0.0)).with_rotation(rot),
+            ))
+            .id();
 
         for sx in [-0.68_f32, 0.68] {
             spawn_box_rot(commands, palette, metal.clone(), at(sx, 0.37, 0.3), Vec3::new(0.05, 0.72, 0.05), rot);
@@ -1070,7 +1070,12 @@ pub fn spawn_desks(
             let mon_at = |lx: f32, ly: f32, lz: f32| at(-0.5, 0.775, 0.2) + mon_rot * Vec3::new(lx, ly, lz);
             spawn_box_rot(commands, palette, metal.clone(), mon_at(0.0, 0.01, 0.0), Vec3::new(0.2, 0.02, 0.14), mon_rot);
             spawn_box_rot(commands, palette, metal.clone(), mon_at(0.0, 0.13, 0.02), Vec3::new(0.04, 0.24, 0.03), mon_rot);
-            spawn_box_rot(commands, palette, monitor_m.clone(), mon_at(0.0, 0.33, 0.0), Vec3::new(0.5, 0.31, 0.03), mon_rot);
+            commands.spawn((
+                WorldEntity,
+                Mesh3d(palette.monitor_rounded.clone()),
+                MeshMaterial3d(monitor_m.clone()),
+                Transform::from_translation(mon_at(0.0, 0.33, 0.0)).with_rotation(mon_rot),
+            ));
             let mon_scr = spawn_quad(
                 commands,
                 palette,

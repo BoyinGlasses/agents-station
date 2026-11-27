@@ -24,7 +24,14 @@ pub struct WorldPalette {
     pub unit_cone: Handle<Mesh>,
     pub unit_torus: Handle<Mesh>,
     pub thin_ring: Handle<Mesh>,
+    pub flat_ring: Handle<Mesh>,
+    pub desk_top_rounded: Handle<Mesh>,
+    pub monitor_rounded: Handle<Mesh>,
+    pub cabinet_rounded: Handle<Mesh>,
+    pub planter_rounded: Handle<Mesh>,
+    pub unit_rug_rounded: Handle<Mesh>,
     materials: HashMap<MaterialKey, Handle<StandardMaterial>>,
+    owned_meshes: Vec<Handle<Mesh>>,
     owned_materials: Vec<Handle<StandardMaterial>>,
     owned_images: Vec<Handle<Image>>,
     floor_tile_vram_bytes: usize,
@@ -130,11 +137,34 @@ impl WorldPalette {
             unit_cone: meshes.add(Cone::new(0.5, 1.0)),
             unit_torus: meshes.add(Torus::new(0.32, 0.5)),
             thin_ring: meshes.add(Torus::new(0.478, 0.522)),
+            flat_ring: meshes.add(annulus_ring_mesh(0.42, 0.53, 48)),
+            desk_top_rounded: meshes.add(rounded_box_mesh(1.5, 0.05, 0.74, 0.015, 2)),
+            monitor_rounded: meshes.add(rounded_box_mesh(0.5, 0.31, 0.03, 0.012, 2)),
+            cabinet_rounded: meshes.add(rounded_box_mesh(3.0, 0.07, 0.84, 0.018, 2)),
+            planter_rounded: meshes.add(rounded_box_mesh(1.0, 0.5, 1.0, 0.05, 2)),
+            unit_rug_rounded: meshes.add(rug_mesh(1.0, 1.0, 0.08, 1.0)),
             materials: HashMap::new(),
+            owned_meshes: Vec::new(),
             owned_materials: Vec::new(),
             owned_images: Vec::new(),
             floor_tile_vram_bytes: 0,
         }
+    }
+
+    pub fn add_owned_material(
+        &mut self,
+        assets: &mut Assets<StandardMaterial>,
+        mat: StandardMaterial,
+    ) -> Handle<StandardMaterial> {
+        let h = assets.add(mat);
+        self.owned_materials.push(h.clone());
+        h
+    }
+
+    pub fn add_mesh(&mut self, meshes: &mut Assets<Mesh>, mesh: Mesh) -> Handle<Mesh> {
+        let h = meshes.add(mesh);
+        self.owned_meshes.push(h.clone());
+        h
     }
 
     pub fn mat(
@@ -588,33 +618,21 @@ impl WorldPalette {
         mat
     }
 
-    /// Uploads a compact repeating tile (`RENDER_WORLD` + `ImageAddressMode::Repeat` on U & V)
+    /// Uploads a mipmapped repeating tile (`RENDER_WORLD` + `ImageAddressMode::Repeat` + `aniso: 8`)
     /// and tracks its GPU footprint in `floor_tile_vram_bytes`.
     pub fn upload_repeating_surface(
         &mut self,
         images: &mut Assets<Image>,
         surface: RgbaSurface,
     ) -> Handle<Image> {
-        let bytes = surface.rgba.len();
-        let mut img = Image::new(
-            Extent3d {
-                width: surface.width.max(1),
-                height: surface.height.max(1),
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            surface.rgba,
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::RENDER_WORLD,
+        let img = crate::backdrops::image_with_mipmaps(
+            &surface.rgba,
+            surface.width,
+            surface.height,
+            true,
+            8,
         );
-        img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-            address_mode_u: ImageAddressMode::Repeat,
-            address_mode_v: ImageAddressMode::Repeat,
-            mag_filter: ImageFilterMode::Linear,
-            min_filter: ImageFilterMode::Linear,
-            mipmap_filter: ImageFilterMode::Linear,
-            ..default()
-        });
+        let bytes = img.data.as_ref().map(|d| d.len()).unwrap_or(surface.rgba.len());
         let handle = images.add(img);
         self.owned_images.push(handle.clone());
         self.floor_tile_vram_bytes = self.floor_tile_vram_bytes.saturating_add(bytes);
@@ -688,8 +706,17 @@ impl WorldPalette {
             &self.unit_cone,
             &self.unit_torus,
             &self.thin_ring,
+            &self.flat_ring,
+            &self.desk_top_rounded,
+            &self.monitor_rounded,
+            &self.cabinet_rounded,
+            &self.planter_rounded,
+            &self.unit_rug_rounded,
         ] {
             meshes.remove(h);
+        }
+        for h in self.owned_meshes.drain(..) {
+            meshes.remove(&h);
         }
         for (_, h) in self.materials.drain() {
             materials.remove(&h);
@@ -866,6 +893,236 @@ pub fn spawn_torus_rot(
         .id()
 }
 
+/// Procedural filleted box matching Three.js `RoundedBoxGeometry(w, h, d, segs, r)`.
+pub fn rounded_box_mesh(w: f32, h: f32, d: f32, r: f32, segs: usize) -> Mesh {
+    let segs = segs.max(1);
+    let hx = (w * 0.5).max(0.001);
+    let hy = (h * 0.5).max(0.001);
+    let hz = (d * 0.5).max(0.001);
+    let rr = r.clamp(0.0, hx.min(hy).min(hz) * 0.99);
+    let core = Vec3::new((hx - rr).max(0.0), (hy - rr).max(0.0), (hz - rr).max(0.0));
+
+    let axis_stops = |half: f32| -> Vec<f32> {
+        let mut out = Vec::with_capacity(segs * 2 + 2);
+        for i in 0..=segs {
+            let t = i as f32 / segs as f32;
+            out.push(-half + rr * t);
+        }
+        for i in 0..=segs {
+            let t = i as f32 / segs as f32;
+            out.push(half - rr + rr * t);
+        }
+        out
+    };
+    let xs = axis_stops(hx);
+    let ys = axis_stops(hy);
+    let zs = axis_stops(hz);
+
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+
+    let project_pt = |raw: Vec3, fallback_n: Vec3| -> (Vec3, Vec3) {
+        let clamped = raw.clamp(-core, core);
+        let diff = raw - clamped;
+        if diff.length_squared() > 1e-10 {
+            let n = diff.normalize();
+            (clamped + n * rr, n)
+        } else {
+            (raw, fallback_n)
+        }
+    };
+
+    let mut push_face = |u_vals: &[f32], v_vals: &[f32], make_raw: &dyn Fn(f32, f32) -> Vec3, face_n: Vec3| {
+        let nu = u_vals.len();
+        let nv = v_vals.len();
+        let base = positions.len() as u32;
+        for (vi, &v) in v_vals.iter().enumerate() {
+            for (ui, &u) in u_vals.iter().enumerate() {
+                let raw = make_raw(u, v);
+                let (p, n) = project_pt(raw, face_n);
+                positions.push(p.to_array());
+                normals.push(n.to_array());
+                uvs.push([ui as f32 / (nu - 1) as f32, vi as f32 / (nv - 1) as f32]);
+            }
+        }
+        for vi in 0..(nv - 1) {
+            for ui in 0..(nu - 1) {
+                let a = base + (vi * nu + ui) as u32;
+                let b = base + (vi * nu + ui + 1) as u32;
+                let c = base + ((vi + 1) * nu + ui + 1) as u32;
+                let d_idx = base + ((vi + 1) * nu + ui) as u32;
+                let pa = Vec3::from_array(positions[a as usize]);
+                let pb = Vec3::from_array(positions[b as usize]);
+                let pc = Vec3::from_array(positions[c as usize]);
+                if (pb - pa).cross(pc - pa).dot(face_n) >= 0.0 {
+                    indices.extend_from_slice(&[a, b, c, a, c, d_idx]);
+                } else {
+                    indices.extend_from_slice(&[a, c, b, a, d_idx, c]);
+                }
+            }
+        }
+    };
+
+    push_face(&xs, &ys, &|x, y| Vec3::new(x, y, hz), Vec3::Z);
+    push_face(&xs, &ys, &|x, y| Vec3::new(x, y, -hz), Vec3::NEG_Z);
+    push_face(&zs, &ys, &|z, y| Vec3::new(hx, y, z), Vec3::X);
+    push_face(&zs, &ys, &|z, y| Vec3::new(-hx, y, z), Vec3::NEG_X);
+    push_face(&xs, &zs, &|x, z| Vec3::new(x, hy, z), Vec3::Y);
+    push_face(&xs, &zs, &|x, z| Vec3::new(x, -hy, z), Vec3::NEG_Y);
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// Filleted horizontal rug prism centered at origin (`w × h × d`) with `+Y` textured top face.
+pub fn rug_mesh(w: f32, d: f32, r: f32, h: f32) -> Mesh {
+    let hw = (w * 0.5).max(0.02);
+    let hd = (d * 0.5).max(0.02);
+    let rr = r.clamp(0.01, hw.min(hd) * 0.92);
+    let hh = (h * 0.5).max(0.002);
+    let segs = 4usize;
+
+    let corners = [
+        (hw - rr, hd - rr, 0.0_f32),
+        (-(hw - rr), hd - rr, std::f32::consts::FRAC_PI_2),
+        (-(hw - rr), -(hd - rr), std::f32::consts::PI),
+        (hw - rr, -(hd - rr), std::f32::consts::PI * 1.5),
+    ];
+    let mut ring: Vec<[f32; 2]> = Vec::with_capacity(4 * (segs + 1));
+    for (cx, cz, a0) in corners {
+        for s in 0..=segs {
+            let a = a0 + (s as f32 / segs as f32) * std::f32::consts::FRAC_PI_2;
+            ring.push([cx + rr * a.cos(), cz + rr * a.sin()]);
+        }
+    }
+
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    let n = ring.len();
+
+    // Top fan
+    let top_center = positions.len() as u32;
+    positions.push([0.0, hh, 0.0]);
+    normals.push([0.0, 1.0, 0.0]);
+    uvs.push([0.5, 0.5]);
+    for &[x, z] in &ring {
+        positions.push([x, hh, z]);
+        normals.push([0.0, 1.0, 0.0]);
+        uvs.push([(x / (2.0 * hw)) + 0.5, (z / (2.0 * hd)) + 0.5]);
+    }
+    for i in 0..n {
+        let a = top_center + 1 + i as u32;
+        let b = top_center + 1 + ((i + 1) % n) as u32;
+        let pa = Vec3::from_array(positions[a as usize]);
+        let pb = Vec3::from_array(positions[b as usize]);
+        let pc = Vec3::from_array(positions[top_center as usize]);
+        if (pb - pc).cross(pa - pc).y >= 0.0 {
+            indices.extend_from_slice(&[top_center, b, a]);
+        } else {
+            indices.extend_from_slice(&[top_center, a, b]);
+        }
+    }
+
+    // Perimeter vertical rim
+    for i in 0..n {
+        let [x0, z0] = ring[i];
+        let [x1, z1] = ring[(i + 1) % n];
+        let dx = x1 - x0;
+        let dz = z1 - z0;
+        let out_n = Vec3::new(dz, 0.0, -dx).normalize_or_zero();
+        let test_mid = Vec3::new((x0 + x1) * 0.5, 0.0, (z0 + z1) * 0.5);
+        let side_n = if out_n.dot(test_mid) >= 0.0 { out_n } else { -out_n };
+        let b = positions.len() as u32;
+        for (p, uv) in [
+            ([x0, -hh, z0], [0.0, 0.0]),
+            ([x1, -hh, z1], [1.0, 0.0]),
+            ([x1, hh, z1], [1.0, 1.0]),
+            ([x0, hh, z0], [0.0, 1.0]),
+        ] {
+            positions.push(p);
+            normals.push(side_n.to_array());
+            uvs.push(uv);
+        }
+        let p0 = Vec3::from_array(positions[b as usize]);
+        let p1 = Vec3::from_array(positions[(b + 1) as usize]);
+        let p2 = Vec3::from_array(positions[(b + 2) as usize]);
+        if (p1 - p0).cross(p2 - p0).dot(side_n) >= 0.0 {
+            indices.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+        } else {
+            indices.extend_from_slice(&[b, b + 2, b + 1, b, b + 3, b + 2]);
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// Flat horizontal annulus disc in XZ (`y = 0.0`, `+Y` normal) used by `SelectionRing` & `HoverRing`.
+pub fn annulus_ring_mesh(r_in: f32, r_out: f32, segs: usize) -> Mesh {
+    let segs = segs.max(8);
+    let ri = r_in.max(0.01);
+    let ro = r_out.max(ri + 0.01);
+    let mut positions = Vec::with_capacity(segs * 2);
+    let mut normals = Vec::with_capacity(segs * 2);
+    let mut uvs = Vec::with_capacity(segs * 2);
+    let mut indices = Vec::with_capacity(segs * 6);
+
+    for i in 0..segs {
+        let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let (s, c) = a.sin_cos();
+        positions.push([c * ri, 0.0, s * ri]);
+        normals.push([0.0, 1.0, 0.0]);
+        uvs.push([i as f32 / segs as f32, 0.0]);
+
+        positions.push([c * ro, 0.0, s * ro]);
+        normals.push([0.0, 1.0, 0.0]);
+        uvs.push([i as f32 / segs as f32, 1.0]);
+    }
+    for i in 0..segs {
+        let next = (i + 1) % segs;
+        let i0 = (i * 2) as u32;
+        let o0 = i0 + 1;
+        let i1 = (next * 2) as u32;
+        let o1 = i1 + 1;
+        let p_i0 = Vec3::from_array(positions[i0 as usize]);
+        let p_o0 = Vec3::from_array(positions[o0 as usize]);
+        let p_i1 = Vec3::from_array(positions[i1 as usize]);
+        if (p_o0 - p_i0).cross(p_i1 - p_i0).y >= 0.0 {
+            indices.extend_from_slice(&[i0, o0, i1, o0, o1, i1]);
+        } else {
+            indices.extend_from_slice(&[i0, i1, o0, o0, i1, o1]);
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -913,5 +1170,13 @@ mod tests {
         }
         assert!((min_u - 0.0).abs() < 1e-5 && (max_u - 0.5).abs() < 1e-5);
         assert!((min_v - 0.0).abs() < 1e-5 && (max_v - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn rounded_box_has_smooth_filleted_normals_and_mipchain_reaches_1x1() {
+        let m = rounded_box_mesh(1.2, 0.08, 0.6, 0.02, 2);
+        assert!(m.count_vertices() > 24, "must include corner fillet vertices");
+        let img = crate::backdrops::image_with_mipmaps(&vec![200u8; 256 * 256 * 4], 256, 256, true, 8);
+        assert_eq!(img.texture_descriptor.mip_level_count, 9);
     }
 }
