@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use i18n::I18nStore;
-pub use state::{ActiveDrawer, StageViewportRect, UiAction, UiState, ViewMode};
+pub use state::{ActiveDrawer, StageViewportRect, UiAction, UiPortraitCache, UiState, ViewMode};
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CaptureUiPass;

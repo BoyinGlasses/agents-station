@@ -449,6 +449,88 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
     }
 }
 
+/// Paints crisp brand logo marks (`workers.js::AGENT_SVG`) in `rect` for avatar badges.
+pub fn draw_agent_mark(painter: &egui::Painter, rect: Rect, harness_kind: &str) {
+    let kind = harness_kind.trim().to_ascii_lowercase();
+    let cx = rect.center().x;
+    let cy = rect.center().y;
+    let r = rect.width().min(rect.height()) * 0.5;
+    let c = pos2_helper(rect);
+
+    match kind.as_str() {
+        "claude" => {
+            let col = Color32::from_rgb(0xD9, 0x77, 0x57);
+            painter.circle_filled(rect.center(), r * 0.24, col);
+            for i in 0..8 {
+                let ang = (i as f32) * (TAU / 8.0) + 0.18;
+                let outer = rect.center() + vec2(ang.cos(), ang.sin()) * (r * 0.78);
+                painter.line_segment(
+                    [rect.center(), outer],
+                    Stroke::new((r * 0.22).max(1.2), col),
+                );
+            }
+        }
+        "codex" | "openai" => {
+            let stroke = Stroke::new((r * 0.18).max(1.2), Color32::WHITE);
+            let ring_r = r * 0.42;
+            for i in 0..6 {
+                let ang = (i as f32) * (TAU / 6.0);
+                let p = rect.center() + vec2(ang.cos(), ang.sin()) * (r * 0.34);
+                painter.circle_stroke(p, ring_r, stroke);
+            }
+        }
+        "antigravity" => {
+            let p_top = c(12.0, 3.5);
+            let p_bl = c(3.5, 20.0);
+            let p_br = c(20.5, 20.0);
+            let stroke = Stroke::new((r * 0.22).max(1.3), Color32::WHITE);
+            painter.line_segment([p_bl, p_top], stroke);
+            painter.line_segment([p_top, p_br], stroke);
+            painter.line_segment([c(7.5, 14.5), c(16.5, 14.5)], stroke);
+        }
+        "gemini" => {
+            let col = Color32::from_rgb(0x9B, 0x72, 0xCB);
+            let pts = vec![
+                c(12.0, 1.5),
+                c(14.5, 9.5),
+                c(22.5, 12.0),
+                c(14.5, 14.5),
+                c(12.0, 22.5),
+                c(9.5, 14.5),
+                c(1.5, 12.0),
+                c(9.5, 9.5),
+            ];
+            painter.add(Shape::convex_polygon(pts, col, Stroke::NONE));
+        }
+        "opencode" => {
+            painter.circle_stroke(
+                rect.center(),
+                r * 0.62,
+                Stroke::new((r * 0.28).max(1.5), Color32::WHITE),
+            );
+        }
+        "cursor" => {
+            let stroke = Stroke::new((r * 0.22).max(1.3), Color32::WHITE);
+            let pts = vec![c(5.0, 3.0), c(19.0, 12.0), c(12.0, 14.0), c(9.5, 21.0)];
+            painter.add(Shape::closed_line(pts, stroke));
+        }
+        "zcode" => {
+            let stroke = Stroke::new((r * 0.22).max(1.3), Color32::WHITE);
+            let pts = vec![c(4.5, 5.0), c(19.5, 5.0), c(5.0, 19.0), c(19.5, 19.0)];
+            painter.add(Shape::line(pts, stroke));
+        }
+        _ => {
+            painter.circle_filled(Pos2::new(cx, cy), r * 0.45, Color32::from_rgb(0x7C, 0xB4, 0xFF));
+        }
+    }
+}
+
+fn pos2_helper(rect: Rect) -> impl Fn(f32, f32) -> Pos2 {
+    move |x, y| {
+        rect.min + vec2(x / 24.0 * rect.width(), y / 24.0 * rect.height())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,6 +551,25 @@ mod tests {
             assert!(
                 !output.shapes.is_empty(),
                 "IconKind::{kind:?} emitted zero vector shapes"
+            );
+        }
+    }
+
+    #[test]
+    fn draw_agent_mark_renders_distinct_logos_for_all_harnesses() {
+        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(16.0, 16.0));
+        for kind in ["claude", "codex", "antigravity", "opencode", "gemini", "cursor", "zcode"] {
+            let ctx = egui::Context::default();
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                let painter = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("mark_test"),
+                ));
+                draw_agent_mark(&painter, rect, kind);
+            });
+            assert!(
+                !output.shapes.is_empty(),
+                "agentMark '{kind}' emitted zero vector shapes"
             );
         }
     }

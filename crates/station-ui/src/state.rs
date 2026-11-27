@@ -114,6 +114,14 @@ pub enum CacheWarmth {
     Cold,
 }
 
+/// Registered `egui::TextureId`s backed by Layer-3 `PortraitStudio` offscreen renders.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct UiPortraitCache {
+    pub headshots: HashMap<String, egui::TextureId>,
+    pub pixar_card: Option<egui::TextureId>,
+    pub toy_card: Option<egui::TextureId>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SessionCard {
     pub id: String,
@@ -134,6 +142,9 @@ pub struct SessionCard {
     pub desk: usize,
     pub cost_usd: f64,
     pub tokens: u64,
+    pub ram_mb: Option<u32>,
+    pub activity_bars: [f32; 15],
+    pub whereabouts: Option<String>,
     pub pinned: bool,
     pub age_label: String,
     pub ctx_pct: f32,
@@ -1181,6 +1192,7 @@ pub struct UiState {
     pub mac_drawer: MacDrawerState,
     pub ai_accounts: AiAccountsState,
     pub phone_modal: PhoneModalState,
+    pub portraits: UiPortraitCache,
     pub pending_actions: Vec<UiAction>,
     next_toast_id: u64,
 }
@@ -1318,6 +1330,7 @@ impl UiState {
             mac_drawer: MacDrawerState::default(),
             ai_accounts: AiAccountsState::default(),
             phone_modal: PhoneModalState::default(),
+            portraits: UiPortraitCache::default(),
             pending_actions: Vec::new(),
             next_toast_id: 1,
         }
@@ -1367,6 +1380,9 @@ impl UiState {
                     desk: 0,
                     cost_usd: 1.42,
                     tokens: 84_200,
+                    ram_mb: Some(186),
+                    activity_bars: [0.1, 0.2, 0.0, 0.4, 0.6, 0.3, 0.8, 1.0, 0.7, 0.5, 0.9, 0.6, 0.4, 0.8, 0.9],
+                    whereabouts: None,
                     pinned: true,
                     age_label: "2m".to_owned(),
                     ctx_pct: 0.42,
@@ -1395,6 +1411,9 @@ impl UiState {
                     desk: 1,
                     cost_usd: 0.68,
                     tokens: 41_900,
+                    ram_mb: Some(124),
+                    activity_bars: [0.0, 0.0, 0.3, 0.5, 0.2, 0.4, 0.7, 0.5, 0.3, 0.6, 0.2, 0.8, 0.4, 0.1, 0.0],
+                    whereabouts: None,
                     pinned: false,
                     age_label: "1m".to_owned(),
                     ctx_pct: 0.66,
@@ -1419,6 +1438,9 @@ impl UiState {
                     desk: 2,
                     cost_usd: 0.34,
                     tokens: 52_100,
+                    ram_mb: Some(152),
+                    activity_bars: [0.2, 0.3, 0.3, 0.1, 0.4, 0.5, 0.6, 0.8, 0.7, 0.9, 0.5, 0.4, 0.6, 0.7, 1.0],
+                    whereabouts: None,
                     pinned: false,
                     age_label: "4m".to_owned(),
                     ctx_pct: 0.28,
@@ -1443,6 +1465,9 @@ impl UiState {
                     desk: 3,
                     cost_usd: 0.19,
                     tokens: 18_400,
+                    ram_mb: Some(68),
+                    activity_bars: [0.4, 0.2, 0.1, 0.0, 0.2, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    whereabouts: None,
                     pinned: false,
                     age_label: "9m".to_owned(),
                     ctx_pct: 0.14,
@@ -1857,6 +1882,7 @@ impl UiState {
                 lan_ip: Some("192.168.1.42".to_owned()),
                 ..Default::default()
             },
+            portraits: UiPortraitCache::default(),
             pending_actions: Vec::new(),
             next_toast_id: 1,
         }
