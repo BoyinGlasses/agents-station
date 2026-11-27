@@ -15,4 +15,5 @@ station-canvas2d = { path = "../station-canvas2d" }
 station-core = { path = "../station-core" }
 station-launcher = { path = "../station-launcher" }
 ttf-parser.workspace = true
+unicode-normalization.workspace = true
 woff2-patched = "0.4"

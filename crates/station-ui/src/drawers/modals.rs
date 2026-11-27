@@ -1,5 +1,5 @@
 use crate::i18n::I18nStore;
-use crate::state::{ActiveDrawer, GpuPrefUi, PhoneTab, UiAction, UiState, WrappedSummaryUi};
+use crate::state::{ActiveDrawer, PhoneTab, UiAction, UiState, WrappedSummaryUi};
 use crate::theme::{
     ACCENT, ACCENT_HI, AMBER, BG, BLUE, CARD, CARD_2, FAINT, GREEN, INK, LINE, LINE_2, MUTED, RED,
     SIDE, heading_bold, status_dot,
@@ -7,7 +7,6 @@ use crate::theme::{
 use bevy_egui::egui::{
     self, Align, Color32, CornerRadius, Margin, RichText, Stroke, TextureFilter, TextureOptions, vec2,
 };
-use station_3d::{BackdropKind, ChibiLook, OfficeLayout};
 use std::net::Ipv4Addr;
 
 const TIMELAPSE_TOTAL_SEC: u32 = 15;
@@ -982,110 +981,7 @@ pub fn draw_settings_modal(ctx: &egui::Context, state: &mut UiState, i18n: &I18n
         )
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
-                // Language
-                ui.label(heading_bold(i18n.tr("settings.language"), 11.5).color(INK));
-                ui.horizontal(|ui| {
-                    for (idx, (code, key)) in [
-                        ("en", "station.langNames.en"),
-                        ("vi", "station.langNames.vi"),
-                        ("th", "station.langNames.th"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        ui.push_id(("lang", idx), |ui| {
-                            if ui.selectable_label(i18n.lang == code, i18n.tr(key)).clicked() {
-                                state.push_action(UiAction::SetLang(code.to_owned()));
-                            }
-                        });
-                    }
-                });
-
-                ui.add_space(8.0);
-                ui.label(heading_bold(i18n.tr("ui.topBar.office"), 11.5).color(INK));
-                ui.horizontal(|ui| {
-                    for (idx, (key, lay)) in [
-                        ("settings.layouts.cozy.name", OfficeLayout::Cozy),
-                        ("settings.layouts.pro.name", OfficeLayout::Pro),
-                        ("settings.layouts.hq.name", OfficeLayout::Hq),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        ui.push_id(("lay", idx), |ui| {
-                            if ui.selectable_label(state.layout == lay, i18n.tr(key)).clicked() {
-                                state.layout = lay;
-                                state.push_action(UiAction::SwitchLayout(lay));
-                            }
-                        });
-                    }
-                });
-
-                ui.add_space(6.0);
-                ui.label(heading_bold(i18n.tr("ui.topBar.scenery"), 11.5).color(INK));
-                ui.horizontal(|ui| {
-                    for (idx, (key, bk)) in [
-                        ("ui.topBar.scenes.city", BackdropKind::City),
-                        ("ui.topBar.scenes.country", BackdropKind::Countryside),
-                        ("ui.topBar.scenes.beach", BackdropKind::Beach),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        ui.push_id(("bk", idx), |ui| {
-                            if ui.selectable_label(state.backdrop == bk, i18n.tr(key)).clicked() {
-                                state.backdrop = bk;
-                                state.push_action(UiAction::SwitchBackdrop(bk));
-                            }
-                        });
-                    }
-                });
-
-                ui.add_space(6.0);
-                ui.label(heading_bold(i18n.tr("ui.topBar.characters"), 11.5).color(INK));
-                ui.horizontal(|ui| {
-                    for (idx, (key, lk)) in [
-                        ("ui.topBar.toy", ChibiLook::Toy),
-                        ("ui.topBar.pixar", ChibiLook::Pixar),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        ui.push_id(("look", idx), |ui| {
-                            if ui.selectable_label(state.chibi_look == lk, i18n.tr(key)).clicked() {
-                                state.chibi_look = lk;
-                                state.push_action(UiAction::SetChibiLook(lk));
-                            }
-                        });
-                    }
-                });
-
-                ui.add_space(8.0);
-                ui.label(heading_bold(i18n.tr("station.gpu"), 11.5).color(INK));
-                ui.horizontal(|ui| {
-                    for (idx, (pref, key)) in [
-                        (GpuPrefUi::Auto, "station.gpuOpt.auto"),
-                        (GpuPrefUi::Integrated, "station.gpuOpt.integrated"),
-                        (GpuPrefUi::Discrete, "station.gpuOpt.discrete"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        ui.push_id(("gpu", idx), |ui| {
-                            if ui.selectable_label(state.gpu_pref == pref, i18n.tr(key)).clicked() {
-                                state.gpu_pref = pref;
-                                state.push_action(UiAction::SetGpuPref(pref));
-                            }
-                        });
-                    }
-                });
-
-                ui.add_space(8.0);
-                if ui.checkbox(&mut state.sound_on, i18n.tr("ui.topBar.toggles.sound")).changed() {
-                    state.push_action(UiAction::SetSound(state.sound_on));
-                }
-                ui.checkbox(&mut state.streamer_mode, i18n.tr("ui.topBar.toggles.stream"));
-                ui.checkbox(&mut state.auto_close_tray, i18n.tr("station.closeToTray"));
+                crate::shell::topbar::draw_settings_content(ui, state, i18n);
             });
         });
 

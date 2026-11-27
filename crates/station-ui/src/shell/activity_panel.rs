@@ -158,6 +158,25 @@ fn draw_activity_contents(
                 {
                     state.toggle_drawer(ActiveDrawer::Wrapped);
                 }
+
+                if state.waited_today_mins > 0 {
+                    ui.add_space(6.0);
+                    let wait_str = format!("{}m", state.waited_today_mins);
+                    let wait_label =
+                        i18n.tr_vars("timeline.waitToday", &[("time", wait_str.as_str())]);
+                    egui::Frame::NONE
+                        .fill(AMBER_SOFT)
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(9, 5))
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            Color32::from_rgba_unmultiplied(0xF2, 0xB5, 0x44, 110),
+                        ))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new(wait_label).size(10.5).color(AMBER));
+                        });
+                }
                 ui.add_space(8.0);
 
                 // [All | Attention] segmented filter
@@ -220,9 +239,37 @@ fn draw_activity_contents(
                         return;
                     }
 
-                    for ev in &entries {
-                        draw_feed_card(ui, ev, state.streamer_mode, i18n, panel_width);
+                    // Group consecutive non-alert same-agent + same-kind entries into `.group_card`
+                    let mut idx = 0;
+                    while idx < entries.len() {
+                        let ev = &entries[idx];
+                        let is_alert = ev.attention || ev.level == "err" || ev.level == "warn";
+                        let mut count = 1usize;
+                        if !is_alert {
+                            while idx + count < entries.len() {
+                                let next = &entries[idx + count];
+                                let next_alert =
+                                    next.attention || next.level == "err" || next.level == "warn";
+                                if next_alert || next.agent != ev.agent || next.kind != ev.kind {
+                                    break;
+                                }
+                                count += 1;
+                            }
+                        }
+                        if let Some(target_sid) = draw_feed_card(
+                            ui,
+                            ev,
+                            count,
+                            state.streamer_mode,
+                            i18n,
+                            panel_width,
+                            &state.sessions,
+                        ) {
+                            state.selected_session = Some(target_sid);
+                            state.active_drawer = ActiveDrawer::Session;
+                        }
                         ui.add_space(6.0);
+                        idx += count;
                     }
                 });
         });
@@ -510,10 +557,13 @@ fn draw_type_chips(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
 fn draw_feed_card(
     ui: &mut egui::Ui,
     ev: &FeedEntry,
+    group_count: usize,
     streamer_mode: bool,
     i18n: &I18nStore,
     panel_width: f32,
-) {
+    sessions: &[crate::state::SessionCard],
+) -> Option<String> {
+    let mut click_session: Option<String> = None;
     let (card_fill, card_stroke) = if ev.level == "err" {
         (
             RED_SOFT,
@@ -537,13 +587,24 @@ fn draw_feed_card(
         .show(ui, |ui| {
             ui.set_width(card_inner_w);
             ui.set_max_width(card_inner_w);
-            // Header row: agent dot + bold name + monospace time
+            // Header row: agent dot + bold name + optional xN group pill + monospace time
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (d, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
                 ui.painter()
                     .circle_filled(d.center(), 3.6, agent_dot_color(&ev.agent));
-                ui.label(heading_bold(clip_chars(&ev.agent, 20), 12.0));
+                ui.label(heading_bold(clip_chars(&ev.agent, 18), 12.0));
+                if group_count > 1 {
+                    egui::Frame::NONE
+                        .fill(CARD_3)
+                        .corner_radius(CornerRadius::same(99))
+                        .inner_margin(Margin::symmetric(5, 1))
+                        .show(ui, |ui| {
+                            ui.label(
+                                heading_bold(format!("×{group_count}"), 9.5).color(MUTED),
+                            );
+                        });
+                }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(&ev.ts_label)
@@ -569,7 +630,14 @@ fn draw_feed_card(
                 );
 
                 let msg = if streamer_mode {
-                    i18n.tr("station.streamerRedacted")
+                    match ev.kind.as_str() {
+                        "cmd" => i18n.tr("ui.activityPanel.cmd"),
+                        "edit" => i18n.tr("ui.activityPanel.edit"),
+                        "read" => i18n.tr("ui.activityPanel.read"),
+                        "web" => i18n.tr("ui.activityPanel.web"),
+                        "agent" => i18n.tr("ui.activityPanel.agent"),
+                        _ => i18n.tr("station.streamerRedacted"),
+                    }
                 } else {
                     ev.message.clone()
                 };
@@ -584,6 +652,29 @@ fn draw_feed_card(
                     },
                 );
             });
+
+            if ev.attention || ev.level == "err" || ev.level == "warn" {
+                ui.add_space(6.0);
+                let cta_key = if ev.level == "err" {
+                    "activity.seeError"
+                } else {
+                    "activity.openToApprove"
+                };
+                let btn = egui::Button::new(heading_bold(i18n.tr(cta_key), 10.5).color(INK))
+                    .fill(CARD_2)
+                    .stroke(Stroke::new(1.0_f32, LINE_2))
+                    .corner_radius(CornerRadius::same(7));
+                if ui.add(btn).clicked() {
+                    click_session = sessions
+                        .iter()
+                        .find(|s| {
+                            s.agent.eq_ignore_ascii_case(&ev.agent)
+                                || s.project.eq_ignore_ascii_case(&ev.agent)
+                        })
+                        .or_else(|| sessions.first())
+                        .map(|s| s.id.clone());
+                }
+            }
         });
 
     if resp.response.hovered() && ev.level != "err" && ev.level != "warn" {
@@ -594,6 +685,7 @@ fn draw_feed_card(
             StrokeKind::Inside,
         );
     }
+    click_session
 }
 
 fn feed_icon_style(ev: &FeedEntry) -> (Color32, Color32, IconKind) {

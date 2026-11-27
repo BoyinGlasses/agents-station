@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use station_3d::{BackdropKind, CameraPreset, ChibiLook, OfficeLayout};
+use station_3d::{BackdropKind, CameraPreset, ChibiLook, EffectiveQuality, OfficeLayout, QualityTier};
 use station_launcher::HarnessStatus;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -816,6 +816,90 @@ pub enum ClipShape {
     Tall,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct CsgtStopUi {
+    pub step_index: u8,
+    pub offence_code: String,
+    pub law_clause: String,
+    pub fine_min_k: u32,
+    pub fine_max_k: u32,
+    pub points_deducted: u8,
+    pub alcohol_mg: f32,
+    pub impound_days: u8,
+    pub plate: String,
+    pub rider_name: String,
+    pub officer_name: String,
+    pub impounded_count: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TimelineRange {
+    #[default]
+    OneHour,
+    ThreeHours,
+    Today,
+    Yesterday,
+}
+
+impl TimelineRange {
+    pub fn api_str(self) -> &'static str {
+        match self {
+            Self::OneHour => "1h",
+            Self::ThreeHours => "3h",
+            Self::Today => "today",
+            Self::Yesterday => "yesterday",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TimelineSpanRow {
+    pub session_id: String,
+    pub parent_session_id: Option<String>,
+    pub project: String,
+    pub agent: String,
+    pub tool: String,
+    pub kind: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+}
+
+impl TimelineSpanRow {
+    pub fn mock(
+        session_id: &str,
+        project: &str,
+        tool: &str,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> Self {
+        Self {
+            session_id: session_id.to_owned(),
+            parent_session_id: None,
+            project: project.to_owned(),
+            agent: "claude".to_owned(),
+            tool: tool.to_owned(),
+            kind: normalize_feed_kind(tool).to_owned(),
+            start_ms,
+            end_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TimelineDrawerState {
+    pub range: TimelineRange,
+    pub loading: bool,
+    pub loaded_range: Option<TimelineRange>,
+    pub window_start_ms: i64,
+    pub window_end_ms: i64,
+    pub work_ms: u64,
+    pub wait_ms: u64,
+    pub turn_ms: u64,
+    pub prompts: usize,
+    pub spans: Vec<TimelineSpanRow>,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReplayRange {
     #[default]
@@ -880,6 +964,18 @@ pub enum UiAction {
     SetWeatherCity(String),
     SetSound(bool),
     SetGpuPref(GpuPrefUi),
+    SetQualityTier(QualityTier),
+    SetTimeMode(Option<bool>),
+    SetHolidayDecor(bool),
+    SetFollowAction(bool),
+    SetZoneChips(bool),
+    SetAutoCam(bool),
+    SetToolToasts(bool),
+    SetNotifyPerm(bool),
+    FocusTourProp(u8),
+    FetchTimeline(TimelineRange),
+    ReplaySeekTimestampMs(i64),
+    ExportTimelineCsv,
     TriggerFireDrill,
     SelectCameraPreset(CameraPreset),
     ZoomCamera(f32),
@@ -1194,6 +1290,22 @@ pub struct UiState {
     pub ai_accounts: AiAccountsState,
     pub phone_modal: PhoneModalState,
     pub portraits: UiPortraitCache,
+    pub quality_tier: QualityTier,
+    pub effective_quality: EffectiveQuality,
+    pub holiday_decor: bool,
+    pub follow_action: bool,
+    pub time_mode_override: Option<bool>,
+    pub auto_cam: bool,
+    pub show_tool_toasts: bool,
+    pub notify_perm: bool,
+    pub resting_collapsed: bool,
+    pub guided_tour_active: bool,
+    pub guided_tour_step: u8,
+    pub csgt_modal_open: bool,
+    pub csgt_stop: CsgtStopUi,
+    pub waited_today_mins: u32,
+    pub unseen_sessions: HashSet<String>,
+    pub timeline: TimelineDrawerState,
     pub pending_actions: Vec<UiAction>,
     next_toast_id: u64,
 }
@@ -1332,6 +1444,22 @@ impl UiState {
             ai_accounts: AiAccountsState::default(),
             phone_modal: PhoneModalState::default(),
             portraits: UiPortraitCache::default(),
+            quality_tier: QualityTier::Medium,
+            effective_quality: EffectiveQuality::Medium,
+            holiday_decor: true,
+            follow_action: false,
+            time_mode_override: None,
+            auto_cam: false,
+            show_tool_toasts: true,
+            notify_perm: true,
+            resting_collapsed: false,
+            guided_tour_active: false,
+            guided_tour_step: 0,
+            csgt_modal_open: false,
+            csgt_stop: CsgtStopUi::default(),
+            waited_today_mins: 0,
+            unseen_sessions: HashSet::new(),
+            timeline: TimelineDrawerState::default(),
             pending_actions: Vec::new(),
             next_toast_id: 1,
         }
@@ -1884,6 +2012,35 @@ impl UiState {
                 ..Default::default()
             },
             portraits: UiPortraitCache::default(),
+            quality_tier: QualityTier::Medium,
+            effective_quality: EffectiveQuality::Medium,
+            holiday_decor: true,
+            follow_action: false,
+            time_mode_override: None,
+            auto_cam: false,
+            show_tool_toasts: true,
+            notify_perm: true,
+            resting_collapsed: false,
+            guided_tour_active: false,
+            guided_tour_step: 0,
+            csgt_modal_open: false,
+            csgt_stop: CsgtStopUi {
+                step_index: 2,
+                offence_code: "noHelmet".to_owned(),
+                law_clause: "Art. 7 s. 2(h) Decree 168/2024".to_owned(),
+                fine_min_k: 400,
+                fine_max_k: 600,
+                points_deducted: 0,
+                alcohol_mg: 0.0,
+                impound_days: 0,
+                plate: "59X3-482.19".to_owned(),
+                rider_name: "Lê Minh Khoa".to_owned(),
+                officer_name: "Đại úy Nguyễn Văn Hùng".to_owned(),
+                impounded_count: 1,
+            },
+            waited_today_mins: 12,
+            unseen_sessions: HashSet::new(),
+            timeline: TimelineDrawerState::default(),
             pending_actions: Vec::new(),
             next_toast_id: 1,
         }

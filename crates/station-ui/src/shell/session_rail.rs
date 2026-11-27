@@ -171,7 +171,7 @@ pub fn draw_session_rail(
                             bottom: 12,
                         })
                         .show(ui, |ui| {
-                            let query = state.session_search.trim().to_ascii_lowercase();
+                            let query = crate::fold_search_key(state.session_search.trim());
                             let filter = state.session_filter_status.clone();
                             let sessions = state.sessions.clone();
 
@@ -184,11 +184,10 @@ pub fn draw_session_rail(
                                         return false;
                                     }
                                     if !query.is_empty() {
-                                        let hay = format!(
-                                            "{} {} {} {}",
-                                            s.project, s.agent, s.id, s.last_prompt
-                                        )
-                                        .to_ascii_lowercase();
+                                        let hay = crate::fold_search_key(&format!(
+                                            "{} {} {} {} {}",
+                                            s.project, s.dir, s.agent, s.id, s.last_prompt
+                                        ));
                                         if !hay.contains(&query) {
                                             return false;
                                         }
@@ -223,12 +222,20 @@ pub fn draw_session_rail(
                                     continue;
                                 }
 
-                                // Group header (.grp-btn)
+                                // Group header (.grp-btn; collapsible when status == "rest")
+                                let is_rest = group_status == "rest";
+                                let collapsed = is_rest && state.resting_collapsed;
                                 ui.add_space(6.0);
-                                ui.horizontal(|ui| {
+                                let hdr_resp = ui.horizontal(|ui| {
                                     ui.add_space(6.0);
+                                    let title_txt = if is_rest {
+                                        let chev = if collapsed { "▸" } else { "▾" };
+                                        format!("{chev} {}", i18n.tr(title_key).to_uppercase())
+                                    } else {
+                                        i18n.tr(title_key).to_uppercase()
+                                    };
                                     ui.label(
-                                        heading_bold(i18n.tr(title_key).to_uppercase(), 10.0)
+                                        heading_bold(title_txt, 10.0)
                                             .color(if is_wait { AMBER } else { FAINT }),
                                     );
                                     egui::Frame::NONE
@@ -242,14 +249,19 @@ pub fn draw_session_rail(
                                             );
                                         });
                                 });
+                                if is_rest && hdr_resp.response.interact(Sense::click()).clicked() {
+                                    state.resting_collapsed = !state.resting_collapsed;
+                                }
                                 ui.add_space(3.0);
 
-                                for sess in group_items {
-                                    draw_session_row(ui, sess, state, i18n);
-                                    if !sess.subagents.is_empty() {
-                                        draw_subagent_rows(ui, sess, state);
+                                if !collapsed {
+                                    for sess in group_items {
+                                        draw_session_row(ui, sess, state, i18n);
+                                        if !sess.subagents.is_empty() {
+                                            draw_subagent_rows(ui, sess, state);
+                                        }
+                                        ui.add_space(2.0);
                                     }
-                                    ui.add_space(2.0);
                                 }
                             }
                         });
@@ -347,6 +359,10 @@ fn draw_session_row(
                             heading_bold(clip_chars(&sess.project, 15), 12.5)
                                 .color(INK),
                         );
+                        if state.unseen_sessions.contains(&sess.id) {
+                            let (ud_r, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                            ui.painter().circle_filled(ud_r.center(), 3.0, GREEN);
+                        }
                         egui::Frame::NONE
                             .fill(BADGE_BG)
                             .corner_radius(CornerRadius::same(6))
@@ -458,6 +474,7 @@ fn draw_session_row(
         );
     }
     if interact.clicked() {
+        state.unseen_sessions.remove(&sess.id);
         state.selected_session = Some(sess.id.clone());
         state.active_drawer = ActiveDrawer::Session;
     }

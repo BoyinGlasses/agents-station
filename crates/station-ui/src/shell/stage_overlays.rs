@@ -51,6 +51,8 @@ pub fn draw_stage_overlays(
     draw_perm_stack(ctx, stage_rect, state, i18n);
     draw_place_card(ctx, stage_rect, state, i18n);
     draw_prop_hover_tip(ctx, stage_rect, state);
+    draw_csgt_chip_and_modal(ctx, stage_rect, state, i18n);
+    draw_guided_tour_overlay(ctx, stage_rect, state, i18n);
 
     if state.first_person {
         draw_first_person_hud(ctx, stage_rect, state, i18n);
@@ -1886,6 +1888,216 @@ fn photo_sep(ui: &mut egui::Ui) {
     ui.painter().rect_filled(rect, CornerRadius::ZERO, LINE_2);
 }
 
+const TOUR_KEYS: [&str; 8] = [
+    "lamp", "switch", "coffee", "printer", "cat", "bell", "person", "walk",
+];
+
+/// 8-step interactive onboarding spotlight overlay (`tips.*` keys).
+pub fn draw_guided_tour_overlay(
+    ctx: &egui::Context,
+    stage_rect: Rect,
+    state: &mut UiState,
+    i18n: &I18nStore,
+) {
+    if !state.guided_tour_active || stage_rect.width() < 240.0 {
+        return;
+    }
+    let idx = (state.guided_tour_step as usize).min(TOUR_KEYS.len() - 1);
+    let key = TOUR_KEYS[idx];
+    let step_num = (idx + 1).to_string();
+    let total_num = TOUR_KEYS.len().to_string();
+    let step_badge = i18n.tr_vars(
+        "tips.step",
+        &[("n", step_num.as_str()), ("total", total_num.as_str())],
+    );
+    let title = i18n.tr(&format!("tips.{key}.title"));
+    let body = i18n.tr(&format!("tips.{key}.text"));
+    let is_last = idx + 1 >= TOUR_KEYS.len();
+
+    egui::Area::new(egui::Id::new("station_guided_tour_card"))
+        .order(egui::Order::Foreground)
+        .fade_in(false)
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .fixed_pos(pos2(stage_rect.center().x, stage_rect.bottom() - 28.0))
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(glass_dark(240))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::symmetric(16, 12))
+                .stroke(Stroke::new(1.2_f32, ACCENT_LINE))
+                .show(ui, |ui| {
+                    ui.set_width(340.0);
+                    ui.horizontal(|ui| {
+                        ui.label(heading_bold(&title, 13.5).color(INK));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(&step_badge)
+                                    .font(FontId::new(10.5, FontFamily::Monospace))
+                                    .color(ACCENT_HI),
+                            );
+                        });
+                    });
+                    ui.add_space(5.0);
+                    ui.add(egui::Label::new(RichText::new(&body).size(11.5).color(MUTED)).wrap());
+                    ui.add_space(9.0);
+                    ui.horizontal(|ui| {
+                        let skip_btn = egui::Button::new(
+                            heading_bold(i18n.tr("tips.skip"), 11.0).color(MUTED),
+                        )
+                        .fill(CARD_2)
+                        .stroke(Stroke::new(1.0_f32, LINE_2))
+                        .corner_radius(CornerRadius::same(8));
+                        if ui.add(skip_btn).clicked() {
+                            state.guided_tour_active = false;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let next_key = if is_last { "tips.done" } else { "tips.next" };
+                            let next_btn = egui::Button::new(
+                                heading_bold(i18n.tr(next_key), 11.5).color(ON_ACCENT),
+                            )
+                            .fill(ACCENT)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(8));
+                            if ui.add(next_btn).clicked() {
+                                if is_last {
+                                    state.guided_tour_active = false;
+                                } else {
+                                    let next_step = (idx + 1) as u8;
+                                    state.guided_tour_step = next_step;
+                                    state.push_action(UiAction::FocusTourProp(next_step));
+                                }
+                            }
+                        });
+                    });
+                });
+        });
+}
+
+/// Floating CSGT status chip + *Biên bản* Decree 168/2024 modal viewer (`world.csgt.*`).
+pub fn draw_csgt_chip_and_modal(
+    ctx: &egui::Context,
+    stage_rect: Rect,
+    state: &mut UiState,
+    i18n: &I18nStore,
+) {
+    let show_chip = state.backdrop == station_3d::BackdropKind::City
+        || state.csgt_stop.step_index > 0
+        || state.csgt_modal_open;
+    if !show_chip || stage_rect.width() < 200.0 {
+        return;
+    }
+
+    let chip_sub = if state.csgt_stop.alcohol_mg > 0.0 {
+        i18n.tr("world.csgt.chipCheck")
+    } else if state.csgt_stop.step_index > 0 && !state.csgt_stop.plate.is_empty() {
+        i18n.tr("world.csgt.chipStop")
+    } else {
+        i18n.tr("world.csgt.chipIdle")
+    };
+    egui::Area::new(egui::Id::new("station_csgt_chip"))
+        .order(egui::Order::Middle)
+        .fade_in(false)
+        .fixed_pos(pos2(stage_rect.left() + 14.0, stage_rect.bottom() - 48.0))
+        .show(ctx, |ui| {
+            let chip_resp = egui::Frame::NONE
+                .fill(glass_dark(224))
+                .corner_radius(CornerRadius::same(99))
+                .inner_margin(Margin::symmetric(10, 5))
+                .stroke(Stroke::new(1.0_f32, AMBER))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let (d, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                        ui.painter().circle_filled(d.center(), 3.6, AMBER);
+                        ui.label(heading_bold(i18n.tr("world.csgt.chip"), 11.0).color(AMBER));
+                        ui.label(RichText::new(chip_sub).size(10.5).color(MUTED));
+                    });
+                })
+                .response
+                .interact(Sense::click());
+            if chip_resp.clicked() {
+                state.csgt_modal_open = !state.csgt_modal_open;
+            }
+        });
+
+    if !state.csgt_modal_open {
+        return;
+    }
+
+    let mut open = true;
+    egui::Window::new(heading_bold(i18n.tr("world.csgt.name"), 14.0).color(INK))
+        .id(egui::Id::new("station_csgt_bien_ban_modal"))
+        .open(&mut open)
+        .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .default_width(430.0)
+        .collapsible(false)
+        .resizable(false)
+        .frame(
+            egui::Frame::window(&ctx.style())
+                .fill(glass_dark(246))
+                .stroke(Stroke::new(1.2_f32, AMBER))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::symmetric(16, 14)),
+        )
+        .show(ctx, |ui| {
+            let s = &state.csgt_stop;
+            ui.label(heading_bold("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", 11.5).color(AMBER));
+            ui.label(heading_bold("BIÊN BẢN VI PHẠM HÀNH CHÍNH", 13.0).color(INK));
+            ui.add_space(6.0);
+
+            if s.plate.is_empty() && s.offence_code.is_empty() {
+                ui.label(RichText::new(i18n.tr("world.csgt.noStop")).size(11.5).color(MUTED));
+            } else {
+                ui.label(
+                    RichText::new(format!("{} — {} ({})", s.officer_name, s.rider_name, s.plate))
+                        .size(11.5)
+                        .color(INK),
+                );
+                let act_k = format!("world.csgt.act.{}", s.offence_code);
+                let act_txt = {
+                    let t = i18n.tr(&act_k);
+                    if t == act_k { s.offence_code.clone() } else { t }
+                };
+                ui.label(RichText::new(act_txt).size(11.5).color(MUTED));
+                if s.alcohol_mg > 0.0 {
+                    ui.label(
+                        RichText::new(format!("Alcohol: {:.2} mg/L", s.alcohol_mg))
+                            .size(11.0)
+                            .color(AMBER),
+                    );
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(i18n.tr_vars("world.csgt.law.basisText", &[("law", s.law_clause.as_str())]))
+                        .size(11.0)
+                        .color(INK),
+                );
+                let a = format!("{}000", s.fine_min_k);
+                let b = format!("{}000", s.fine_max_k);
+                ui.label(
+                    RichText::new(i18n.tr_vars("world.csgt.law.fineText", &[("a", a.as_str()), ("b", b.as_str())]))
+                        .size(11.0)
+                        .color(GREEN),
+                );
+                let pts = if s.points_deducted > 0 {
+                    let n = s.points_deducted.to_string();
+                    i18n.tr_vars("world.csgt.law.pts", &[("n", n.as_str())])
+                } else {
+                    i18n.tr("world.csgt.law.noPts")
+                };
+                ui.label(RichText::new(pts).size(11.0).color(MUTED));
+            }
+            ui.add_space(8.0);
+            ui.add(egui::Label::new(RichText::new(i18n.tr("world.csgt.foot")).size(10.0).color(MUTED)).wrap());
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(i18n.tr("world.csgt.mock")).size(10.0).color(AMBER)).wrap());
+        });
+
+    if !open {
+        state.csgt_modal_open = false;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2307,5 +2519,48 @@ mod tests {
         click_at(&ctx, fix_pos, |c| draw_perm_stack(c, stage, &mut state, &i18n));
         let acts = state.drain_actions();
         assert!(acts.iter().any(|a| matches!(a, UiAction::CiFix { id } if id == "ci-1")));
+    }
+
+    #[test]
+    fn guided_tour_advances_8_steps_and_csgt_chip_opens_bien_ban_modal() {
+        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let bundle = crate::fonts::load_font_bundle(&assets).expect("load_font_bundle");
+        let i18n = I18nStore::load_from_assets(&assets, "en");
+        let stage = Rect::from_min_size(pos2(300.0, 56.0), vec2(650.0, 664.0));
+        let ctx = egui::Context::default();
+        crate::install_egui_fonts(&ctx, &bundle);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw.clone(), |_| {});
+
+        let mut state = UiState::with_demo_seed(
+            station_3d::OfficeLayout::Pro,
+            station_3d::BackdropKind::City,
+            false,
+        );
+        state.guided_tour_active = true;
+        state.guided_tour_step = 0;
+
+        let _ = ctx.run(raw.clone(), |c| draw_stage_overlays(c, stage, &mut state, &i18n));
+        let out_tour = ctx.run(raw.clone(), |c| draw_stage_overlays(c, stage, &mut state, &i18n));
+        let next_pos = find_text_center(&out_tour.shapes, &i18n.tr("tips.next"))
+            .expect("expected Next button on tour card");
+        click_at(&ctx, next_pos, |c| draw_stage_overlays(c, stage, &mut state, &i18n));
+        assert_eq!(state.guided_tour_step, 1);
+        assert!(state.drain_actions().iter().any(|a| matches!(a, UiAction::FocusTourProp(1))));
+
+        // Click CSGT chip to open Biên bản modal
+        let out_chip = ctx.run(raw.clone(), |c| draw_stage_overlays(c, stage, &mut state, &i18n));
+        let chip_pos = find_text_center(&out_chip.shapes, &i18n.tr("world.csgt.chip"))
+            .expect("expected CSGT chip on City stage");
+        click_at(&ctx, chip_pos, |c| draw_stage_overlays(c, stage, &mut state, &i18n));
+        assert!(state.csgt_modal_open, "CSGT chip click must open Biên bản modal");
+
+        let _ = ctx.run(raw.clone(), |c| draw_stage_overlays(c, stage, &mut state, &i18n));
+        let out_modal = ctx.run(raw, |c| draw_stage_overlays(c, stage, &mut state, &i18n));
+        let texts = all_texts(&out_modal.shapes);
+        assert!(texts.iter().any(|t| t.contains("59X3-482.19")));
     }
 }

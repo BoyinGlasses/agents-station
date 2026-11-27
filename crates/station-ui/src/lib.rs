@@ -17,6 +17,27 @@ use std::sync::Arc;
 
 pub use i18n::I18nStore;
 pub use state::{ActiveDrawer, StageViewportRect, UiAction, UiPortraitCache, UiState, ViewMode};
+use unicode_normalization::UnicodeNormalization;
+
+/// Folds Vietnamese & Unicode text for accent-insensitive search (`đ/Đ -> d` + NFD strip + lowercase).
+pub fn fold_search_key(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            'đ' | 'Đ' => out.push('d'),
+            other => {
+                for decomp in other.nfd() {
+                    if !unicode_normalization::char::is_combining_mark(decomp) {
+                        for lc in decomp.to_lowercase() {
+                            out.push(lc);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CaptureUiPass;

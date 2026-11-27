@@ -1,7 +1,10 @@
 use crate::i18n::I18nStore;
 use crate::icons::{self, IconKind};
 use crate::shell::ShellLayout;
-use crate::state::{ActiveDrawer, GpuPrefUi, TopBarPopover, UiAction, UiState, ViewMode};
+use crate::state::{
+    ActiveDrawer, AiAccountEntry, AiAccountsState, GpuPrefUi, TopBarPopover, UiAction, UiState,
+    ViewMode,
+};
 use crate::theme::{
     self, ACCENT_HI, AMBER, BAR, BLUE, CARD, CARD_2, CARD_3, FAINT, GREEN, INK, LINE, LINE_2,
     LOGO, MUTED, RED, SIDE, heading_bold,
@@ -10,7 +13,7 @@ use bevy_egui::egui::{
     self, Align, Color32, CornerRadius, FontFamily, FontId, Margin, Rect, RichText, Sense, Stroke,
     StrokeKind, vec2,
 };
-use station_3d::{BackdropKind, ChibiLook, OfficeLayout};
+use station_3d::{BackdropKind, ChibiLook, EffectiveQuality, OfficeLayout, QualityTier};
 use station_launcher::HarnessStatus;
 
 const ACCENT_SOFT: Color32 = Color32::from_rgba_premultiplied(0x1F, 0x12, 0x0C, 33);
@@ -67,7 +70,7 @@ pub fn draw_topbar(
                     if narrow { 14.0 } else { 15.5 },
                 ));
 
-                // HH:MM clock chip
+                // HH:MM clock chip + weather chip
                 if !narrow {
                     draw_compact_chip(
                         ui,
@@ -78,9 +81,30 @@ pub fn draw_topbar(
                             .font(FontId::new(11.5, FontFamily::Monospace))
                             .color(MUTED),
                     );
+                    if !state.weather_city.is_empty() {
+                        let w_txt = format!("{}°C {}", state.weather_temp_c, state.weather_city);
+                        let w_tip = if state.weather_desc.is_empty() {
+                            i18n.tr("ui.topBar.weather")
+                        } else {
+                            format!("{}: {}", i18n.tr("ui.topBar.weather"), state.weather_desc)
+                        };
+                        if draw_clickable_compact_chip(
+                            ui,
+                            CARD,
+                            LINE,
+                            CornerRadius::same(7),
+                            RichText::new(w_txt).size(11.0).color(MUTED),
+                        )
+                        .on_hover_text(w_tip)
+                        .clicked()
+                        {
+                            state.settings_tab = 0;
+                            state.open_popover = Some(TopBarPopover::Settings);
+                        }
+                    }
                 }
 
-                // Optional DEMO / REPLAY chips
+                // Optional DEMO / .demo-more / REPLAY chips
                 if state.demo_running {
                     draw_compact_chip(
                         ui,
@@ -89,6 +113,20 @@ pub fn draw_topbar(
                         CornerRadius::same(99),
                         heading_bold(i18n.tr("station.demoChip"), 10.5).color(DEMO_INK),
                     );
+                    if !narrow
+                        && draw_clickable_compact_chip(
+                            ui,
+                            DEMO_BG,
+                            DEMO_BORDER,
+                            CornerRadius::same(99),
+                            heading_bold("+", 10.5).color(DEMO_INK),
+                        )
+                        .on_hover_text(i18n.tr("ui.topBar.settings"))
+                        .clicked()
+                    {
+                        state.settings_tab = 3;
+                        state.open_popover = Some(TopBarPopover::Settings);
+                    }
                 }
                 if state.replay_playing && !narrow {
                     draw_compact_chip(
@@ -198,6 +236,7 @@ pub fn draw_topbar(
         });
 
     draw_active_popover(ctx, state, i18n, layout.topbar_height);
+    draw_chat_peek_toast(ctx, state, layout.topbar_height);
 }
 
 fn toggle_popover(state: &mut UiState, target: TopBarPopover) {
@@ -215,6 +254,16 @@ fn draw_compact_chip(
     cr: CornerRadius,
     text: RichText,
 ) {
+    let _ = draw_clickable_compact_chip(ui, fill, border, cr, text);
+}
+
+fn draw_clickable_compact_chip(
+    ui: &mut egui::Ui,
+    fill: Color32,
+    border: Color32,
+    cr: CornerRadius,
+    text: RichText,
+) -> egui::Response {
     let galley = egui::WidgetText::from(text).into_galley(
         ui,
         Some(egui::TextWrapMode::Extend),
@@ -222,7 +271,7 @@ fn draw_compact_chip(
         egui::FontSelection::Default,
     );
     let size = vec2(galley.size().x + 16.0, 22.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     ui.painter()
         .rect(rect, cr, fill, Stroke::new(1.0_f32, border), StrokeKind::Inside);
     ui.painter().galley(
@@ -233,6 +282,7 @@ fn draw_compact_chip(
         galley,
         INK,
     );
+    resp
 }
 
 fn draw_view_switch(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
@@ -478,6 +528,29 @@ fn draw_ram_pill(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore, narro
         i18n.tr("ui.topBar.measuring")
     };
 
+    let mac_tip = if total > 0.0 {
+        let pressure = if state.mac_drawer.mem_pressure.is_empty() {
+            if pct >= 0.85 {
+                "warn"
+            } else {
+                "normal"
+            }
+        } else {
+            state.mac_drawer.mem_pressure.as_str()
+        };
+        format!(
+            "{:.1}/{:.1} GB · Swap {:.1}/{:.1} GB · {}\n{}",
+            state.sys.mem_used_gb,
+            total,
+            state.mac_drawer.swap_used_gb,
+            state.mac_drawer.swap_total_gb,
+            pressure,
+            i18n.tr("ui.topBar.macTitle"),
+        )
+    } else {
+        i18n.tr("ui.topBar.macTitle")
+    };
+
     if draw_metric_pill(
         ui,
         dot,
@@ -488,7 +561,7 @@ fn draw_ram_pill(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore, narro
         !narrow,
         active,
     )
-    .on_hover_text(i18n.tr("ui.topBar.macTitle"))
+    .on_hover_text(mac_tip)
     .clicked()
     {
         state.open_popover = None;
@@ -497,14 +570,14 @@ fn draw_ram_pill(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore, narro
 }
 
 fn draw_plan_pill(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore, narrow: bool) {
-    let pct = (state.burn.today_usd as f32 / 20.0).clamp(0.0, 1.0);
+    let quotas = ProviderQuotas::from_accounts(&state.ai_accounts);
+    let Some((pct_u8, win)) = compute_tightest_plan_pct(&quotas) else {
+        return;
+    };
+    let pct = (pct_u8 as f32 / 100.0).clamp(0.0, 1.0);
     let (dot, halo) = level_colors(pct);
     let active = state.open_popover == Some(TopBarPopover::Plan);
-    let val_text = if state.burn.today_usd > 0.0 {
-        format!("${:.2}", state.burn.today_usd)
-    } else {
-        i18n.tr("ui.topBar.reading")
-    };
+    let val_text = format!("{pct_u8}% {win}");
 
     if draw_metric_pill(
         ui,
@@ -735,9 +808,68 @@ fn draw_plan_popover(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
     });
 }
 
+fn draw_chat_peek_toast(ctx: &egui::Context, state: &mut UiState, topbar_height: f32) {
+    if state.unread_chat == 0
+        || state.active_drawer == ActiveDrawer::GroupChat
+        || state.open_popover.is_some()
+    {
+        return;
+    }
+    let Some(msg) = state
+        .chat
+        .iter()
+        .rev()
+        .find(|m| m.from != "you" && !m.recalled && !m.text.trim().is_empty())
+        .cloned()
+    else {
+        return;
+    };
+    egui::Area::new(egui::Id::new("station_chat_peek_toast"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::RIGHT_TOP, vec2(-148.0, topbar_height + 6.0))
+        .show(ctx, |ui| {
+            let resp = egui::Frame::NONE
+                .fill(POPOVER_BG)
+                .corner_radius(CornerRadius::same(11))
+                .inner_margin(Margin::symmetric(10, 7))
+                .stroke(Stroke::new(1.0_f32, ACCENT_LINE))
+                .show(ui, |ui| {
+                    ui.set_max_width(240.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        theme::status_dot(ui, RED, 3.5);
+                        ui.label(heading_bold(&msg.sender, 11.0).color(INK));
+                    });
+                    let preview: String = msg.text.chars().take(54).collect();
+                    let preview = if msg.text.chars().count() > 54 {
+                        format!("{preview}…")
+                    } else {
+                        preview
+                    };
+                    ui.label(RichText::new(preview).size(10.5).color(MUTED));
+                })
+                .response
+                .interact(Sense::click());
+            if resp.clicked() {
+                state.unread_chat = 0;
+                state.open_popover = None;
+                state.active_drawer = ActiveDrawer::GroupChat;
+            }
+        });
+}
+
 fn draw_settings_popover(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
     popover_header(ui, i18n.tr("ui.topBar.settings"), state, i18n);
+    egui::ScrollArea::vertical()
+        .id_salt("settings_popover_scroll")
+        .max_height(460.0)
+        .show(ui, |ui| {
+            draw_settings_content(ui, state, i18n);
+        });
+}
 
+/// Shared 4-tab Settings body used by both TopBar Settings popover and `Settings` modal drawer.
+pub fn draw_settings_content(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
     // 4 tabs matching SettingsPanel.tsx: Office | Characters | Display | More
     egui::Frame::NONE
         .fill(CARD)
@@ -872,6 +1004,13 @@ fn draw_settings_office_tab(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nS
             }
         }
     });
+
+    ui.add_space(10.0);
+    let mut holiday = state.holiday_decor;
+    if toggle_switch_row(ui, i18n.tr("ui.topBar.toggles.season"), &mut holiday) {
+        state.holiday_decor = holiday;
+        state.push_action(UiAction::SetHolidayDecor(holiday));
+    }
 }
 
 fn draw_settings_people_tab(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
@@ -935,6 +1074,93 @@ fn draw_settings_people_tab(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nS
 }
 
 fn draw_settings_display_tab(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
+    section_heading(ui, i18n.tr("settings.graphics"));
+    let tier_cards = [
+        (QualityTier::Auto, "settings.q.auto", "settings.qSub.auto"),
+        (QualityTier::High, "settings.q.high", "settings.qSub.high"),
+        (QualityTier::Medium, "settings.q.medium", "settings.qSub.medium"),
+        (QualityTier::Low, "settings.q.low", "settings.qSub.low"),
+    ];
+    for row in tier_cards.chunks(2) {
+        ui.columns(2, |cols| {
+            for (i, &(tier, name_k, sub_k)) in row.iter().enumerate() {
+                if choice_card(
+                    &mut cols[i],
+                    i18n.tr(name_k),
+                    i18n.tr(sub_k),
+                    state.quality_tier == tier,
+                )
+                .clicked()
+                {
+                    state.quality_tier = tier;
+                    state.effective_quality = match tier {
+                        QualityTier::High => EffectiveQuality::High,
+                        QualityTier::Low => EffectiveQuality::Low,
+                        QualityTier::Medium | QualityTier::Auto => EffectiveQuality::Medium,
+                    };
+                    state.push_action(UiAction::SetQualityTier(tier));
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+    let eff_lbl = match state.effective_quality {
+        EffectiveQuality::High => i18n.tr("settings.q.high"),
+        EffectiveQuality::Medium => i18n.tr("settings.q.medium"),
+        EffectiveQuality::Low => i18n.tr("settings.q.low"),
+    };
+    ui.label(
+        RichText::new(i18n.tr_vars("settings.qNow", &[("level", eff_lbl.as_str())]))
+            .size(10.5)
+            .color(MUTED),
+    );
+
+    ui.add_space(10.0);
+    section_heading(ui, i18n.tr("ui.topBar.time"));
+    ui.columns(3, |cols| {
+        for (i, (mode, name_k, sub_k)) in [
+            (None, "settings.times.auto.name", "settings.times.auto.sub"),
+            (Some(false), "settings.times.day.name", "settings.times.day.sub"),
+            (Some(true), "settings.times.night.name", "settings.times.night.sub"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if choice_card(
+                &mut cols[i],
+                i18n.tr(name_k),
+                i18n.tr(sub_k),
+                state.time_mode_override == mode,
+            )
+            .clicked()
+            {
+                state.time_mode_override = mode;
+                if let Some(force_night) = mode {
+                    state.night = force_night;
+                }
+                state.push_action(UiAction::SetTimeMode(mode));
+            }
+        }
+    });
+
+    ui.add_space(10.0);
+    let mut zones = state.show_zone_chips;
+    if toggle_switch_row(ui, i18n.tr("ui.topBar.toggles.zones"), &mut zones) {
+        state.show_zone_chips = zones;
+        state.push_action(UiAction::SetZoneChips(zones));
+    }
+    let follow_lbl = match i18n.lang.as_str() {
+        "vi" => "Theo dõi nhân vật được chọn",
+        "th" => "ติดตามตัวละครที่เลือก",
+        _ => "Follow selected character",
+    };
+    let mut follow = state.follow_action;
+    if toggle_switch_row(ui, follow_lbl.to_owned(), &mut follow) {
+        state.follow_action = follow;
+        state.push_action(UiAction::SetFollowAction(follow));
+    }
+
+    ui.add_space(8.0);
     section_heading(ui, i18n.tr("settings.language"));
     ui.columns(3, |cols| {
         for (i, (code, name_k)) in [
@@ -971,7 +1197,7 @@ fn draw_settings_display_tab(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18n
         }
     });
 
-    ui.add_space(10.0);
+    ui.add_space(8.0);
     toggle_switch_row(
         ui,
         i18n.tr("ui.topBar.toggles.stream"),
@@ -987,30 +1213,85 @@ fn draw_settings_more_tab(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nSto
         state.push_action(UiAction::SetSound(sound));
     }
     toggle_switch_row(ui, i18n.tr("station.closeToTray"), &mut state.auto_close_tray);
+    let mut auto_cam = state.auto_cam;
+    if toggle_switch_row(ui, i18n.tr("ui.topBar.toggles.autocam"), &mut auto_cam) {
+        state.auto_cam = auto_cam;
+        state.push_action(UiAction::SetAutoCam(auto_cam));
+    }
+    let toasts_lbl = match i18n.lang.as_str() {
+        "vi" => "Hiện thông báo công cụ",
+        "th" => "แสดงการแจ้งเตือนเครื่องมือ",
+        _ => "Tool activity toasts",
+    };
+    let mut tool_toasts = state.show_tool_toasts;
+    if toggle_switch_row(ui, toasts_lbl.to_owned(), &mut tool_toasts) {
+        state.show_tool_toasts = tool_toasts;
+        state.push_action(UiAction::SetToolToasts(tool_toasts));
+    }
+    let mut notify_perm = state.notify_perm;
+    if toggle_switch_row(ui, i18n.tr("ui.topBar.toggles.perm"), &mut notify_perm) {
+        state.notify_perm = notify_perm;
+        state.push_action(UiAction::SetNotifyPerm(notify_perm));
+    }
 
-    ui.add_space(10.0);
+    ui.add_space(8.0);
+    let action_btn = |ui: &mut egui::Ui, label: String, accent: bool| {
+        ui.add(
+            egui::Button::new(heading_bold(label, 12.0).color(if accent { ACCENT_HI } else { INK }))
+                .fill(if accent { ACCENT_SOFT } else { CARD_2 })
+                .stroke(Stroke::new(1.0_f32, if accent { ACCENT_LINE } else { LINE_2 }))
+                .corner_radius(CornerRadius::same(10))
+                .min_size(vec2(ui.available_width(), 32.0)),
+        )
+    };
+
+    if action_btn(ui, i18n.tr("tips.again"), false).clicked() {
+        state.guided_tour_active = true;
+        state.guided_tour_step = 0;
+        state.open_popover = None;
+        state.active_drawer = ActiveDrawer::None;
+        state.push_action(UiAction::FocusTourProp(0));
+    }
+    ui.add_space(5.0);
+
     let drill_label = match i18n.lang.as_str() {
         "vi" => "🔥 Diễn tập PCCC",
         "th" => "🔥 ซ้อมหนีไฟ",
         _ => "🔥 Fire drill",
     };
-    let drill_btn = egui::Button::new(heading_bold(drill_label, 12.0))
-        .fill(CARD_2)
-        .stroke(Stroke::new(1.0_f32, LINE_2))
-        .corner_radius(CornerRadius::same(10))
-        .min_size(vec2(ui.available_width(), 34.0));
-    if ui.add(drill_btn).clicked() {
+    if action_btn(ui, drill_label.to_owned(), false).clicked() {
         state.open_popover = None;
         state.push_action(UiAction::TriggerFireDrill);
     }
+    ui.add_space(5.0);
 
-    ui.add_space(6.0);
-    let tray_btn = egui::Button::new(heading_bold(i18n.tr("station.tray"), 12.0))
-        .fill(CARD_2)
-        .stroke(Stroke::new(1.0_f32, LINE_2))
-        .corner_radius(CornerRadius::same(10))
-        .min_size(vec2(ui.available_width(), 34.0));
-    if ui.add(tray_btn).clicked() {
+    let demo_lbl = if state.demo_running {
+        format!("● {} ({})", i18n.tr("station.demoChip"), i18n.tr("common.close"))
+    } else {
+        i18n.tr("station.demoChip")
+    };
+    if action_btn(ui, demo_lbl, state.demo_running).clicked() {
+        state.open_popover = None;
+        state.push_action(UiAction::ToggleDemo);
+    }
+    ui.add_space(5.0);
+
+    let csgt_lbl = format!("{} — {}", i18n.tr("world.csgt.chip"), i18n.tr("world.csgt.name"));
+    if action_btn(ui, csgt_lbl, false).clicked() {
+        state.open_popover = None;
+        state.csgt_modal_open = true;
+    }
+    ui.add_space(5.0);
+
+    let panel_lbl = format!("/panel — {}", i18n.tr("ui.topBar.view2d"));
+    if action_btn(ui, panel_lbl, false).clicked() {
+        state.open_popover = None;
+        state.view_mode = ViewMode::PanelCompact;
+        state.push_action(UiAction::SetViewMode(ViewMode::PanelCompact));
+    }
+    ui.add_space(5.0);
+
+    if action_btn(ui, i18n.tr("station.tray"), false).clicked() {
         state.open_popover = None;
         state.push_action(UiAction::MinimizeToTray);
     }
@@ -1084,4 +1365,115 @@ pub fn draw_launcher_inline(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nS
             state.toggle_drawer(ActiveDrawer::AddHarness);
         }
     });
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProviderQuotas {
+    pub claude_5h: Option<u8>,
+    pub claude_7d: Option<u8>,
+    pub codex_5h: Option<u8>,
+    pub codex_7d: Option<u8>,
+    pub ag_pct: Option<u8>,
+}
+
+impl ProviderQuotas {
+    pub fn from_accounts(accts: &AiAccountsState) -> Self {
+        fn pick_acct(list: &[AiAccountEntry]) -> Option<&AiAccountEntry> {
+            list.iter().find(|a| a.active).or_else(|| list.first())
+        }
+        fn round_pct(v: f32) -> u8 {
+            v.clamp(0.0, 100.0).round() as u8
+        }
+        fn extract_5h_7d(acct: Option<&AiAccountEntry>) -> (Option<u8>, Option<u8>) {
+            let Some(acct) = acct else {
+                return (None, None);
+            };
+            let mut w5h: Option<u8> = None;
+            let mut w7d: Option<u8> = None;
+            for w in &acct.windows {
+                let k = w.key.to_ascii_lowercase();
+                if k.contains("5h") || k.contains("five") {
+                    w5h = Some(w5h.unwrap_or(0).max(round_pct(w.pct)));
+                } else if k.contains("7d") || k.contains("week") {
+                    w7d = Some(w7d.unwrap_or(0).max(round_pct(w.pct)));
+                }
+            }
+            (w5h, w7d)
+        }
+
+        let (claude_5h, claude_7d) = extract_5h_7d(pick_acct(&accts.claude));
+        let (codex_5h, codex_7d) = extract_5h_7d(pick_acct(&accts.codex));
+        let ag_pct = pick_acct(&accts.ag)
+            .and_then(|a| a.windows.iter().map(|w| round_pct(w.pct)).max());
+
+        Self {
+            claude_5h,
+            claude_7d,
+            codex_5h,
+            codex_7d,
+            ag_pct,
+        }
+    }
+}
+
+/// Returns `(tightest_pct, window_label)` across configured provider quota windows.
+pub fn compute_tightest_plan_pct(q: &ProviderQuotas) -> Option<(u8, &'static str)> {
+    [
+        q.claude_5h.map(|p| (p, "5h")),
+        q.claude_7d.map(|p| (p, "7d")),
+        q.codex_5h.map(|p| (p, "5h")),
+        q.codex_7d.map(|p| (p, "7d")),
+        q.ag_pct.map(|p| (p, "AG")),
+    ]
+    .into_iter()
+    .flatten()
+    .max_by_key(|(pct, _)| *pct)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_pill_uses_real_quota_not_usd_and_settings_defaults_to_medium() {
+        assert_eq!(compute_tightest_plan_pct(&ProviderQuotas::default()), None);
+        let q = ProviderQuotas {
+            claude_5h: Some(42),
+            claude_7d: Some(81),
+            ..Default::default()
+        };
+        assert_eq!(compute_tightest_plan_pct(&q), Some((81, "7d")));
+        assert_eq!(
+            UiState::default().quality_tier,
+            station_3d::QualityTier::Medium
+        );
+        let demo = UiState::with_demo_seed(OfficeLayout::Pro, BackdropKind::City, false);
+        assert_eq!(
+            compute_tightest_plan_pct(&ProviderQuotas::from_accounts(&demo.ai_accounts)),
+            Some((41, "7d"))
+        );
+    }
+
+    #[test]
+    fn settings_content_renders_all_four_tabs_without_panicking() {
+        let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let bundle = crate::fonts::load_font_bundle(&assets).expect("load_font_bundle");
+        let i18n = I18nStore::load_from_assets(&assets, "en");
+        let ctx = egui::Context::default();
+        crate::install_egui_fonts(&ctx, &bundle);
+        let mut state = UiState::with_demo_seed(OfficeLayout::Pro, BackdropKind::City, false);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+            ..Default::default()
+        };
+        for tab in 0..4u8 {
+            state.settings_tab = tab;
+            let out = ctx.run(raw.clone(), |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    draw_settings_content(ui, &mut state, &i18n);
+                });
+            });
+            assert!(!out.shapes.is_empty(), "settings tab {tab} rendered empty");
+        }
+    }
 }
