@@ -45,6 +45,15 @@ pub struct WorldPalette {
     floor_tile_vram_bytes: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum MaterialFinish {
+    #[default]
+    Standard,
+    Hair { toy: bool },
+    Skin { toy: bool },
+    Cloth,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct MaterialKey {
     r: u8,
@@ -56,6 +65,7 @@ struct MaterialKey {
     emissive: bool,
     unlit: bool,
     double_sided: bool,
+    finish: MaterialFinish,
 }
 
 pub fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
@@ -236,25 +246,96 @@ impl WorldPalette {
         metallic: f32,
         double_sided: bool,
     ) -> Handle<StandardMaterial> {
+        self.mat_rgb_finish(
+            assets,
+            r,
+            g,
+            b,
+            roughness,
+            metallic,
+            double_sided,
+            MaterialFinish::Standard,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn mat_finish(
+        &mut self,
+        assets: &mut Assets<StandardMaterial>,
+        hex: &str,
+        roughness: f32,
+        metallic: f32,
+        double_sided: bool,
+        finish: MaterialFinish,
+    ) -> Handle<StandardMaterial> {
+        let (r, g, b) = parse_hex_rgb(hex);
+        self.mat_rgb_finish(assets, r, g, b, roughness, metallic, double_sided, finish)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn mat_rgb_finish(
+        &mut self,
+        assets: &mut Assets<StandardMaterial>,
+        r: u8,
+        g: u8,
+        b: u8,
+        roughness: f32,
+        metallic: f32,
+        double_sided: bool,
+        finish: MaterialFinish,
+    ) -> Handle<StandardMaterial> {
+        let eff_metal = match finish {
+            MaterialFinish::Hair { .. } => 0.0,
+            _ => metallic.clamp(0.0, 1.0),
+        };
         let key = MaterialKey {
             r,
             g,
             b,
             a: 255,
             rough_q: (roughness.clamp(0.0, 1.0) * 100.0).round() as u8,
-            metal_q: (metallic.clamp(0.0, 1.0) * 100.0).round() as u8,
+            metal_q: (eff_metal * 100.0).round() as u8,
             emissive: false,
             unlit: false,
             double_sided,
+            finish,
         };
         if let Some(h) = self.materials.get(&key) {
             return h.clone();
         }
+        let (clearcoat, clearcoat_perceptual_roughness, reflectance, specular_tint, emissive) =
+            match finish {
+                MaterialFinish::Standard => (0.0, 0.5, 0.5, Color::WHITE, LinearRgba::NONE),
+                MaterialFinish::Hair { toy } => (
+                    if toy { 0.15 } else { 0.35 },
+                    0.45,
+                    0.55,
+                    Color::WHITE,
+                    LinearRgba::NONE,
+                ),
+                MaterialFinish::Skin { toy } => (
+                    if toy { 0.12 } else { 0.0 },
+                    0.60,
+                    0.42,
+                    Color::srgb_u8(255, 201, 181),
+                    LinearRgba::new(0.022, 0.011, 0.007, 1.0),
+                ),
+                MaterialFinish::Cloth => (0.0, 0.5, 0.22, Color::srgb(0.95, 0.95, 0.98), LinearRgba::NONE),
+            };
         let h = assets.add(StandardMaterial {
             base_color: Color::srgb_u8(r, g, b),
+            emissive,
             perceptual_roughness: roughness.clamp(0.05, 1.0),
-            metallic: metallic.clamp(0.0, 1.0),
-            cull_mode: if double_sided { None } else { Some(bevy::render::render_resource::Face::Back) },
+            metallic: eff_metal,
+            reflectance,
+            specular_tint,
+            clearcoat,
+            clearcoat_perceptual_roughness,
+            cull_mode: if double_sided {
+                None
+            } else {
+                Some(bevy::render::render_resource::Face::Back)
+            },
             double_sided,
             ..default()
         });
@@ -278,6 +359,7 @@ impl WorldPalette {
             emissive: false,
             unlit: true,
             double_sided: false,
+            finish: MaterialFinish::Standard,
         };
         if let Some(h) = self.materials.get(&key) {
             return h.clone();
@@ -310,6 +392,7 @@ impl WorldPalette {
             emissive: false,
             unlit,
             double_sided: false,
+            finish: MaterialFinish::Standard,
         };
         if let Some(h) = self.materials.get(&key) {
             return h.clone();
@@ -351,6 +434,7 @@ impl WorldPalette {
             emissive: false,
             unlit: false,
             double_sided: true,
+            finish: MaterialFinish::Standard,
         };
         if let Some(h) = self.materials.get(&key) {
             return h.clone();
@@ -387,6 +471,7 @@ impl WorldPalette {
             emissive: false,
             unlit: false,
             double_sided: true,
+            finish: MaterialFinish::Standard,
         };
         if let Some(h) = self.materials.get(&key) {
             return h.clone();
@@ -421,6 +506,7 @@ impl WorldPalette {
             emissive: true,
             unlit: false,
             double_sided: false,
+            finish: MaterialFinish::Standard,
         };
         if let Some(h) = self.materials.get(&key) {
             return h.clone();
