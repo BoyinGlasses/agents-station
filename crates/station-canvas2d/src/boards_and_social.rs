@@ -202,6 +202,47 @@ pub struct DutyBoardInput {
     pub owed_footer: Option<String>,
 }
 
+fn draw_duty_chore_icon(c: &mut Canvas2d, chore_key: &str, cx: f32, cy: f32) {
+    match chore_key {
+        "cups" => {
+            let col = hex("#2E6FD1");
+            c.stroke_rect(cx - 8.0, cy - 8.0, 14.0, 16.0, 2.5, col);
+            c.stroke_rect(cx + 6.0, cy - 4.0, 5.0, 8.0, 2.0, col);
+        }
+        "trash" => {
+            let col = hex("#3A3F47");
+            c.fill_polygon(
+                &[
+                    (cx - 8.0, cy + 9.0),
+                    (cx - 9.0, cy - 3.0),
+                    (cx - 3.0, cy - 6.0),
+                    (cx + 3.0, cy - 6.0),
+                    (cx + 9.0, cy - 3.0),
+                    (cx + 8.0, cy + 9.0),
+                ],
+                col,
+            );
+            c.stroke_line(cx - 2.5, cy - 6.0, cx - 5.0, cy - 11.0, 2.2, col);
+            c.stroke_line(cx + 2.5, cy - 6.0, cx + 5.0, cy - 11.0, 2.2, col);
+        }
+        "plants" => {
+            let col = hex("#2E9E4A");
+            c.stroke_line(cx, cy + 10.0, cx, cy - 2.0, 2.5, col);
+            c.fill_ellipse(cx - 5.0, cy - 4.0, 6.0, 3.8, col);
+            c.fill_ellipse(cx + 5.0, cy - 7.0, 6.0, 3.8, col);
+        }
+        _ => {
+            let col = hex("#C2577A");
+            c.stroke_line(cx - 9.0, cy - 5.0, cx + 8.0, cy - 8.0, 2.5, col);
+            c.stroke_line(cx + 8.0, cy - 8.0, cx + 10.0, cy + 6.0, 2.5, col);
+            c.stroke_line(cx + 10.0, cy + 6.0, cx - 8.0, cy + 8.0, 2.5, col);
+            c.stroke_line(cx - 8.0, cy + 8.0, cx - 9.0, cy - 5.0, 2.5, col);
+            c.stroke_line(cx - 5.0, cy - 1.5, cx + 5.0, cy - 3.0, 1.8, col);
+            c.stroke_line(cx - 4.0, cy + 3.0, cx + 6.0, cy + 1.5, 1.8, col);
+        }
+    }
+}
+
 /// Exact Oracle `src/office/world/props/duty-board.js` 512×349 pantry whiteboard.
 pub fn draw_duty_board(input: &DutyBoardInput, fonts: &mut FontEngine) -> RgbaSurface {
     const W: u32 = 512;
@@ -224,13 +265,7 @@ pub fn draw_duty_board(input: &DutyBoardInput, fonts: &mut FontEngine) -> RgbaSu
 
     for (i, r) in input.rows.iter().take(4).enumerate() {
         let y = 84.0 + (i as f32) * 52.0;
-        let icon_col = match r.chore_key.as_str() {
-            "cups" => hex("#2E6FD1"),
-            "trash" => hex("#3A3F47"),
-            "plants" => hex("#2E9E4A"),
-            _ => hex("#C2577A"),
-        };
-        c.round_rect(28.0, y + 3.5, 18.0, 18.0, 4.0, icon_col);
+        draw_duty_chore_icon(&mut c, r.chore_key.as_str(), 37.0, y + 12.5);
         fonts.draw_text(&mut c, &r.chore_label, 58.0, y, 24.0, hex("#1E232B"), TextAlign::Left, Some(190.0), true, false);
         let pcol = if r.done_at.is_some() { hex("#7A8494") } else { hex("#1F4E9E") };
         let pname = if r.person.is_empty() { "—" } else { &r.person };
@@ -249,6 +284,250 @@ pub fn draw_duty_board(input: &DutyBoardInput, fonts: &mut FontEngine) -> RgbaSu
         fonts.draw_text(&mut c, owed, 22.0, H as f32 - 36.0, 19.0, hex("#C8261B"), TextAlign::Left, Some(W as f32 - 44.0), true, false);
     }
 
+    c.into_surface()
+}
+
+pub fn draw_duty_board_live(fonts: &mut FontEngine, input: &DutyBoardInput) -> RgbaSurface {
+    draw_duty_board(input, fonts)
+}
+
+pub fn draw_wall_tv_live(
+    fonts: &mut FontEngine,
+    stats: &crate::office_surfaces::TvStatsInput,
+) -> RgbaSurface {
+    crate::office_surfaces::draw_stats_tv(stats, fonts)
+}
+
+/// Live server-room precision AC cooler display (`room-update.js:109-120`: 256×150, 52px CPU% + °C).
+pub fn draw_cooler_screen_live(
+    fonts: &mut FontEngine,
+    cpu_pct: u8,
+    temp_c: f32,
+    cooler_label: &str,
+) -> RgbaSurface {
+    const W: u32 = 256;
+    const H: u32 = 150;
+    let pct = cpu_pct.min(100);
+    let accent = if pct >= 80 {
+        hex("#FF6B5B")
+    } else if pct >= 50 {
+        hex("#FFB547")
+    } else {
+        hex("#5BE3A0")
+    };
+    let mut c = Canvas2d::new(W, H);
+    c.fill(hex("#0A1A24"));
+    fonts.draw_text(&mut c, cooler_label, 16.0, 12.0, 18.0, hex("#7FB8D6"), TextAlign::Left, Some(135.0), true, false);
+    fonts.draw_text(&mut c, &format!("{temp_c:.1}°C"), W as f32 - 16.0, 12.0, 20.0, hex("#CFE6F2"), TextAlign::Right, None, true, false);
+    fonts.draw_text(&mut c, &format!("{pct}%"), 14.0, 38.0, 52.0, accent, TextAlign::Left, None, true, true);
+    c.fill_rect(16.0, 108.0, W as f32 - 32.0, 12.0, hex("#16303F"));
+    c.fill_rect(16.0, 108.0, (W as f32 - 32.0) * (pct as f32 / 100.0), 12.0, accent);
+    c.into_surface()
+}
+
+#[derive(Debug, Clone)]
+pub struct TestRowSnap {
+    pub name: String,
+    pub passed: Option<bool>,
+    pub running: bool,
+    pub runner: String,
+    pub color_hex: String,
+}
+
+impl TestRowSnap {
+    pub fn mock(name: &str, passed: bool) -> Self {
+        Self {
+            name: name.to_owned(),
+            passed: Some(passed),
+            running: false,
+            runner: "cargo test".to_owned(),
+            color_hex: if passed { "#3DDC84" } else { "#FF5F5F" }.to_owned(),
+        }
+    }
+}
+
+/// Live server-room tests lamp board (`tests.js:26-46`: 384×288, `"No test runs"` empty state).
+pub fn draw_tests_board_live(
+    fonts: &mut FontEngine,
+    rows: &[TestRowSnap],
+    lang: &str,
+) -> RgbaSurface {
+    const W: u32 = 384;
+    const H: u32 = 288;
+    let mut c = Canvas2d::new(W, H);
+    c.fill(hex("#12161D"));
+    c.fill_rect(0.0, 0.0, W as f32, 44.0, hex("#1C2330"));
+    let title = if lang == "vi" { "KIỂM THỬ" } else { "TEST BOARD" };
+    fonts.draw_text(&mut c, title, 18.0, 12.0, 20.0, hex("#E8ECF4"), TextAlign::Left, Some(300.0), true, false);
+    c.fill_circle(358.0, 22.0, 6.0, hex("#3DDC84"));
+
+    if rows.is_empty() {
+        let empty = if lang == "vi" { "Chưa có lần chạy" } else { "No test runs" };
+        fonts.draw_text(&mut c, empty, W as f32 * 0.5, 134.0, 17.0, hex("#5E687B"), TextAlign::Center, None, true, false);
+        return c.into_surface();
+    }
+
+    for (i, r) in rows.iter().take(8).enumerate() {
+        let y = 48.0 + (i as f32) * 30.0;
+        if i % 2 == 1 {
+            c.fill_rect(0.0, y, W as f32, 30.0, [255, 255, 255, 9]);
+        }
+        c.fill_rect(48.0, y + 7.0, 5.0, 16.0, hex(&r.color_hex));
+        let lit = r.running || r.passed.is_some();
+        let n_col = if lit { hex("#E8ECF4") } else { hex("#9AA3B2") };
+        fonts.draw_text(&mut c, &r.name, 62.0, y + 6.0, 15.0, n_col, TextAlign::Left, Some(185.0), true, false);
+        let (what, w_col) = if r.running {
+            ("RUNNING".to_owned(), hex("#F6D08A"))
+        } else if let Some(ok) = r.passed {
+            let tag = if ok { "PASS" } else { "FAIL" };
+            let txt = if r.runner.is_empty() {
+                tag.to_owned()
+            } else {
+                format!("{tag} · {}", r.runner)
+            };
+            (txt, if ok { hex("#8FEDB8") } else { hex("#FF9C9C") })
+        } else {
+            ("idle".to_owned(), hex("#5E687B"))
+        };
+        fonts.draw_text(&mut c, &what, W as f32 - 14.0, y + 7.0, 13.0, w_col, TextAlign::Right, Some(125.0), false, true);
+    }
+    c.into_surface()
+}
+
+/// Live Quota Break Countdown Board (`quota.js:58-72`: 512×200 `HH:MM:SS`).
+pub fn draw_quota_board_live(
+    fonts: &mut FontEngine,
+    hhmmss: &str,
+    acct_label: Option<&str>,
+    foot: &str,
+    blink_on: bool,
+) -> RgbaSurface {
+    const W: u32 = 512;
+    const H: u32 = 200;
+    let mut c = Canvas2d::new(W, H);
+    c.fill(hex("#121419"));
+    c.fill_circle(34.0, 38.0, 9.0, if blink_on { hex("#FF5A4E") } else { hex("#6B2420") });
+    let title = match acct_label {
+        Some(a) if !a.is_empty() => format!("HẾT QUOTA · {a}"),
+        _ => "HẾT QUOTA · NGHỈ GIẢI LAO".to_owned(),
+    };
+    fonts.draw_text(&mut c, &title, 54.0, 24.0, 26.0, hex("#FF8A7E"), TextAlign::Left, Some(438.0), true, false);
+    fonts.draw_text(&mut c, hhmmss, W as f32 * 0.5, 68.0, 68.0, hex("#FFB23F"), TextAlign::Center, Some(470.0), true, true);
+    fonts.draw_text(&mut c, foot, W as f32 * 0.5, 160.0, 20.0, hex("#A3ABB9"), TextAlign::Center, Some(470.0), false, false);
+    c.into_surface()
+}
+
+#[derive(Debug, Clone)]
+pub enum KaraokeScreenStage {
+    Idle { phase: f32 },
+    Menu { titles: Vec<String>, selected: usize },
+    Singing {
+        title: String,
+        singer: String,
+        words: Vec<String>,
+        active_word: f32,
+        song_progress: f32,
+        night: bool,
+        lead_dots: u8,
+    },
+    Scored { score: u32, title: String, lang: String },
+}
+
+/// Live Karaoke screen (`karaoke.js:180-251`: 512×288 Idle / Menu / Singing / Scored).
+pub fn draw_karaoke_screen_live(
+    fonts: &mut FontEngine,
+    stage: &KaraokeScreenStage,
+    lang: &str,
+) -> RgbaSurface {
+    const W: u32 = 512;
+    const H: u32 = 288;
+    let mut c = Canvas2d::new(W, H);
+    match stage {
+        KaraokeScreenStage::Idle { phase } => {
+            let top = if (*phase).sin() >= 0.0 { hex("#4E165E") } else { hex("#211E68") };
+            let bot = hex("#181036");
+            c.linear_gradient_rect(0.0, 0.0, W as f32, H as f32, (0.0, 0.0), (W as f32, H as f32), &[(0.0, top), (1.0, bot)]);
+            fonts.draw_text(&mut c, "♪ KARAOKE ♪", W as f32 * 0.5, 92.0, 44.0, hex("#FFFFFF"), TextAlign::Center, None, true, false);
+            let sub = if lang == "vi" { "Nhấp để vào hát" } else { "Click to sing a song" };
+            fonts.draw_text(&mut c, sub, W as f32 * 0.5, 168.0, 17.0, hex("#FFE27A"), TextAlign::Center, None, true, false);
+        }
+        KaraokeScreenStage::Menu { titles, selected } => {
+            c.linear_gradient_rect(0.0, 0.0, W as f32, H as f32, (0.0, 0.0), (0.0, H as f32), &[(0.0, hex("#2A1456")), (1.0, hex("#0F1533"))]);
+            let hdr = if lang == "vi" { "CHỌN BÀI HÁT" } else { "PICK A SONG" };
+            fonts.draw_text(&mut c, hdr, W as f32 * 0.5, 22.0, 20.0, hex("#FFFFFF"), TextAlign::Center, None, true, false);
+            for (k, title) in titles.iter().take(4).enumerate() {
+                let y = 66.0 + k as f32 * 44.0;
+                let on = k == *selected;
+                if on {
+                    c.round_rect(54.0, y - 4.0, W as f32 - 108.0, 34.0, 10.0, [255, 79, 176, 215]);
+                }
+                let col = if on { hex("#FFFFFF") } else { hex("#D9D3F0") };
+                fonts.draw_text(&mut c, &format!("{}. {title}", k + 1), 76.0, y + 3.0, 18.0, col, TextAlign::Left, Some(360.0), on, false);
+            }
+        }
+        KaraokeScreenStage::Singing {
+            title,
+            singer,
+            words,
+            active_word,
+            song_progress,
+            night,
+            lead_dots,
+        } => {
+            // Day / night coastal-mountain karaoke video backdrop
+            let sky = if *night {
+                [(0.0, hex("#12173D")), (0.65, hex("#3D2562")), (1.0, hex("#6E4474"))]
+            } else {
+                [(0.0, hex("#3B8FD6")), (0.65, hex("#8FD3F4")), (1.0, hex("#FCE4A6"))]
+            };
+            c.linear_gradient_rect(0.0, 0.0, W as f32, 196.0, (0.0, 0.0), (0.0, 196.0), &sky);
+            c.fill_polygon(&[(0.0, 196.0), (140.0, 118.0), (290.0, 196.0)], if *night { hex("#25234A") } else { hex("#527BA6") });
+            c.fill_polygon(&[(210.0, 196.0), (375.0, 102.0), (512.0, 196.0)], if *night { hex("#1B193B") } else { hex("#3F6690") });
+            c.fill_rect(0.0, 196.0, W as f32, 92.0, if *night { hex("#0F1D3A") } else { hex("#1E5D8E") });
+            fonts.draw_text(&mut c, singer, 14.0, 12.0, 14.0, hex("#FFFFFF"), TextAlign::Left, Some(220.0), true, false);
+            fonts.draw_text(&mut c, &format!("♪ {title} ♪"), W as f32 - 14.0, 12.0, 14.0, hex("#FFE27A"), TextAlign::Right, Some(260.0), true, false);
+            for d in 0..(*lead_dots).min(3) {
+                c.fill_circle(48.0 + d as f32 * 16.0, 112.0, 5.0, hex("#FFD84D"));
+            }
+            // Word-wipe lyrics (sung words bright green `#5BE37D`, active cyan, upcoming white)
+            let mut x = 42.0_f32;
+            for (wi, w) in words.iter().take(9).enumerate() {
+                let col = if (wi as f32) + 0.5 < *active_word {
+                    hex("#5BE37D")
+                } else if (wi as f32) <= *active_word {
+                    hex("#3B9CFF")
+                } else {
+                    hex("#FFFFFF")
+                };
+                let advance = fonts.draw_text(&mut c, w, x, 134.0, 26.0, col, TextAlign::Left, Some(W as f32 - x - 16.0), true, false);
+                x += advance + 10.0;
+                if x > W as f32 - 48.0 {
+                    break;
+                }
+            }
+            c.fill_rect(0.0, H as f32 - 6.0, W as f32, 6.0, [255, 255, 255, 64]);
+            c.fill_rect(0.0, H as f32 - 6.0, W as f32 * song_progress.clamp(0.0, 1.0), 6.0, hex("#FF4FB0"));
+        }
+        KaraokeScreenStage::Scored { score, title, lang: sl } => {
+            let clamped = (*score).clamp(78, 100);
+            c.fill(hex("#120A2A"));
+            fonts.draw_text(&mut c, title, W as f32 * 0.5, 28.0, 18.0, hex("#D9D3F0"), TextAlign::Center, Some(440.0), true, false);
+            fonts.draw_text(&mut c, &format!("{clamped}"), W as f32 * 0.5, 72.0, 82.0, hex("#FFD84D"), TextAlign::Center, None, true, true);
+            let stars = ((clamped.saturating_sub(60)) as f32 / 8.0).round() as usize;
+            for s in 0..5 {
+                let scol = if s < stars { hex("#FFD84D") } else { [255, 255, 255, 76] };
+                fonts.draw_text(&mut c, "★", W as f32 * 0.5 - 80.0 + s as f32 * 40.0, 182.0, 28.0, scol, TextAlign::Center, None, true, false);
+            }
+            let verdict = if sl == "vi" {
+                if clamped >= 95 { "Tuyệt vời! Ngôi sao phòng trà!" } else { "Hay lắm! Thêm bài nữa nào!" }
+            } else if clamped >= 95 {
+                "Standing ovation!"
+            } else {
+                "Crowd pleaser!"
+            };
+            fonts.draw_text(&mut c, verdict, W as f32 * 0.5, 236.0, 17.0, hex("#FFFFFF"), TextAlign::Center, None, true, false);
+        }
+    }
     c.into_surface()
 }
 
@@ -559,5 +838,101 @@ mod tests {
             strike_max_x + 6 <= check_min_x,
             "strikethrough end x ({strike_max_x}) must leave >= 6px gap before checkmark x ({check_min_x})"
         );
+    }
+
+    #[test]
+    fn tests_board_renders_empty_state_and_live_canvases() {
+        let mut f = fonts();
+        let empty_img = draw_tests_board_live(&mut f, &[], "en");
+        let filled_img = draw_tests_board_live(
+            &mut f,
+            &[TestRowSnap::mock("api-tests", true)],
+            "en",
+        );
+        assert_eq!((empty_img.width, empty_img.height), (384, 288));
+        assert_ne!(empty_img.rgba, filled_img.rgba);
+
+        let cooler_lo = draw_cooler_screen_live(&mut f, 14, 21.4, "COOLER");
+        let cooler_hi = draw_cooler_screen_live(&mut f, 92, 34.0, "COOLER");
+        assert_eq!((cooler_lo.width, cooler_lo.height), (256, 150));
+        assert_ne!(cooler_lo.rgba, cooler_hi.rgba);
+
+        let quota_on = draw_quota_board_live(&mut f, "01:23:45", Some("work"), "Auto resume", true);
+        let quota_off = draw_quota_board_live(&mut f, "01:23:44", Some("work"), "Auto resume", false);
+        assert_eq!((quota_on.width, quota_on.height), (512, 200));
+        assert_ne!(quota_on.rgba, quota_off.rgba);
+
+        let idle_ktv = draw_karaoke_screen_live(&mut f, &KaraokeScreenStage::Idle { phase: 0.2 }, "en");
+        let menu_ktv = draw_karaoke_screen_live(
+            &mut f,
+            &KaraokeScreenStage::Menu {
+                titles: vec!["City Pop".into(), "Saigon Rain".into()],
+                selected: 0,
+            },
+            "en",
+        );
+        let sing_ktv = draw_karaoke_screen_live(
+            &mut f,
+            &KaraokeScreenStage::Singing {
+                title: "City Pop".into(),
+                singer: "Mei".into(),
+                words: vec!["Night".into(), "lights".into()],
+                active_word: 0.7,
+                song_progress: 0.4,
+                night: true,
+                lead_dots: 2,
+            },
+            "en",
+        );
+        let score_ktv = draw_karaoke_screen_live(
+            &mut f,
+            &KaraokeScreenStage::Scored {
+                score: 96,
+                title: "City Pop".into(),
+                lang: "en".into(),
+            },
+            "en",
+        );
+        assert_eq!((idle_ktv.width, idle_ktv.height), (512, 288));
+        assert_ne!(idle_ktv.rgba, menu_ktv.rgba);
+        assert_ne!(menu_ktv.rgba, sing_ktv.rgba);
+        assert_ne!(sing_ktv.rgba, score_ktv.rgba);
+
+        let duty = draw_duty_board_live(
+            &mut f,
+            &DutyBoardInput {
+                title: "TRỰC NHẬT".into(),
+                date: "27/11".into(),
+                off_label: None,
+                rows: vec![
+                    DutyRowInput {
+                        chore_key: "cups".into(),
+                        chore_label: "Rửa ly".into(),
+                        person: "Mai".into(),
+                        done_at: None,
+                        busy: false,
+                    },
+                ],
+                owed_footer: None,
+            },
+        );
+        assert_eq!((duty.width, duty.height), (512, 349));
+        let tv = draw_wall_tv_live(
+            &mut f,
+            &crate::office_surfaces::TvStatsInput {
+                title: "AGENTS STATION".into(),
+                clock_hhmm: "14:20".into(),
+                ram_pct: Some(58),
+                ram_critical: false,
+                cpu_pct: 42,
+                working: 2,
+                waiting: 1,
+                resting: 0,
+                today_summary: "1.2k tok".into(),
+                plan_pct: Some(45),
+                pulse_30m: [1; 30],
+            },
+        );
+        assert_eq!((tv.width, tv.height), (512, 280));
     }
 }

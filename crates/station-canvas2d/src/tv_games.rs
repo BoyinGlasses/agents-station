@@ -2855,6 +2855,13 @@ impl TvGamesSim {
         &self.pixels
     }
 
+    /// Clears the screen to standby `#15171B` when no console player is seated.
+    pub fn fill_standby(&mut self) {
+        for px in self.pixels.chunks_exact_mut(4) {
+            px.copy_from_slice(&[0x15, 0x17, 0x1B, 0xFF]);
+        }
+    }
+
     /// Computes normalized average RGB `[0..=1; 3]` across the frame for dynamic TV ambilight.
     pub fn dominant_rgb(&self) -> [f32; 3] {
         let mut r = 0u64;

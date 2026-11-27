@@ -8,7 +8,9 @@ pub mod tv_games;
 pub mod wrapped_card;
 
 pub use boards_and_social::{
-    DutyBoardInput, DutyRowInput, PhotostripInput, StripPerson, WhiteboardInput, WhiteboardTask,
+    DutyBoardInput, DutyRowInput, KaraokeScreenStage, PhotostripInput, StripPerson, TestRowSnap,
+    WhiteboardInput, WhiteboardTask, draw_cooler_screen_live, draw_duty_board_live,
+    draw_karaoke_screen_live, draw_quota_board_live, draw_tests_board_live, draw_wall_tv_live,
 };
 pub use brands::BrandRegistry;
 pub use canvas::{Canvas2d, RgbaSurface, hex, hex_rgba};
