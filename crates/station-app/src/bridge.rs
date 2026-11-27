@@ -599,6 +599,26 @@ fn parse_sessions_from_json(val: &Value) -> Vec<SessionCard> {
                         .collect()
                 })
                 .unwrap_or_default();
+            let todos_arr = s.get("todos").and_then(Value::as_array);
+            let todos_total = todos_arr.map(|a| a.len()).unwrap_or(0);
+            let todos_done = todos_arr
+                .map(|a| {
+                    a.iter()
+                        .filter(|t| {
+                            matches!(
+                                t.get("status").and_then(Value::as_str),
+                                Some("done") | Some("completed")
+                            ) || t.get("done").and_then(Value::as_bool) == Some(true)
+                        })
+                        .count()
+                })
+                .unwrap_or(0);
+            let last_reply = s
+                .get("last_reply")
+                .or_else(|| s.get("lastReply"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
             Some(SessionCard {
                 id,
                 agent,
@@ -607,12 +627,12 @@ fn parse_sessions_from_json(val: &Value) -> Vec<SessionCard> {
                 git_branch,
                 git_dirty,
                 cache_warmth,
-                todos_done: 0,
-                todos_total: 0,
+                todos_done,
+                todos_total,
                 status,
                 model,
                 last_prompt,
-                last_reply: String::new(),
+                last_reply,
                 tool,
                 tool_kind,
                 desk,
@@ -4556,12 +4576,12 @@ fn sync_office_core_to_ui(
                     git_branch,
                     git_dirty,
                     cache_warmth,
-                    todos_done: 0,
-                    todos_total: 0,
+                    todos_done: s.todos.iter().filter(|t| t.status == "done").count(),
+                    todos_total: s.todos.len(),
                     status: normalize_status(&s.status).to_owned(),
                     model: s.model.clone().unwrap_or_else(|| "default".to_owned()),
                     last_prompt: s.last_prompt.clone().unwrap_or_default(),
-                    last_reply: String::new(),
+                    last_reply: s.last_reply.clone().unwrap_or_default(),
                     tool: s.last.as_ref().map(|t| t.label.clone()),
                     tool_kind: s.last.as_ref().map(|t| t.kind.clone()),
                     desk: s.desk,
@@ -4570,7 +4590,19 @@ fn sync_office_core_to_ui(
                     pinned: office.pins.contains_key(&s.id),
                     age_label: String::new(),
                     ctx_pct,
-                    subagents: Vec::new(),
+                    subagents: s
+                        .subs
+                        .iter()
+                        .map(|sub| station_ui::state::SubagentItem {
+                            id: sub.id.clone(),
+                            label: sub.kind.clone(),
+                            doing: if sub.desc.is_empty() {
+                                sub.last.clone().unwrap_or_default()
+                            } else {
+                                sub.desc.clone()
+                            },
+                        })
+                        .collect(),
                 }
             })
             .collect();
