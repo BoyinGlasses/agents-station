@@ -838,7 +838,7 @@ pub fn spawn_city_backdrop_with_quality(
         quality,
     );
     let signs_mat = ba.textured(images, materials, draw_street_signs_atlas(fonts), false, 0.45);
-    shops_walkin::spawn_walkin_shops(
+    shops_walkin::spawn_walkin_shops_with_quality(
         commands,
         meshes,
         materials,
@@ -849,6 +849,8 @@ pub fn spawn_city_backdrop_with_quality(
         &grid.shop_fronts,
         city,
         night,
+        quality,
+        0.0,
     );
     let (walkin_rooms, shop_spots) = shops_walkin::build_shop_nav_zones_and_spots(&grid.shop_fronts, city);
     let solids: Vec<[f32; 4]> = grid
