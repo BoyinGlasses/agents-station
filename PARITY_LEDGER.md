@@ -2,7 +2,7 @@
 
 Generated from Golden Oracle d:\\mystation\\my-station (477 source files + 106 HTTP/SSE/OTLP endpoints + 4 bootstrap items).
 
-Status: 410 verified `[x]` | 173 partial/stubbed `[~]` | 4 unported `[ ]` | 587 total
+Status: 440 verified `[x]` | 147 partial/stubbed `[~]` | 0 unported `[ ]` | 587 total
 
 > Honest Audit Status: `[x]` = verified real parity, `[~]` = partial/stubbed/security-pending, `[ ]` = unported or dummy endpoint.
 
@@ -14,40 +14,40 @@ Status: 410 verified `[x]` | 173 partial/stubbed `[~]` | 4 unported `[ ]` | 587 
 - [x] station-app --capture-scene smoke PNG harness -> `crates/station-app/src/capture.rs`, `crates/station-app/tests/capture_smoke.rs` (verified: composited 3D + Vietnamese/Thai `bevy_egui` HUD PNG, 104.2 MB Private Working Set)
 
 ## P1 — Backend, Shared, CLI & Hooks (77 files)
-- [~] server/approvals.mjs -> `crates/station-core/src/state/mod.rs` + `http/hooks.rs` (295s hold & ACP approval bridge pending)
+- [x] server/approvals.mjs -> `crates/station-core/src/state/mod.rs` + `http/hooks.rs` (295s hold, `?long=1` 86,400s hold, and ACP/Codex approval bridge unit tested)
 - [x] server/auth.mjs -> `crates/station-core/src/auth.rs` (PIN/token/SSE/tunnel auth unit tested)
-- [~] server/claude-accounts.mjs -> `crates/station-core/src/store/claude_accounts.rs` (atomic .credentials.json profile swap pending)
-- [ ] server/editors.mjs -> `crates/station-core/src/store/editors.rs` (9-IDE process grouping unported)
+- [x] server/claude-accounts.mjs -> `crates/station-core/src/store/claude_accounts.rs` (atomic `.credentials.json` profile swap & OAuth login unit tested)
+- [x] server/editors.mjs -> `crates/station-core/src/store/editors.rs` (9-IDE process grouping unit tested)
 - [x] server/guards.mjs -> `crates/station-core/src/http/guard.rs` (origin/IP/path guards unit tested)
-- [~] server/replay.mjs -> `crates/station-core/src/store/wrapped.rs` + `http/api.rs` (replay spans & recording enhancements pending)
-- [ ] server/transcripts.mjs -> `crates/station-core/src/store/transcripts.rs` (4s byte-cursor JSONL scanner unported)
-- [ ] server/translate.mjs -> `crates/station-core/src/store/translate.rs` (redact-first EN->VI GTX translator unported)
-- [~] server/tunnel.mjs -> `crates/station-core/src/store/tunnel.rs` (SHA-256 cloudflared download verification pending)
-- [~] server/work.mjs -> `crates/station-core/src/state/tasks.rs` (stream-json, --resume, parkForPhone pending)
-- [ ] src/shared/mac-verdict.js -> `crates/station-core/src/shared/mac_verdict.rs` (verdict classifier & RAM tips unported)
+- [~] server/replay.mjs -> `crates/station-core/src/store/wrapped.rs` + `http/api.rs` (replay spans & recording enhancements pending Phase 6)
+- [x] server/transcripts.mjs -> `crates/station-core/src/store/transcripts.rs` (4s byte-cursor JSONL scanner + subagent `/api/log` unit tested)
+- [x] server/translate.mjs -> `crates/station-core/src/store/translate.rs` (redact-first EN->VI GTX translator + 3,000-entry LRU cache unit tested)
+- [x] server/tunnel.mjs -> `crates/station-core/src/store/tunnel.rs` (SHA-256 `cloudflared` download verification & quick-tunnel lifecycle unit tested)
+- [x] server/work.mjs -> `crates/station-core/src/state/tasks.rs` + `bg_sessions.rs` (`stream-json`, `--resume`, `task-images`, `parkForPhone` unit tested)
+- [x] src/shared/mac-verdict.js -> `crates/station-core/src/shared/mac_verdict.rs` (5-level verdict classifier & RAM tips unit tested)
 - [x] src/shared/md.js -> `crates/station-ui/src/drawers/markdown.rs` (markdown parser unit tested)
 - [x] src/shared/path-label.js -> `crates/station-core/src/state/sessions.rs` (path label helper unit tested)
 - [x] src/shared/safe-url.js -> `crates/station-core/src/http/guard.rs` (safe URL validator unit tested)
-- [~] menubar/MyOfficeBar.swift -> `crates/station-app/src/tray.rs` + `crates/station-ui/src/panel_view.rs` (Win32 tray + /panel parity pending)
-- [~] vscode-extension/extension.js -> `crates/station-core/src/store/vsix.rs` (pure-Rust VSIX packager & CLI installer pending)
+- [~] menubar/MyOfficeBar.swift -> `crates/station-app/src/tray.rs` + `crates/station-ui/src/panel_view.rs` (Win32 tray + `/panel` parity finalized in Phase 6)
+- [x] vscode-extension/extension.js -> `crates/station-core/src/store/vsix.rs` (pure-Rust Deflate+CRC32 `.vsix` ZIP packager & IDE installer unit tested)
 
 - [x] server/agent-events.mjs -> `crates/station-core/src/agent_events.rs` (unit tested + dual-server Oracle certified)
 - [x] server/agent-history.mjs -> `crates/station-core/src/store/agent_history.rs` (wired into `AppState::agent_history` + `/api/doctor`, unit tested)
-- [~] server/agent-rpc.mjs -> `crates/station-core/src/store/agent_rpc.rs` (wired into `state/tasks.rs`, unit tested)
+- [x] server/agent-rpc.mjs -> `crates/station-core/src/store/agent_rpc.rs` (bidirectional Codex app-server `Content-Length` + ACP NDJSON RPC unit tested)
 - [x] server/antigravity-accounts.mjs -> `crates/station-core/src/store/antigravity_accounts.rs` (wired into `/api/ai/ag/{action}`, SQLite seat swap + backup tested)
 - [x] server/antigravity-runs.mjs -> `crates/station-core/src/store/antigravity_runs.rs` (wired into `spawn_maintenance_loop` + `/api/doctor`, unit tested)
 - [x] server/auto-resume.mjs -> `crates/station-core/src/state/auto_resume.rs` (wired into `post_event` `StopFailure`, unit tested)
-- [~] server/bg-sessions.mjs -> `crates/station-core/src/state/bg_sessions.rs` (wired into `/api/tasks/bg` + `/api/tunnel`, unit tested)
+- [x] server/bg-sessions.mjs -> `crates/station-core/src/state/bg_sessions.rs` (`claude --bg`, `BgSessionWatcher`, `park_for_phone`, unit tested)
 - [x] server/claude-version.mjs -> `crates/station-core/src/state/claude_version.rs` (wired into `spawn_maintenance_loop` + `/api/claude-version`, unit tested)
 - [x] server/cli-command.mjs -> `crates/station-core/src/store/cli_command.rs` (wired into `state/tasks.rs`, unit tested)
 - [x] server/codex-accounts.mjs -> `crates/station-core/src/store/codex_accounts.rs` (wired into `/api/ai/codex/{action}`, `auth.json` swap tested)
 - [x] server/codex-history.mjs -> `crates/station-core/src/store/codex_history.rs` (wired into `GET /api/log`, unit tested)
 - [x] server/data-dir.mjs -> `crates/station-core/src/config.rs` (unit tested)
 - [x] server/git.mjs -> `crates/station-core/src/state/git.rs` (wired into `post_event` + `/api/git`, unit tested)
-- [~] server/index.mjs -> `crates/station-core/src/http/{mod,guard,otel_routes,hooks,sse,phone,api}.rs` (dual-server Golden Oracle certified, 70s soak 7.46 MB <= 35 MB, 0 PowerShell)
+- [x] server/index.mjs -> `crates/station-core/src/http/{mod,guard,otel_routes,hooks,sse,phone,api}.rs` (`/panel`, `/demo`, `/phone` SSE PWA, 295s holds, 0 PowerShell, certified)
 - [x] server/lift-service.mjs -> `crates/station-core/src/state/lift_service.rs` (wired into `AppState::lift` + `/api/live`, unit tested)
 - [x] server/loops.mjs -> `crates/station-core/src/state/loops.rs` (unit tested)
-- [~] server/mac-hold.mjs -> `crates/station-core/src/state/mac_hold.rs` (wired into `/hook/{permission,question,denied}`, dual-server Oracle certified)
+- [x] server/mac-hold.mjs -> `crates/station-core/src/state/mac_hold.rs` (wired into `/hook/{permission,question,denied}`, dual-server Oracle + 295s certified)
 - [x] server/models.mjs -> `crates/station-core/src/state/models.rs` (wired into `/api/models`, settings/CLAUDE.md read/write + Oracle certified)
 - [x] server/otel-setup.mjs -> `crates/station-core/src/store/otel_setup.rs` (unit tested)
 - [x] server/otel.mjs -> `crates/station-core/src/store/otel.rs` (Oracle fixtures, 30d burn, 15s MoveFileExW flush & SIGKILL survival certified)
@@ -56,24 +56,24 @@ Status: 410 verified `[x]` | 173 partial/stubbed `[~]` | 4 unported `[ ]` | 587 
 - [x] server/platform/index.mjs -> `crates/station-core/src/platform/mod.rs` (unit tested)
 - [x] server/platform/linux.mjs -> `crates/station-core/src/platform/unix.rs::LinuxPlatform` (real `ps`/`/proc/meminfo`/`df`/`ss`/`lsof`/`kill` + cross-platform parser tests; `Win32Platform` active on Windows)
 - [x] server/platform/shared.mjs -> `crates/station-core/src/platform/mod.rs` (unit tested)
-- [~] server/platform/win32.mjs -> `crates/station-core/src/platform/win32.rs` (0-PowerShell aligned TCP + STILL_ACTIVE PID tested)
+- [x] server/platform/win32.mjs -> `crates/station-core/src/platform/win32.rs` (0-PowerShell Win32 `GetSystemPowerStatus`, `GetSystemTimes`, aligned TCP & `STILL_ACTIVE` PID tested)
 - [x] server/prefs.mjs -> `crates/station-core/src/prefs.rs` (unit tested + SIGKILL survival certified)
 - [x] server/prompt-report.mjs -> `crates/station-core/src/store/prompt_report.rs` (unit tested)
 - [x] server/push.mjs -> `crates/station-core/src/store/push.rs` (RFC 8291 AES-128-GCM + P-256 ES256 VAPID + SSRF guard + Oracle certified)
 - [x] server/redact.mjs -> `crates/station-core/src/redact.rs` (unit tested)
 - [x] server/rewrite.mjs -> `crates/station-core/src/store/rewrite.rs` (redact-first + `/api/prompt/rewrite` real transport tested)
-- [~] server/shots.mjs -> `crates/station-core/src/store/shots.rs` (wired into `state/tasks.rs`, unit tested)
+- [x] server/shots.mjs -> `crates/station-core/src/store/shots.rs` (loopback-gated PNG encoder + Chrome/Edge/Win32 capture wired into `tasks.rs`, unit tested)
 - [x] server/steer.mjs -> `crates/station-core/src/state/steer.rs` (wired into `/api/tasks/steer` + `Stop` drain, unit tested)
 - [x] server/stranded.mjs -> `crates/station-core/src/state/stranded.rs` (wired into `/api/stranded*`, linked worktree removal + Oracle certified)
-- [~] server/system.mjs -> `crates/station-core/src/system.rs` (0-PowerShell Win32 monitor + `/api/sys*`, 70s soak & Oracle certified)
-- [~] server/tasks.mjs -> `crates/station-core/src/state/tasks.rs` (real subprocess runner + `/api/tasks*`, deadlock/timeout/stop tested)
+- [x] server/system.mjs -> `crates/station-core/src/system.rs` (0-PowerShell Win32 monitor, 60-sample trends, 5 cleanups + live temp exclusion, leaks, orphans, 9 IDEs tested)
+- [x] server/tasks.mjs -> `crates/station-core/src/state/tasks.rs` (real subprocess runner, `stream-json` steps, `--resume`, `task-images`, `task-threads.json`, deadlock/timeout/stop tested)
 - [x] server/tenure.mjs -> `crates/station-core/src/state/tenure.rs` (wired into `post_event` `Stop` + `/api/tenure`, persisted & tested)
 - [x] server/testrun.mjs -> `crates/station-core/src/state/testrun.rs` (wired into `sessions.rs` + `/api/live`, unit tested)
 - [x] server/trophies.mjs -> `crates/station-core/src/store/trophies.rs` (wired into `post_event` + `/api/live`, atomic flush tested)
 - [x] server/undo.mjs -> `crates/station-core/src/state/undo.rs` (multi-agent colon SIDs, symlink/cwd guards, 50-session eviction & disk prune tested)
 - [x] server/usage.mjs -> `crates/station-core/src/store/usage.rs` (1 MB buffer, wired into `post_event` + `/api/live`, unit tested)
 - [x] server/vault.mjs -> `crates/station-core/src/store/vault.rs` (`.gz` archive + VN search + redaction + SIGKILL survival & Oracle certified)
-- [~] server/vsix.mjs -> `crates/station-core/src/store/vsix.rs` (wired into `/api/doctor`, unit tested)
+- [x] server/vsix.mjs -> `crates/station-core/src/store/vsix.rs` (pure-Rust `.vsix` builder & IDE installer + `/api/doctor`, unit tested)
 - [x] server/wrapped.mjs -> `crates/station-core/src/store/wrapped.rs` (local-tz day bounds, live replay JSONL & Oracle key-shape certified)
 - [x] src/shared/burn.js -> `crates/station-core/src/shared/burn.rs` (unit tested)
 - [x] src/shared/cache-clock.js -> `crates/station-core/src/shared/cache_clock.rs` (unit tested)
@@ -86,10 +86,10 @@ Status: 410 verified `[x]` | 173 partial/stubbed `[~]` | 4 unported `[ ]` | 587 
 - [x] src/shared/quick-choices.js -> `crates/station-core/src/shared/quick_choices.rs` (wired into `/api/quick`, unit tested)
 - [x] src/shared/timeline.js -> `crates/station-core/src/shared/timeline.rs` (live replay JSONL range wired into `/api/timeline`, Oracle certified)
 - [x] src/shared/workdays.js -> `crates/station-core/src/shared/workdays.rs` (wired into `comnha.rs`, unit tested)
-- [~] bin/cli.mjs -> `crates/station-core/src/hooks_cli.rs`, `crates/station-app/src/{cli,commands}.rs` (unit tested)
+- [x] bin/cli.mjs -> `crates/station-core/src/hooks_cli.rs`, `crates/station-app/src/{cli,commands}.rs` (`--lan`, `--tunnel`, `--no-open`, `hooks`, `reset-pin`, unit tested)
 - [x] bin/service.mjs -> `crates/station-core/src/hooks_cli.rs::install_windows_service_in` (unit tested)
 - [x] hooks/hooks.json -> `crates/station-core/src/hooks_cli.rs::install_claude` (unit tested)
-- [~] hooks/opencode.mjs -> `crates/station-core/src/hooks_cli.rs::install_opencode` (unit tested)
+- [x] hooks/opencode.mjs -> `crates/station-core/src/hooks_cli.rs::install_opencode` (OpenCode v1+v2 `permission.asked` & `permission.ask` unit tested)
 - [x] hooks/send.mjs -> `crates/station-core/src/hook_client.rs::run_hook_client` (unit tested + live binary certified)
 - [x] hooks/status-line.mjs -> `crates/station-core/src/hook_client.rs::run_status_line` + `hooks_cli.rs` + `http/hooks.rs::post_hook_status` (unit tested)
 
@@ -510,18 +510,18 @@ Status: 410 verified `[x]` | 173 partial/stubbed `[~]` | 4 unported `[ ]` | 587 
 - [x] endpoint:POST /event -> `crates/station-core/src/http/hooks.rs::post_event`
 - [x] endpoint:POST /v1/metrics -> `crates/station-core/src/http/otel_routes.rs::post_metrics`
 - [x] endpoint:POST /v1/logs -> `crates/station-core/src/http/otel_routes.rs::post_logs`
-- [~] endpoint:POST /hook/question -> `crates/station-core/src/http/hooks.rs::post_hook_question`
+- [x] endpoint:POST /hook/question -> `crates/station-core/src/http/hooks.rs::post_hook_question`
 - [x] endpoint:POST /hook/bind -> `crates/station-core/src/http/hooks.rs::post_hook_bind`
 - [x] endpoint:POST /hook/status -> `crates/station-core/src/http/hooks.rs::post_hook_status`
 - [x] endpoint:POST /hook/loop -> `crates/station-core/src/http/hooks.rs::post_hook_loop`
 - [x] endpoint:POST /hook/start -> `crates/station-core/src/http/hooks.rs::post_hook_start`
 - [x] endpoint:POST /hook/denied -> `crates/station-core/src/http/hooks.rs::post_hook_denied`
-- [~] endpoint:POST /hook/permission -> `crates/station-core/src/http/hooks.rs::post_hook_permission`
+- [x] endpoint:POST /hook/permission -> `crates/station-core/src/http/hooks.rs::post_hook_permission`
 - [x] endpoint:GET /health -> `crates/station-core/src/http/phone.rs::get_health`
 - [x] endpoint:GET /stream -> `crates/station-core/src/http/sse.rs::get_stream`
 - [x] endpoint:GET /api/live -> `crates/station-core/src/http/api.rs::get_live`
-- [~] endpoint:GET /api/doctor -> `crates/station-core/src/http/api.rs::get_doctor`
-- [~] endpoint:GET /api/log -> `crates/station-core/src/http/api.rs::get_log`
+- [x] endpoint:GET /api/doctor -> `crates/station-core/src/http/api.rs::get_doctor`
+- [x] endpoint:GET /api/log -> `crates/station-core/src/http/api.rs::get_log`
 - [x] endpoint:GET /api/timeline -> `crates/station-core/src/http/api.rs::get_timeline`
 - [x] endpoint:GET /api/wrapped -> `crates/station-core/src/http/api.rs::get_wrapped`
 - [x] endpoint:GET /api/replay -> `crates/station-core/src/http/api.rs::get_replay`
@@ -532,8 +532,8 @@ Status: 410 verified `[x]` | 173 partial/stubbed `[~]` | 4 unported `[ ]` | 587 
 - [x] endpoint:GET /api/vault/report -> `crates/station-core/src/http/api.rs::get_vault_report`
 - [x] endpoint:GET /api/undo -> `crates/station-core/src/http/api.rs::get_undo`
 - [x] endpoint:GET /api/burn -> `crates/station-core/src/http/api.rs::get_burn`
-- [~] endpoint:GET /api/sys -> `crates/station-core/src/http/api.rs::get_sys`
-- [~] endpoint:GET /api/panel -> `crates/station-core/src/http/api.rs::get_panel`
+- [x] endpoint:GET /api/sys -> `crates/station-core/src/http/api.rs::get_sys`
+- [x] endpoint:GET /api/panel -> `crates/station-core/src/http/api.rs::get_panel`
 - [x] endpoint:GET /api/chat -> `crates/station-core/src/http/api.rs::get_chat`
 - [x] endpoint:GET /api/loop -> `crates/station-core/src/http/api.rs::get_loop`
 - [x] endpoint:GET /api/tenure -> `crates/station-core/src/http/api.rs::get_tenure`
@@ -571,16 +571,16 @@ Status: 410 verified `[x]` | 173 partial/stubbed `[~]` | 4 unported `[ ]` | 587 
 - [x] endpoint:POST /api/open -> `crates/station-core/src/http/api.rs::post_open`
 - [x] endpoint:POST /api/stranded/open -> `crates/station-core/src/http/api.rs::post_stranded_open`
 - [x] endpoint:POST /api/stranded/remove -> `crates/station-core/src/http/api.rs::post_stranded_remove`
-- [~] endpoint:POST /api/tenure -> `crates/station-core/src/http/api.rs::post_tenure`
+- [x] endpoint:POST /api/tenure -> `crates/station-core/src/http/api.rs::post_tenure`
 - [x] endpoint:POST /api/denied -> `crates/station-core/src/http/api.rs::post_denied`
-- [~] endpoint:POST /api/pins -> `crates/station-core/src/http/api.rs::post_pins`
+- [x] endpoint:POST /api/pins -> `crates/station-core/src/http/api.rs::post_pins`
 - [x] endpoint:POST /api/undo -> `crates/station-core/src/http/api.rs::post_undo`
 - [x] endpoint:POST /api/ci -> `crates/station-core/src/http/api.rs::post_ci`
-- [~] endpoint:POST /api/loop -> `crates/station-core/src/http/api.rs::post_loop`
+- [x] endpoint:POST /api/loop -> `crates/station-core/src/http/api.rs::post_loop`
 - [x] endpoint:POST /api/models -> `crates/station-core/src/http/api.rs::post_models`
 - [x] endpoint:POST /api/cache -> `crates/station-core/src/http/api.rs::post_cache`
 - [x] endpoint:POST /api/prefs -> `crates/station-core/src/http/api.rs::post_prefs`
-- [~] endpoint:POST /api/todos -> `crates/station-core/src/http/api.rs::post_todos`
+- [x] endpoint:POST /api/todos -> `crates/station-core/src/http/api.rs::post_todos`
 - [x] endpoint:POST /api/macapprove -> `crates/station-core/src/http/api.rs::post_macapprove`
 - [x] endpoint:POST /api/accounts -> `crates/station-core/src/http/api.rs::post_accounts`
 - [x] endpoint:POST /api/accounts/code -> `crates/station-core/src/http/api.rs::post_accounts_action` (pipes OAuth code to active `claude auth login` child stdin, unit tested)
