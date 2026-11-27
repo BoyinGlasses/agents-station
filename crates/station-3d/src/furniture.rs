@@ -1,13 +1,16 @@
 use crate::desks::spawn_office_chair;
-use crate::interact::InteractiveProp;
+use crate::interact::{InteractiveProp, PropActivated};
 use crate::layout::LayoutSpec;
-use crate::lights::{LightingState, RoomLamp};
+use crate::lights::LightingState;
 use crate::palette::{
-    WorldEntity, WorldPalette, spawn_box, spawn_box_rot, spawn_cyl, spawn_quad, spawn_sphere,
-    spawn_torus_rot,
+    WorldEntity, WorldPalette, srgb_hex, spawn_box, spawn_box_rot, spawn_cyl, spawn_quad,
+    spawn_sphere, spawn_torus_rot,
 };
-use crate::rooms::{PlantKind, spawn_sofa, spawn_typed_plant};
+use crate::rooms::{PlantKind, RoomPlant, spawn_sofa, spawn_typed_plant};
+use crate::shaders::CupSteamMaterial;
 use bevy::asset::RenderAssetUsages;
+use bevy::ecs::event::EventCursor;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use chrono::{Local, Timelike};
@@ -23,6 +26,8 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 pub const GLOBE_RADIUS: f32 = 0.44;
 pub const GLOBE_MERIDIAN_INNER_RADIUS: f32 = 0.478;
 
+const LAMP_IDS: [&str; 4] = ["lamp0", "lamp1", "lamp2", "lamp3"];
+
 const CONFETTI_COLORS: [&str; 6] = [
     "#ED7A13", "#FFE787", "#6A8042", "#3F7CC4", "#E8A0B4", "#8C4FA8",
 ];
@@ -34,11 +39,11 @@ pub struct ServerFan {
 }
 
 #[derive(Component, Debug, Clone)]
-pub struct ServerLedBank {
-    pub material: Handle<StandardMaterial>,
-    pub base_hex: &'static str,
+pub struct ServerLed {
     pub phase: f32,
+    pub base_hex: &'static str,
     pub lit: bool,
+    pub material: Handle<StandardMaterial>,
 }
 
 #[derive(Component)]
@@ -50,13 +55,28 @@ pub struct NeonSign {
 }
 
 #[derive(Component, Debug, Clone)]
-pub struct FloorLampBulb {
-    pub material: Handle<StandardMaterial>,
+pub struct FloorLamp {
+    pub index: usize,
+    pub on: bool,
+    pub night: bool,
+    pub bulb_mat: Handle<StandardMaterial>,
+    pub shade_mat: Handle<StandardMaterial>,
+    pub light: Entity,
+}
+
+#[derive(Component, Debug, Clone)]
+pub struct CoffeeMachine {
+    pub led_mat: Handle<StandardMaterial>,
+    pub brew_left: f32,
+    pub brewing_now: bool,
+    pub steam_mats: [Option<Handle<CupSteamMaterial>>; 2],
+    pub steam_ents: [Entity; 2],
 }
 
 #[derive(Component, Debug, Clone, Copy)]
 pub struct SpinningGlobe {
     pub speed: f32,
+    pub boost: f32,
 }
 
 #[derive(Component, Debug, Clone, Copy)]
@@ -84,13 +104,15 @@ pub enum ParticleKind {
     Confetti,
 }
 
-#[derive(Component, Debug, Clone, Copy)]
+#[derive(Component, Debug, Clone)]
 pub struct RocketParticle {
     pub kind: ParticleKind,
     pub vel: Vec3,
     pub spin: Vec3,
     pub life: f32,
     pub max_life: f32,
+    pub base_color: Color,
+    pub material: Handle<StandardMaterial>,
 }
 
 #[derive(Resource, Default, Debug, Clone)]
@@ -101,11 +123,15 @@ pub struct RocketLaunchQueue {
 #[derive(Resource, Debug, Clone)]
 pub struct ServerRackTelemetry {
     pub cpu_load: f32,
+    pub ram_load: f32,
 }
 
 impl Default for ServerRackTelemetry {
     fn default() -> Self {
-        Self { cpu_load: 0.25 }
+        Self {
+            cpu_load: 0.25,
+            ram_load: 0.40,
+        }
     }
 }
 
@@ -241,39 +267,85 @@ pub fn redraw_whiteboard_surface(
     true
 }
 
-/// Exact Oracle `plants-lamps.js:11-20` floor lamp with metal stem, linen shade, night bulb, & PointLight.
+/// Exact Oracle `plants-lamps.js:11-20` floor lamp with open-ended double-sided tapered shade,
+/// night bulb, clickable toggle (`lamp0..3`), and dedicated `PointLight`.
 #[allow(clippy::too_many_arguments)]
 fn spawn_floor_lamp(
     commands: &mut Commands,
     palette: &mut WorldPalette,
     materials: &mut Assets<StandardMaterial>,
+    index: usize,
     x: f32,
     z: f32,
     h: f32,
 ) {
     let metal = palette.mat(materials, "#2B2F36", 0.35, 0.65);
-    let shade = palette.mat(materials, "#F6E3BE", 0.9, 0.0);
-    let bulb_m = palette.owned_emissive(materials, "#EDE6D6", 0.4);
-
-    spawn_cyl(commands, palette, metal.clone(), Vec3::new(x, 0.03, z), 0.48, 0.06);
-    spawn_cyl(commands, palette, metal, Vec3::new(x, h * 0.5, z), 0.06, h);
-    spawn_cyl(commands, palette, shade, Vec3::new(x, h + 0.1, z), 0.56, 0.38);
-    let bulb_ent = spawn_sphere(commands, palette, bulb_m.clone(), Vec3::new(x, h - 0.02, z), Vec3::splat(0.22));
-    commands.entity(bulb_ent).insert(FloorLampBulb { material: bulb_m });
-    commands.spawn((
-        WorldEntity,
-        RoomLamp {
-            base_intensity: 26_000.0,
-        },
-        PointLight {
-            color: crate::palette::srgb_hex("#FFB866"),
-            intensity: 0.0,
-            range: 7.5,
-            shadows_enabled: false,
+    let shade_mat = palette.add_owned_material(
+        materials,
+        StandardMaterial {
+            base_color: srgb_hex("#F6E3BE"),
+            perceptual_roughness: 0.9,
+            cull_mode: None,
+            double_sided: true,
             ..default()
         },
-        Transform::from_xyz(x, h + 0.05, z),
-    ));
+    );
+    let bulb_m = palette.owned_emissive(materials, "#EDE6D6", 0.4);
+    let light_ent = commands
+        .spawn((
+            WorldEntity,
+            PointLight {
+                color: srgb_hex("#FFB866"),
+                intensity: 0.0,
+                range: 7.5,
+                shadows_enabled: false,
+                ..default()
+            },
+            Transform::from_xyz(x, h + 0.05, z),
+        ))
+        .id();
+
+    commands
+        .spawn((
+            WorldEntity,
+            InteractiveProp::new(LAMP_IDS[index % LAMP_IDS.len()], "lights", "Floor Lamp"),
+            FloorLamp {
+                index,
+                on: false,
+                night: false,
+                bulb_mat: bulb_m.clone(),
+                shade_mat: shade_mat.clone(),
+                light: light_ent,
+            },
+            Transform::from_xyz(x, 0.0, z),
+            Visibility::default(),
+        ))
+        .with_children(|g| {
+            g.spawn((
+                WorldEntity,
+                Mesh3d(palette.unit_cyl.clone()),
+                MeshMaterial3d(metal.clone()),
+                Transform::from_xyz(0.0, 0.03, 0.0).with_scale(Vec3::new(0.48, 0.06, 0.48)),
+            ));
+            g.spawn((
+                WorldEntity,
+                Mesh3d(palette.unit_cyl.clone()),
+                MeshMaterial3d(metal),
+                Transform::from_xyz(0.0, h * 0.5, 0.0).with_scale(Vec3::new(0.06, h, 0.06)),
+            ));
+            g.spawn((
+                WorldEntity,
+                Mesh3d(palette.lamp_shade_mesh.clone()),
+                MeshMaterial3d(shade_mat),
+                Transform::from_xyz(0.0, h + 0.1, 0.0),
+            ));
+            g.spawn((
+                WorldEntity,
+                Mesh3d(palette.unit_sphere.clone()),
+                MeshMaterial3d(bulb_m),
+                Transform::from_xyz(0.0, h - 0.02, 0.0).with_scale(Vec3::splat(0.22)),
+            ));
+        });
 }
 
 /// Spawns 1:1 whiteboard, `SHIP IT` neon sign, 3-hand analog `WallClock`, Cozy framed art,
@@ -535,7 +607,7 @@ pub fn spawn_furniture(
         spawn_typed_plant(commands, palette, materials, -7.82, 3.08, 1.9, 0.35, PlantKind::Snake);
     }
 
-    // 5. Coffee corner (`coffee.js`: cabinet + 3 doors + handles, espresso, portafilter, mugs, torus donuts, snake plant)
+    // 5. Coffee corner (`coffee.js`: cabinet + 3 doors + handles, espresso, portafilter, mugs, torus donuts, snake plant, brew steam)
     {
         let [cx, cz, cry] = spec.coffee;
         let rot = Quat::from_rotation_y(cry);
@@ -547,7 +619,7 @@ pub fn spawn_furniture(
         let door_m = palette.mat(materials, door_col, 0.7, 0.0);
         let top_m = palette.mat(materials, top_col, 0.35, 0.05);
         let mach_m = palette.mat(materials, "#24282F", 0.35, 0.4);
-        let led_m = palette.emissive(materials, "#FF6B4A", 1.5);
+        let led_m = palette.owned_emissive(materials, "#FF6B4A", 1.5);
         let white_m = palette.mat(materials, "#FFFFFF", 0.35, 0.0);
 
         spawn_box_rot(commands, palette, cab_m, at(0.0, 0.46, 0.0), Vec3::new(2.9, 0.92, 0.75), rot);
@@ -561,10 +633,41 @@ pub fn spawn_furniture(
             MeshMaterial3d(top_m),
             Transform::from_translation(at(0.0, 0.955, 0.0)).with_rotation(rot),
         ));
-        spawn_box_rot(commands, palette, mach_m, at(-0.85, 1.3, 0.08), Vec3::new(0.52, 0.62, 0.46), rot);
+        let espresso_ent = spawn_box_rot(commands, palette, mach_m, at(-0.85, 1.3, 0.08), Vec3::new(0.52, 0.62, 0.46), rot);
         spawn_box_rot(commands, palette, metal.clone(), at(-0.85, 1.17, -0.2), Vec3::new(0.3, 0.05, 0.14), rot);
         spawn_cyl(commands, palette, white_m.clone(), at(-0.85, 1.06, -0.18), 0.12, 0.08);
-        spawn_sphere(commands, palette, led_m, at(-0.69, 1.5, -0.15), Vec3::splat(0.06));
+        spawn_sphere(commands, palette, led_m.clone(), at(-0.69, 1.5, -0.15), Vec3::splat(0.06));
+        let steam_pos = at(-0.85, 1.24, -0.18);
+        let s0 = commands
+            .spawn((
+                WorldEntity,
+                Mesh3d(palette.unit_plane.clone()),
+                Transform::from_translation(steam_pos)
+                    .with_rotation(rot)
+                    .with_scale(Vec3::new(0.16, 0.32, 1.0)),
+                Visibility::Hidden,
+            ))
+            .id();
+        let s1 = commands
+            .spawn((
+                WorldEntity,
+                Mesh3d(palette.unit_plane.clone()),
+                Transform::from_translation(steam_pos)
+                    .with_rotation(rot * Quat::from_rotation_y(FRAC_PI_2))
+                    .with_scale(Vec3::new(0.16, 0.32, 1.0)),
+                Visibility::Hidden,
+            ))
+            .id();
+        commands.entity(espresso_ent).insert((
+            InteractiveProp::new("coffee", "coffee", "Coffee Machine"),
+            CoffeeMachine {
+                led_mat: led_m,
+                brew_left: 0.0,
+                brewing_now: false,
+                steam_mats: [None, None],
+                steam_ents: [s0, s1],
+            },
+        ));
         for (k, col) in ["#FFFFFF", "#FFE787", "#BFDDF7"].iter().enumerate() {
             let mm = palette.mat(materials, col, 0.35, 0.0);
             spawn_cyl(commands, palette, mm, at(-0.05 + k as f32 * 0.22, 1.06, 0.12), 0.125, 0.13);
@@ -674,7 +777,7 @@ pub fn spawn_furniture(
         }
     }
 
-    // 7. CPU-Scaled Server Racks (`server-racks.js`: 3 racks, glass doors, 84 blinking LEDs, 6x 5-blade fans)
+    // 7. CPU-Scaled Server Racks (`server-racks.js`: 3 racks, glass doors, 84 independent LEDs, 6x 5-blade fans)
     {
         let [rx, rz, rry] = spec.racks;
         let rot = Quat::from_rotation_y(rry);
@@ -685,50 +788,35 @@ pub fn spawn_furniture(
         let fan_m = palette.mat(materials, "#9AA3AD", 0.4, 0.5);
         let shroud_m = palette.mat(materials, "#15181D", 0.6, 0.2);
 
-        // 6 shared blink-bank owned_emissive materials drive all 84 rack LEDs cleanly (0 leaks!)
-        let led_specs: [(&'static str, f32); 6] = [
-            ("#5BE37D", 0.0),
-            ("#5BE37D", 1.7),
-            ("#FFB347", 0.9),
-            ("#FFB347", 2.6),
-            ("#4FB6FF", 1.3),
-            ("#4FB6FF", 3.1),
-        ];
-        let mut led_banks: Vec<Handle<StandardMaterial>> = Vec::with_capacity(6);
-        for (hex_col, phase) in led_specs {
-            let h = palette.owned_emissive(materials, hex_col, 1.6);
-            commands.spawn((
-                WorldEntity,
-                ServerLedBank {
-                    material: h.clone(),
-                    base_hex: hex_col,
-                    phase,
-                    lit: true,
-                },
-            ));
-            led_banks.push(h);
-        }
-
         for i in 0..3 {
             let x = -1.05 + i as f32 * 1.05;
-            spawn_box_rot(commands, palette, rack_m.clone(), at(x, 1.2, 0.0), Vec3::new(0.95, 2.4, 0.8), rot);
+            let rack_body = spawn_box_rot(commands, palette, rack_m.clone(), at(x, 1.2, 0.0), Vec3::new(0.95, 2.4, 0.8), rot);
+            commands.entity(rack_body).insert(InteractiveProp::new("racks", "server", "Server Racks"));
             for r in 0..7 {
                 let y = 0.34 + r as f32 * 0.29;
                 spawn_box_rot(commands, palette, blade_m.clone(), at(x, y, 0.41), Vec3::new(0.8, 0.22, 0.03), rot);
                 for k in 0..4 {
-                    let bank_idx = match k {
-                        3 => 4 + ((i + r) % 2),
-                        1 => 2 + ((i + r) % 2),
-                        _ => (i + r + k) % 2,
+                    let base_hex = match k {
+                        3 => "#4FB6FF",
+                        1 => "#FFB347",
+                        _ => "#5BE37D",
                     };
-                    spawn_box_rot(
+                    let led_m = palette.owned_emissive(materials, base_hex, 1.6);
+                    let led_ent = spawn_box_rot(
                         commands,
                         palette,
-                        led_banks[bank_idx].clone(),
+                        led_m.clone(),
                         at(x + 0.12 + k as f32 * 0.08, y, 0.436),
                         Vec3::new(0.05, 0.05, 0.02),
                         rot,
                     );
+                    let led_idx = i * 28 + r * 4 + k;
+                    commands.entity(led_ent).insert(ServerLed {
+                        phase: (led_idx as f32) * 0.73,
+                        base_hex,
+                        lit: true,
+                        material: led_m,
+                    });
                 }
             }
             // Translucent smoked-glass front door
@@ -877,13 +965,16 @@ pub fn spawn_furniture(
             for (px, pz, s, kind) in plants {
                 spawn_typed_plant(commands, palette, materials, px, 0.0, pz, s, kind);
             }
-            for &(lx, lz, h) in &[
+            for (idx, &(lx, lz, h)) in [
                 (-7.5_f32, -5.45_f32, 2.1_f32),
                 (6.25, -4.75, 1.7),
                 (13.6, 4.4, 2.1),
                 (-7.6, 1.6, 2.1),
-            ] {
-                spawn_floor_lamp(commands, palette, materials, lx, lz, h);
+            ]
+            .iter()
+            .enumerate()
+            {
+                spawn_floor_lamp(commands, palette, materials, idx, lx, lz, h);
             }
         } else {
             let plants = [
@@ -896,34 +987,44 @@ pub fn spawn_furniture(
             for (px, pz, s, kind) in plants {
                 spawn_typed_plant(commands, palette, materials, px, 0.0, pz, s, kind);
             }
-            for &(lx, lz, h) in &[
+            for (idx, &(lx, lz, h)) in [
                 (-0.75_f32, -5.45_f32, 2.1_f32),
                 (7.55, 3.9, 2.1),
                 (-7.4, 3.3, 2.1),
-            ] {
-                spawn_floor_lamp(commands, palette, materials, lx, lz, h);
+            ]
+            .iter()
+            .enumerate()
+            {
+                spawn_floor_lamp(commands, palette, materials, idx, lx, lz, h);
             }
         }
     }
 
-    // 11. Spinning Globe (`room-pieces.js:93-106`)
+    // 11. Spinning Globe + 1.15π C-Meridian (`room-pieces.js:93-106`)
     {
         let [gx, gz] = spec.globe;
         let brass = palette.mat(materials, "#B08D57", 0.35, 0.6);
         let globe_mat = palette.textured_lit(images, materials, draw_globe_map(), 0.35);
 
-        spawn_cyl(commands, palette, wood_dark, Vec3::new(gx, 0.05, gz), 0.70, 0.10);
+        let stand = spawn_cyl(commands, palette, wood_dark, Vec3::new(gx, 0.05, gz), 0.70, 0.10);
+        commands
+            .entity(stand)
+            .insert(InteractiveProp::new("globe", "window", "Office Globe"));
         spawn_cyl(commands, palette, brass.clone(), Vec3::new(gx, 0.55, gz), 0.07, 0.95);
         commands
             .spawn((
                 WorldEntity,
+                InteractiveProp::new("globe", "window", "Office Globe"),
                 Transform::from_xyz(gx, 1.4, gz).with_rotation(Quat::from_rotation_z(0.38)),
                 Visibility::default(),
             ))
             .with_children(|tilt| {
                 tilt.spawn((
                     WorldEntity,
-                    SpinningGlobe { speed: 0.25 },
+                    SpinningGlobe {
+                        speed: 0.25,
+                        boost: 0.0,
+                    },
                     Mesh3d(palette.unit_sphere.clone()),
                     MeshMaterial3d(globe_mat),
                     Transform::IDENTITY.with_scale(Vec3::splat(0.88)),
@@ -931,12 +1032,12 @@ pub fn spawn_furniture(
                 tilt.spawn((
                     WorldEntity,
                     GlobeMeridian,
-                    Mesh3d(palette.thin_ring.clone()),
+                    Mesh3d(palette.globe_meridian_mesh.clone()),
                     MeshMaterial3d(brass),
-                    // Bevy's Torus lies in XZ (normal +Y); Rx(FRAC_PI_2) tilts it into a vertical
-                    // pole-to-pole meridian plane and Ry(FRAC_PI_4) faces the isometric camera.
+                    // `globe_meridian_mesh` is a 1.15π XY arc (normal +Z); rotating -0.575π around Z
+                    // centers it pole-to-pole across ±Y and Ry(FRAC_PI_4) faces the camera.
                     Transform::IDENTITY
-                        .with_rotation(Quat::from_rotation_y(FRAC_PI_4) * Quat::from_rotation_x(FRAC_PI_2)),
+                        .with_rotation(Quat::from_rotation_y(FRAC_PI_4) * Quat::from_rotation_z(-0.575 * PI)),
                 ));
             });
     }
@@ -1025,12 +1126,36 @@ pub fn spawn_furniture(
     }
 }
 
+#[derive(SystemParam)]
+pub struct FurnitureAnimParams<'w, 's> {
+    clocks_q: Query<'w, 's, &'static WallClock>,
+    leds_q: Query<'w, 's, &'static mut ServerLed>,
+    neon_q: Query<'w, 's, &'static NeonSign>,
+    lamps_q: Query<'w, 's, &'static mut FloorLamp>,
+    point_lights_q: Query<'w, 's, &'static mut PointLight>,
+    coffee_q: Query<'w, 's, &'static mut CoffeeMachine>,
+    vis_q: Query<'w, 's, &'static mut Visibility>,
+    tfs: ParamSet<
+        'w,
+        's,
+        (
+            Query<'w, 's, (&'static mut SpinningGlobe, &'static mut Transform)>,
+            Query<'w, 's, (&'static ServerFan, &'static mut Transform)>,
+            Query<'w, 's, (&'static mut DeployRocket, &'static mut Transform)>,
+            Query<'w, 's, (Entity, &'static mut RocketParticle, &'static mut Transform)>,
+            Query<'w, 's, (&'static mut RoomPlant, &'static mut Transform)>,
+            Query<'w, 's, &'static mut Transform>,
+        ),
+    >,
+}
+
 /// Live `Update` animation system for core furniture:
 /// - Ticking 3-hand `WallClock`
-/// - `SpinningGlobe`
-/// - CPU-scaled `ServerFan` & blinking `ServerLedBank`
-/// - Night glow on `NeonSign` & `FloorLampBulb`
-/// - `DeployRocket` launch rumble/ascent + smoke puffs + 70-piece gravity/spin confetti lifecycle.
+/// - `SpinningGlobe` + click `+6.0 rad/s` spin impulse
+/// - CPU-scaled `ServerFan` + 84 independent RAM-mood `ServerLed`s
+/// - `SHIP IT` night glow + per-lamp clickable `FloorLamp` toggle
+/// - Clickable `CoffeeMachine` (`5.0 s` brew + green LED + `CupSteamMaterial`) & rustling `RoomPlant`s
+/// - `DeployRocket` launch rumble/ascent + alpha-fading smoke puffs & 70-piece gravity/spin confetti.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_furniture_system(
     mut commands: Commands,
@@ -1039,109 +1164,236 @@ pub fn animate_furniture_system(
     clock_override: Option<Res<ClockTimeOverride>>,
     telemetry: Option<Res<ServerRackTelemetry>>,
     mut rocket_queue: Option<ResMut<RocketLaunchQueue>>,
+    prop_ev: Option<Res<Events<PropActivated>>>,
+    mut prop_cursor: bevy::prelude::Local<EventCursor<PropActivated>>,
+    mut rack_party: bevy::prelude::Local<f32>,
     mut palette: Option<ResMut<WorldPalette>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
-    clocks_q: Query<&WallClock>,
-    mut led_banks_q: Query<&mut ServerLedBank>,
-    neon_q: Query<&NeonSign>,
-    lamp_bulbs_q: Query<&FloorLampBulb>,
-    mut tfs: ParamSet<(
-        Query<(&SpinningGlobe, &mut Transform)>,
-        Query<(&ServerFan, &mut Transform)>,
-        Query<(&mut DeployRocket, &mut Transform)>,
-        Query<(Entity, &mut RocketParticle, &mut Transform)>,
-        Query<&mut Transform>,
-    )>,
-    mut vis_q: Query<&mut Visibility>,
+    mut steam_mats: Option<ResMut<Assets<CupSteamMaterial>>>,
+    mut q: FurnitureAnimParams,
 ) {
     let dt = time.delta_secs();
     let t = time.elapsed_secs();
+    let night = lighting.as_deref().is_some_and(LightingState::is_night);
+    let lighting_changed = lighting.as_ref().is_some_and(|l| l.is_changed());
+
+    let mut rocket_clicked = false;
+    let mut globe_clicked = false;
+    let mut coffee_clicked = false;
+    let mut plants_clicked = false;
+    let mut lamp_toggle_mask: u8 = 0;
+    if let Some(ev_res) = prop_ev.as_deref() {
+        for ev in prop_cursor.read(ev_res) {
+            match ev.id {
+                "rocket" => rocket_clicked = true,
+                "globe" | "window" => globe_clicked = true,
+                "coffee" => coffee_clicked = true,
+                "plants" | "plant" => plants_clicked = true,
+                "racks" => *rack_party = 1.2,
+                "lamp0" => lamp_toggle_mask |= 1 << 0,
+                "lamp1" => lamp_toggle_mask |= 1 << 1,
+                "lamp2" => lamp_toggle_mask |= 1 << 2,
+                "lamp3" => lamp_toggle_mask |= 1 << 3,
+                _ => {}
+            }
+        }
+    }
+    if *rack_party > 0.0 {
+        *rack_party = (*rack_party - dt).max(0.0);
+    }
 
     // 1. Ticking 3-hand analog WallClock (`room-update.js:105-106`)
-    if !clocks_q.is_empty() {
+    if !q.clocks_q.is_empty() {
         let (hour, minute, second) = if let Some(ov) = clock_override {
             (ov.hour, ov.minute, ov.second)
         } else {
             let now = Local::now();
             (now.hour(), now.minute(), now.second() as f32)
         };
-        let mut hand_tf_q = tfs.p4();
-        for clock in &clocks_q {
+        let mut hand_tf_q = q.tfs.p5();
+        for clock in &q.clocks_q {
             apply_clock_time(clock, hour, minute, second, &mut hand_tf_q);
         }
     }
 
-    // 2. Spinning Globe (`room-update.js:58`)
-    for (g, mut tf) in &mut tfs.p0() {
-        tf.rotate_y(dt * g.speed);
+    // 2. Spinning Globe + click spin impulse (`room-update.js:58`, `props.js:147`)
+    for (mut g, mut tf) in &mut q.tfs.p0() {
+        if globe_clicked {
+            g.boost += 6.0;
+        }
+        g.boost *= (-dt * 1.4).exp();
+        if g.boost < 0.01 {
+            g.boost = 0.0;
+        }
+        tf.rotate_y(dt * (g.speed + g.boost));
     }
 
-    // 3. CPU-scaled Server Rack Fans & Blinking LEDs (`room-update.js:59-64`)
+    // 3. Room plant click rustle sway (`props.js:128, 214`)
+    for (mut plant, mut tf) in &mut q.tfs.p4() {
+        if plants_clicked {
+            plant.rustle_t = 0.7;
+        }
+        if plant.rustle_t > 0.0 {
+            plant.rustle_t = (plant.rustle_t - dt).max(0.0);
+            let k = plant.rustle_t / 0.7;
+            let amp = k * 0.09;
+            tf.rotation = plant.base_rot
+                * Quat::from_euler(EulerRot::XYZ, (t * 22.0).sin() * amp, 0.0, (t * 19.0).cos() * amp);
+        } else if tf.rotation != plant.base_rot {
+            tf.rotation = plant.base_rot;
+        }
+    }
+
+    // 4. CPU-scaled Server Rack Fans & 84 independent RAM-mood LEDs (`server-racks.js`, `room-update.js:59-64,147-150`)
     let cpu_load = telemetry.as_ref().map(|m| m.cpu_load.clamp(0.0, 1.0)).unwrap_or(0.25);
+    let ram_load = telemetry.as_ref().map(|m| m.ram_load.clamp(0.0, 1.0)).unwrap_or(0.40);
+    let mood_override = if ram_load >= 0.88 {
+        Some("#FF5A4E")
+    } else if ram_load >= 0.70 {
+        Some("#FFB347")
+    } else {
+        None
+    };
     let fan_omega = 3.0 + cpu_load * 30.0;
-    for (fan, mut tf) in &mut tfs.p1() {
+    for (fan, mut tf) in &mut q.tfs.p1() {
         tf.rotate_y(fan_omega * fan.speed * dt);
     }
-    let led_freq = 2.5 + cpu_load * 12.0;
-    for mut bank in &mut led_banks_q {
-        let pulse = (t * led_freq + bank.phase * 2.3).sin();
-        let next_lit = pulse > -0.25;
-        if next_lit != bank.lit {
-            bank.lit = next_lit;
-            if let Some(mats) = materials.as_deref_mut()
-                && let Some(mat) = mats.get_mut(&bank.material)
-            {
-                let lin = crate::palette::srgb_hex(bank.base_hex).to_linear();
-                let intensity = if next_lit { 1.6 } else { 0.14 };
-                mat.emissive = LinearRgba::new(lin.red * intensity, lin.green * intensity, lin.blue * intensity, 1.0);
+    let led_freq = 2.5 + cpu_load * 12.0 + if *rack_party > 0.0 { 16.0 } else { 0.0 };
+    if let Some(mats) = materials.as_deref_mut() {
+        for mut led in &mut q.leds_q {
+            let pulse = (t * led_freq + led.phase * 2.3).sin();
+            let next_lit = pulse > -0.25;
+            let active_hex = mood_override.unwrap_or(led.base_hex);
+            let lin = srgb_hex(active_hex).to_linear();
+            let intensity = if next_lit { 1.6 } else { 0.14 };
+            if next_lit != led.lit || mood_override.is_some() || led.lit {
+                led.lit = next_lit;
+                if let Some(mat) = mats.get_mut(&led.material) {
+                    mat.emissive = LinearRgba::new(lin.red * intensity, lin.green * intensity, lin.blue * intensity, 1.0);
+                }
             }
         }
     }
 
-    // 4. Night glow on SHIP IT NeonSign & FloorLampBulbs
-    if let Some(light) = lighting
-        && light.is_changed()
+    // 5. Night glow on SHIP IT NeonSign + per-lamp clickable FloorLamp switches (`plants-lamps.js`, `props.js:135`)
+    if lighting_changed
         && let Some(mats) = materials.as_deref_mut()
     {
-        let night = light.is_night();
         let neon_str = if night { 2.6 } else { 1.25 };
-        for n in &neon_q {
+        for n in &q.neon_q {
             if let Some(mat) = mats.get_mut(&n.material) {
                 mat.emissive = LinearRgba::new(neon_str, neon_str, neon_str, 1.0);
             }
         }
-        let (bulb_col, bulb_str) = if night {
-            (Color::srgb_u8(255, 224, 158), 2.5_f32)
-        } else {
-            (Color::srgb_u8(237, 230, 214), 0.4_f32)
-        };
-        let blin = bulb_col.to_linear();
-        for b in &lamp_bulbs_q {
-            if let Some(mat) = mats.get_mut(&b.material) {
-                mat.base_color = bulb_col;
-                mat.emissive = LinearRgba::new(blin.red * bulb_str, blin.green * bulb_str, blin.blue * bulb_str, 1.0);
+    }
+    for mut lamp in &mut q.lamps_q {
+        let mut changed = false;
+        if lighting_changed && lamp.night != night {
+            lamp.night = night;
+            lamp.on = night;
+            changed = true;
+        }
+        if (lamp.index < 4) && ((lamp_toggle_mask & (1 << lamp.index)) != 0) {
+            lamp.on = !lamp.on;
+            changed = true;
+        }
+        if changed || lamp.is_added() {
+            if let Ok(mut pt) = q.point_lights_q.get_mut(lamp.light) {
+                pt.intensity = if lamp.on {
+                    if night { 26_000.0 } else { 14_000.0 }
+                } else {
+                    0.0
+                };
+            }
+            if let Some(mats) = materials.as_deref_mut() {
+                let (bulb_col, bulb_str) = if lamp.on {
+                    (Color::srgb_u8(255, 224, 158), 2.5_f32)
+                } else {
+                    (Color::srgb_u8(237, 230, 214), 0.4_f32)
+                };
+                let blin = bulb_col.to_linear();
+                if let Some(mat) = mats.get_mut(&lamp.bulb_mat) {
+                    mat.base_color = bulb_col;
+                    mat.emissive = LinearRgba::new(blin.red * bulb_str, blin.green * bulb_str, blin.blue * bulb_str, 1.0);
+                }
+                if let Some(smat) = mats.get_mut(&lamp.shade_mat) {
+                    smat.emissive = if lamp.on {
+                        LinearRgba::new(0.45, 0.36, 0.22, 1.0)
+                    } else {
+                        LinearRgba::BLACK
+                    };
+                }
             }
         }
     }
 
-    // 5. DeployRocket launch trigger + ascent + smoke puffs + 70-piece confetti burst (`room-update.js:85-99`)
-    let mut trigger_now = false;
-    if let Some(ref mut q) = rocket_queue
-        && q.pending
+    // 6. Coffee machine brew cycle (`5.0 s`, green LED `#5BE37D`, crossed `CupSteamMaterial`)
+    for mut cm in &mut q.coffee_q {
+        if coffee_clicked {
+            cm.brew_left = 5.0;
+        }
+        if cm.brew_left > 0.0 {
+            cm.brew_left = (cm.brew_left - dt).max(0.0);
+        }
+        let brewing = cm.brew_left > 0.0;
+        if brewing != cm.brewing_now {
+            cm.brewing_now = brewing;
+            if let Some(mats) = materials.as_deref_mut()
+                && let Some(mat) = mats.get_mut(&cm.led_mat)
+            {
+                let hex_col = if brewing { "#5BE37D" } else { "#FF6B4A" };
+                let col = srgb_hex(hex_col);
+                let lin = col.to_linear();
+                mat.base_color = col;
+                mat.emissive = LinearRgba::new(lin.red * 1.6, lin.green * 1.6, lin.blue * 1.6, 1.0);
+            }
+            for &sent in &cm.steam_ents {
+                if let Ok(mut vis) = q.vis_q.get_mut(sent) {
+                    *vis = if brewing {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    };
+                }
+            }
+        }
+        if brewing && let Some(steam_assets) = steam_mats.as_deref_mut() {
+            let opacity = (cm.brew_left.min(1.0) * 0.55).clamp(0.05, 0.55);
+            for k in 0..2 {
+                let phase = k as f32 * 1.57;
+                if let Some(ref handle) = cm.steam_mats[k] {
+                    if let Some(sm) = steam_assets.get_mut(handle) {
+                        sm.params = Vec4::new(t, 1.0, opacity, phase);
+                    }
+                } else {
+                    let h = steam_assets.add(CupSteamMaterial {
+                        params: Vec4::new(t, 1.0, opacity, phase),
+                    });
+                    commands.entity(cm.steam_ents[k]).insert(MeshMaterial3d(h.clone()));
+                    cm.steam_mats[k] = Some(h);
+                }
+            }
+        }
+    }
+
+    // 7. DeployRocket launch trigger + ascent + smoke puffs + 70-piece confetti burst (`room-update.js:85-99`)
+    let mut trigger_now = rocket_clicked;
+    if let Some(ref mut rq) = rocket_queue
+        && rq.pending
     {
-        q.pending = false;
+        rq.pending = false;
         trigger_now = true;
     }
 
     let mut puff_origins: Vec<Vec3> = Vec::new();
     let mut confetti_origins: Vec<Vec3> = Vec::new();
 
-    for (mut rocket, mut tf) in &mut tfs.p2() {
+    for (mut rocket, mut tf) in &mut q.tfs.p2() {
         if trigger_now && rocket.flight_t < 0.0 {
             rocket.flight_t = 0.0;
             rocket.confetti_spawned = false;
             rocket.puff_accum = 0.0;
-            if let Ok(mut v) = vis_q.get_mut(rocket.flame) {
+            if let Ok(mut v) = q.vis_q.get_mut(rocket.flame) {
                 *v = Visibility::Inherited;
             }
         }
@@ -1179,7 +1431,7 @@ pub fn animate_furniture_system(
                 rocket.flight_t = -1.0;
                 tf.translation = rocket.home;
                 tf.scale = Vec3::splat(0.01);
-                if let Ok(mut v) = vis_q.get_mut(rocket.flame) {
+                if let Ok(mut v) = q.vis_q.get_mut(rocket.flame) {
                     *v = Visibility::Hidden;
                 }
             }
@@ -1190,9 +1442,18 @@ pub fn animate_furniture_system(
 
     if let (Some(pal), Some(mats)) = (palette.as_deref_mut(), materials.as_deref_mut()) {
         if !puff_origins.is_empty() {
-            let puff_m = pal.mat(mats, "#F1F1F1", 0.95, 0.0);
             let mut prng = FurnRng((((t * 1000.0) as u64).wrapping_add(19) % 2_147_483_646) + 1);
+            let base_puff = srgb_hex("#F1F1F1");
             for origin in puff_origins {
+                let puff_m = pal.add_owned_material(
+                    mats,
+                    StandardMaterial {
+                        base_color: base_puff.with_alpha(0.5),
+                        alpha_mode: AlphaMode::Blend,
+                        perceptual_roughness: 0.95,
+                        ..default()
+                    },
+                );
                 let jitter = Vec3::new(prng.range(-0.08, 0.08), 0.0, prng.range(-0.08, 0.08));
                 let vel = Vec3::new(prng.range(-0.3, 0.3), -0.4, prng.range(-0.3, 0.3));
                 commands.spawn((
@@ -1203,21 +1464,31 @@ pub fn animate_furniture_system(
                         spin: Vec3::ZERO,
                         life: 1.2,
                         max_life: 1.2,
+                        base_color: base_puff,
+                        material: puff_m.clone(),
                     },
                     Mesh3d(pal.unit_sphere.clone()),
-                    MeshMaterial3d(puff_m.clone()),
+                    MeshMaterial3d(puff_m),
                     Transform::from_translation(origin + jitter).with_scale(Vec3::splat(0.24)),
                 ));
             }
         }
         if !confetti_origins.is_empty() {
-            let conf_mats: Vec<Handle<StandardMaterial>> = CONFETTI_COLORS
-                .iter()
-                .map(|c| pal.matte(mats, c))
-                .collect();
             let mut crng = FurnRng((((t * 1000.0) as u64).wrapping_add(97) % 2_147_483_646) + 1);
             for origin in confetti_origins {
                 for i in 0..CONFETTI_COUNT {
+                    let base_conf = srgb_hex(CONFETTI_COLORS[i % CONFETTI_COLORS.len()]);
+                    let conf_m = pal.add_owned_material(
+                        mats,
+                        StandardMaterial {
+                            base_color: base_conf,
+                            alpha_mode: AlphaMode::Blend,
+                            perceptual_roughness: 0.9,
+                            cull_mode: None,
+                            double_sided: true,
+                            ..default()
+                        },
+                    );
                     let vel = Vec3::new(
                         crng.range(-3.0, 3.0),
                         crng.range(1.0, 4.0),
@@ -1236,9 +1507,11 @@ pub fn animate_furniture_system(
                             spin,
                             life: 3.2,
                             max_life: 3.2,
+                            base_color: base_conf,
+                            material: conf_m.clone(),
                         },
                         Mesh3d(pal.unit_box.clone()),
-                        MeshMaterial3d(conf_mats[i % conf_mats.len()].clone()),
+                        MeshMaterial3d(conf_m),
                         Transform::from_translation(origin)
                             .with_scale(Vec3::new(0.14, 0.09, 0.008)),
                     ));
@@ -1247,12 +1520,24 @@ pub fn animate_furniture_system(
         }
     }
 
-    // 6. Step smoke puffs & gravity/spin confetti (`room-update.js:93-99`)
-    for (ent, mut p, mut tf) in &mut tfs.p3() {
+    // 8. Step smoke puffs & gravity/spin confetti with smooth alpha fade & 0-leak cleanup (`room-update.js:93-99`)
+    for (ent, mut p, mut tf) in &mut q.tfs.p3() {
         p.life -= dt;
         if p.life <= 0.0 {
             commands.entity(ent).try_despawn();
+            if let (Some(pal), Some(mats)) = (palette.as_deref_mut(), materials.as_deref_mut()) {
+                pal.remove_owned_material(mats, &p.material);
+            }
             continue;
+        }
+        let alpha = match p.kind {
+            ParticleKind::Puff => (p.life / p.max_life).clamp(0.0, 1.0) * 0.5,
+            ParticleKind::Confetti => (p.life / 0.6).clamp(0.0, 1.0),
+        };
+        if let Some(mats) = materials.as_deref_mut()
+            && let Some(mat) = mats.get_mut(&p.material)
+        {
+            mat.base_color = p.base_color.with_alpha(alpha);
         }
         match p.kind {
             ParticleKind::Puff => {
@@ -1546,12 +1831,12 @@ mod tests {
             .expect("GlobeMeridian entity must be spawned");
         let pal = world.resource::<WorldPalette>();
         assert_eq!(
-            meridian_mesh.0, pal.thin_ring,
-            "GlobeMeridian must use WorldPalette::thin_ring whose inner radius clears the 0.44m sphere"
+            meridian_mesh.0, pal.globe_meridian_mesh,
+            "GlobeMeridian must use WorldPalette::globe_meridian_mesh (1.15π open C-arc)"
         );
-        // Unrotated Bevy Torus normal is +Y; a vertical pole-to-pole meridian has rotated normal
+        // `torus_arc` lies in XY (normal +Z); a vertical pole-to-pole meridian has rotated normal
         // perpendicular to the globe's polar +Y axis (normal.y == 0).
-        let ring_normal = meridian_tf.rotation * Vec3::Y;
+        let ring_normal = meridian_tf.rotation * Vec3::Z;
         assert!(
             ring_normal.y.abs() < 1e-4,
             "GlobeMeridian must be upright vertical (ring_normal.y == 0), got {ring_normal:?}"
@@ -1560,5 +1845,80 @@ mod tests {
             (meridian_tf.scale - Vec3::ONE).length() < 1e-4,
             "GlobeMeridian must keep uniform 1.0 scale so inner radius stays 0.478m > 0.44m"
         );
+    }
+
+    #[test]
+    fn floor_lamps_84_racks_leds_coffee_and_globe_respond_to_clicks_with_ram_tint() {
+        use crate::layout::OfficeLayout;
+        use std::time::Duration;
+
+        let mut app = crate::tests::minimal_3d_test_app(OfficeLayout::Pro);
+        app.update();
+
+        assert_eq!(
+            app.world_mut().query::<&ServerLed>().iter(app.world()).count(),
+            84,
+            "ServerRacks must spawn 84 independent ServerLed components"
+        );
+        assert_eq!(
+            app.world_mut().query::<&FloorLamp>().iter(app.world()).count(),
+            4
+        );
+
+        // Trigger clicks on lamp0, coffee, globe, plants, rocket and elevate RAM pressure to critical
+        app.world_mut().resource_mut::<ServerRackTelemetry>().ram_load = 0.92;
+        app.world_mut().send_event(PropActivated {
+            id: "lamp0",
+            place: "lights",
+            label: "Floor Lamp",
+        });
+        app.world_mut().send_event(PropActivated {
+            id: "coffee",
+            place: "coffee",
+            label: "Coffee Machine",
+        });
+        app.world_mut().send_event(PropActivated {
+            id: "globe",
+            place: "window",
+            label: "Office Globe",
+        });
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(50));
+        app.update();
+
+        let lamp0_on = app
+            .world_mut()
+            .query::<&FloorLamp>()
+            .iter(app.world())
+            .find(|l| l.index == 0)
+            .unwrap()
+            .on;
+        let lamp1_on = app
+            .world_mut()
+            .query::<&FloorLamp>()
+            .iter(app.world())
+            .find(|l| l.index == 1)
+            .unwrap()
+            .on;
+        assert!(lamp0_on && !lamp1_on, "clicking lamp0 must toggle ONLY lamp0");
+
+        let coffee = app.world_mut().query::<&CoffeeMachine>().single(app.world()).unwrap();
+        assert!(coffee.brew_left > 4.0 && coffee.brewing_now);
+
+        let globe = app.world_mut().query::<&SpinningGlobe>().single(app.world()).unwrap();
+        assert!(globe.boost > 4.0, "clicking globe must add +6.0 rad/s spin impulse");
+
+        let first_led_mat = app
+            .world_mut()
+            .query::<&ServerLed>()
+            .iter(app.world())
+            .next()
+            .unwrap()
+            .material
+            .clone();
+        let mats = app.world().resource::<Assets<StandardMaterial>>();
+        let em = mats.get(&first_led_mat).unwrap().emissive;
+        assert!(em.red > em.green, "critical RAM pressure (>=0.88) must shift rack LEDs red");
     }
 }

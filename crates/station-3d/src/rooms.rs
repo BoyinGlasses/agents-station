@@ -2,7 +2,7 @@ use crate::backdrops::BackdropKind;
 use crate::hq_wing;
 use crate::layout::LayoutSpec;
 use crate::palette::{
-    WorldEntity, WorldPalette, spawn_box, spawn_box_rot, spawn_cone_rot, spawn_cyl, spawn_cyl_rot,
+    WorldEntity, WorldPalette, spawn_box, spawn_box_rot, spawn_cyl, spawn_cyl_rot,
     spawn_floor_quad, spawn_quad, spawn_sphere,
 };
 use crate::pro_floor;
@@ -29,6 +29,12 @@ pub struct WindowBlind {
     pub top_y: f32,
     pub full_height: f32,
     pub lowered: f32,
+}
+
+#[derive(Component, Debug, Clone, Copy)]
+pub struct RoomPlant {
+    pub base_rot: Quat,
+    pub rustle_t: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,96 +177,133 @@ pub fn spawn_typed_plant(
         palette.mat(materials, "#78B256", 0.5, 0.0),
     ];
 
-    spawn_cyl(commands, palette, pot_m, Vec3::new(x, y + 0.2 * s, z), 0.42 * s, 0.4 * s);
-    spawn_cyl(commands, palette, rim_m, Vec3::new(x, y + 0.4 * s, z), 0.5 * s, 0.04 * s);
-    spawn_cyl(commands, palette, soil_m, Vec3::new(x, y + 0.415 * s, z), 0.42 * s, 0.02 * s);
-
-    match kind {
-        PlantKind::Monstera => {
-            for i in 0..8 {
-                let a = (i as f32 / 8.0) * PI * 2.0 + ((i % 3) as f32 - 1.0) * 0.14;
-                let h = (0.58 + (i % 3) as f32 * 0.16) * s;
-                let r = (0.1 + (h / s) * 0.32) * s;
-                let sx = a.sin();
-                let cz = a.cos();
-                let stem_rot = Quat::from_euler(EulerRot::XYZ, cz * 0.38, 0.0, -sx * 0.38);
-                spawn_cyl_rot(
-                    commands,
-                    palette,
-                    leaves[2].clone(),
-                    Vec3::new(x + sx * r * 0.45, y + 0.42 * s + h * 0.5, z + cz * r * 0.45),
-                    0.028 * s,
-                    h,
-                    stem_rot,
-                );
-                let leaf_rot = Quat::from_euler(EulerRot::YXZ, a, cz * 0.65, -sx * 0.14);
-                commands.spawn((
-                    WorldEntity,
-                    Mesh3d(palette.unit_sphere.clone()),
-                    MeshMaterial3d(leaves[i % 2].clone()),
-                    Transform::from_translation(Vec3::new(x + sx * r, y + 0.42 * s + h, z + cz * r))
-                        .with_rotation(leaf_rot)
-                        .with_scale(Vec3::new(0.42 * s, 0.05 * s, 0.34 * s)),
-                ));
-            }
-        }
-        PlantKind::Snake => {
-            for i in 0..9 {
-                let a = (i as f32 / 9.0) * PI * 2.0 + 0.25;
-                let rad = (0.04 + (i % 3) as f32 * 0.038) * s;
-                let h = (0.56 + (i % 4) as f32 * 0.13) * s;
-                let tilt = if i % 2 == 0 { 0.12 } else { -0.1 };
-                let rot = Quat::from_euler(EulerRot::YXZ, a, tilt, -tilt * 0.6);
-                spawn_cone_rot(
-                    commands,
-                    palette,
-                    leaves[i % 3].clone(),
-                    Vec3::new(x + a.sin() * rad, y + 0.42 * s + h * 0.5, z + a.cos() * rad),
-                    Vec3::new(0.11 * s, h, 0.04 * s),
-                    rot,
-                );
-            }
-        }
-        PlantKind::Tree => {
-            spawn_cyl(commands, palette, trunk_m, Vec3::new(x, y + 1.05 * s, z), 0.12 * s, 1.3 * s);
-            let offsets = [
-                (0.0_f32, 1.92_f32, 0.0_f32, 0.84_f32),
-                (0.24, 1.72, 0.14, 0.72),
-                (-0.22, 1.76, 0.18, 0.70),
-                (0.12, 1.68, -0.24, 0.68),
-                (-0.2, 1.64, -0.18, 0.66),
-            ];
-            for (i, (ox, oy, oz, rad)) in offsets.iter().enumerate() {
-                spawn_sphere(
-                    commands,
-                    palette,
-                    leaves[i % 4].clone(),
-                    Vec3::new(x + ox * s, y + oy * s, z + oz * s),
-                    Vec3::new(rad * s, rad * 0.85 * s, rad * s),
-                );
-            }
-        }
-        PlantKind::Bush => {
-            for i in 0..6 {
-                let a = (i as f32 / 6.0) * PI * 2.0;
-                let py = 0.62 + (i % 2) as f32 * 0.12;
-                spawn_sphere(
-                    commands,
-                    palette,
-                    leaves[i % 4].clone(),
-                    Vec3::new(x + a.sin() * 0.15 * s, y + py * s, z + a.cos() * 0.15 * s),
-                    Vec3::new(0.38 * s, 0.44 * s, 0.38 * s),
-                );
-            }
-            spawn_sphere(
-                commands,
-                palette,
-                leaves[1].clone(),
-                Vec3::new(x, y + 0.86 * s, z),
-                Vec3::splat(0.42 * s),
+    commands
+        .spawn((
+            WorldEntity,
+            RoomPlant {
+                base_rot: Quat::IDENTITY,
+                rustle_t: 0.0,
+            },
+            crate::interact::InteractiveProp::new("plants", "office", "Office Plant"),
+            Transform::from_xyz(x, y, z),
+            Visibility::default(),
+        ))
+        .with_children(|g| {
+            let spawn_part = |g: &mut ChildSpawnerCommands,
+                              mesh: Handle<Mesh>,
+                              mat: Handle<StandardMaterial>,
+                              tf: Transform| {
+                g.spawn((WorldEntity, Mesh3d(mesh), MeshMaterial3d(mat), tf));
+            };
+            spawn_part(
+                g,
+                palette.unit_cyl.clone(),
+                pot_m,
+                Transform::from_xyz(0.0, 0.2 * s, 0.0).with_scale(Vec3::new(0.42 * s, 0.4 * s, 0.42 * s)),
             );
-        }
-    }
+            spawn_part(
+                g,
+                palette.unit_cyl.clone(),
+                rim_m,
+                Transform::from_xyz(0.0, 0.4 * s, 0.0).with_scale(Vec3::new(0.5 * s, 0.04 * s, 0.5 * s)),
+            );
+            spawn_part(
+                g,
+                palette.unit_cyl.clone(),
+                soil_m,
+                Transform::from_xyz(0.0, 0.415 * s, 0.0).with_scale(Vec3::new(0.42 * s, 0.02 * s, 0.42 * s)),
+            );
+
+            match kind {
+                PlantKind::Monstera => {
+                    for i in 0..8 {
+                        let a = (i as f32 / 8.0) * PI * 2.0 + ((i % 3) as f32 - 1.0) * 0.14;
+                        let h = (0.58 + (i % 3) as f32 * 0.16) * s;
+                        let r = (0.1 + (h / s) * 0.32) * s;
+                        let sx = a.sin();
+                        let cz = a.cos();
+                        let stem_rot = Quat::from_euler(EulerRot::XYZ, cz * 0.38, 0.0, -sx * 0.38);
+                        spawn_part(
+                            g,
+                            palette.unit_cyl.clone(),
+                            leaves[2].clone(),
+                            Transform::from_xyz(sx * r * 0.45, 0.42 * s + h * 0.5, cz * r * 0.45)
+                                .with_rotation(stem_rot)
+                                .with_scale(Vec3::new(0.028 * s, h, 0.028 * s)),
+                        );
+                        let leaf_rot = Quat::from_euler(EulerRot::YXZ, a, cz * 0.65, -sx * 0.14);
+                        spawn_part(
+                            g,
+                            palette.unit_sphere.clone(),
+                            leaves[i % 2].clone(),
+                            Transform::from_xyz(sx * r, 0.42 * s + h, cz * r)
+                                .with_rotation(leaf_rot)
+                                .with_scale(Vec3::new(0.42 * s, 0.05 * s, 0.34 * s)),
+                        );
+                    }
+                }
+                PlantKind::Snake => {
+                    for i in 0..9 {
+                        let a = (i as f32 / 9.0) * PI * 2.0 + 0.25;
+                        let rad = (0.04 + (i % 3) as f32 * 0.038) * s;
+                        let h = (0.56 + (i % 4) as f32 * 0.13) * s;
+                        let tilt = if i % 2 == 0 { 0.12 } else { -0.1 };
+                        let rot = Quat::from_euler(EulerRot::YXZ, a, tilt, -tilt * 0.6);
+                        spawn_part(
+                            g,
+                            palette.unit_cone.clone(),
+                            leaves[i % 3].clone(),
+                            Transform::from_xyz(a.sin() * rad, 0.42 * s + h * 0.5, a.cos() * rad)
+                                .with_rotation(rot)
+                                .with_scale(Vec3::new(0.11 * s, h, 0.04 * s)),
+                        );
+                    }
+                }
+                PlantKind::Tree => {
+                    spawn_part(
+                        g,
+                        palette.unit_cyl.clone(),
+                        trunk_m,
+                        Transform::from_xyz(0.0, 1.05 * s, 0.0).with_scale(Vec3::new(0.12 * s, 1.3 * s, 0.12 * s)),
+                    );
+                    let offsets = [
+                        (0.0_f32, 1.92_f32, 0.0_f32, 0.84_f32),
+                        (0.24, 1.72, 0.14, 0.72),
+                        (-0.22, 1.76, 0.18, 0.70),
+                        (0.12, 1.68, -0.24, 0.68),
+                        (-0.2, 1.64, -0.18, 0.66),
+                    ];
+                    for (i, (ox, oy, oz, rad)) in offsets.iter().enumerate() {
+                        spawn_part(
+                            g,
+                            palette.unit_sphere.clone(),
+                            leaves[i % 4].clone(),
+                            Transform::from_xyz(ox * s, oy * s, oz * s)
+                                .with_scale(Vec3::new(rad * s, rad * 0.85 * s, rad * s)),
+                        );
+                    }
+                }
+                PlantKind::Bush => {
+                    for i in 0..6 {
+                        let a = (i as f32 / 6.0) * PI * 2.0;
+                        let py = 0.62 + (i % 2) as f32 * 0.12;
+                        spawn_part(
+                            g,
+                            palette.unit_sphere.clone(),
+                            leaves[i % 4].clone(),
+                            Transform::from_xyz(a.sin() * 0.15 * s, py * s, a.cos() * 0.15 * s)
+                                .with_scale(Vec3::new(0.38 * s, 0.44 * s, 0.38 * s)),
+                        );
+                    }
+                    spawn_part(
+                        g,
+                        palette.unit_sphere.clone(),
+                        leaves[1].clone(),
+                        Transform::from_xyz(0.0, 0.86 * s, 0.0).with_scale(Vec3::splat(0.42 * s)),
+                    );
+                }
+            }
+        });
 }
 
 /// Backward-compatible plant wrapper used by `furniture.rs`.
