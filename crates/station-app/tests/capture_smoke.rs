@@ -38,3 +38,24 @@ fn capture_scene_smoke_writes_non_black_png_with_3d_and_hud_and_exits_cleanly() 
         "expected visible egui HUD badge pixels in top-left region, got {hud_bright_pixels}"
     );
 }
+
+#[test]
+fn parity_ledger_reaches_587_of_587_verified_with_zero_partial_or_unported() {
+    let ledger_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../PARITY_LEDGER.md");
+    let ledger = std::fs::read_to_string(&ledger_path).expect("read PARITY_LEDGER.md");
+    let mut verified = 0usize;
+    let mut partial = 0usize;
+    let mut unported = 0usize;
+    for line in ledger.lines() {
+        if line.starts_with("- [x] ") {
+            verified += 1;
+        } else if line.starts_with("- [~] ") {
+            partial += 1;
+        } else if line.starts_with("- [ ] ") {
+            unported += 1;
+        }
+    }
+    assert_eq!(partial, 0, "expected 0 partial [~] rows in PARITY_LEDGER.md");
+    assert_eq!(unported, 0, "expected 0 unported [ ] rows in PARITY_LEDGER.md");
+    assert_eq!(verified, 587, "expected all 587 rows verified [x] in PARITY_LEDGER.md");
+}
