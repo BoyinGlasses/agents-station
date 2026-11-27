@@ -25,6 +25,15 @@ impl OfficeLayout {
             Self::Hq => "hq",
         }
     }
+
+    /// Reference orthographic base zoom matching Oracle `renderer.js:56` (`HQ ? 0.56 : PRO ? 0.8 : 1`).
+    pub fn base_zoom(self) -> f32 {
+        match self {
+            Self::Hq => 0.56,
+            Self::Pro => 0.8,
+            Self::Cozy => 1.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -154,8 +163,8 @@ impl LayoutSpec {
                 },
                 center: if hq { Vec2::new(3.0, 9.0) } else { Vec2::new(3.0, 0.5) },
                 home: if hq { Vec3::new(3.0, 0.3, 9.0) } else { Vec3::new(3.0, 0.3, 0.7) },
-                cam_offset: if hq { Vec3::new(22.0, 25.0, 22.0) } else { Vec3::new(17.0, 20.0, 17.0) },
-                viewport_height: if hq { 27.5 } else { 19.5 },
+                cam_offset: if hq { Vec3::new(19.0, 23.0, 19.0) } else { Vec3::new(17.0, 20.0, 17.0) },
+                viewport_height: 2.0 * 8.8 / layout.base_zoom(),
                 shelf: [4.95, -7.62, 0.0],
                 globe: [8.0, -6.55],
                 board: [-3.42, 2.05, 7.25, 0.0],
@@ -187,7 +196,7 @@ impl LayoutSpec {
                 center: Vec2::ZERO,
                 home: Vec3::new(0.0, 0.3, 0.2),
                 cam_offset: Vec3::new(18.0, 16.0, 18.0),
-                viewport_height: 16.0,
+                viewport_height: 2.0 * 8.8 / layout.base_zoom(),
                 shelf: [-5.2, -5.62, 0.0],
                 globe: [0.6, -5.0],
                 board: [-7.94, 2.05, -2.6, 0.0],

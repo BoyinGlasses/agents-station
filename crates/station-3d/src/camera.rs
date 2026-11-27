@@ -500,8 +500,103 @@ pub struct UiInputCapture {
     pub wants_pointer: bool,
 }
 
+/// Computes the Three.js `Resize()` / `FixedVertical` orthographic world height for `layout`, `aspect`, and relative `zoom`.
+pub fn ortho_frustum_height(layout: OfficeLayout, aspect: f32, zoom: f32) -> f32 {
+    let s = 8.8_f32.max(12.0 / aspect.max(0.25));
+    2.0 * s / (layout.base_zoom() * zoom.max(0.05))
+}
+
+/// Shifts orthographic `target` on the ground plane so `cursor_ground_hit` stays pinned under the cursor when zooming.
+pub fn zoom_target_at_cursor(
+    target: Vec3,
+    cursor_ground_hit: Vec3,
+    old_zoom: f32,
+    new_zoom: f32,
+) -> Vec3 {
+    if !old_zoom.is_finite() || !new_zoom.is_finite() || old_zoom <= 1e-4 || new_zoom <= 1e-4 {
+        return target;
+    }
+    let factor = 1.0 - (old_zoom / new_zoom);
+    Vec3::new(
+        target.x + (cursor_ground_hit.x - target.x) * factor,
+        target.y,
+        target.z + (cursor_ground_hit.z - target.z) * factor,
+    )
+}
+
+/// Dynamic orbit/zoom state matching Oracle `OrbitControls` + Photo Mode unlock + `follow` + 30s idle `autoCam`.
+#[derive(Resource, Debug, Clone)]
+pub struct CameraRigState {
+    pub default_offset: Vec3,
+    pub photo_unlocked: bool,
+    pub polar: f32,
+    pub zoom: f32,
+    pub min_zoom: f32,
+    pub max_zoom: f32,
+    pub follow_worker: Option<Entity>,
+    pub follow_action: bool,
+    pub pan_vel: Vec2,
+    pub auto_cam_idle_secs: f32,
+    pub auto_cam_enabled: bool,
+    pub reduce_motion: bool,
+    pub goal_target: Option<Vec3>,
+    pub goal_zoom: Option<f32>,
+    pub stage_aspect: f32,
+    pub auto_dir: f32,
+    pub backed_base_distance: Option<f32>,
+    pub base_fog_range: Option<(f32, f32)>,
+    pub last_adjusted_fog: (f32, f32),
+}
+
+impl CameraRigState {
+    pub fn default_for(layout: OfficeLayout) -> Self {
+        let spec = LayoutSpec::for_layout(layout);
+        let dist = spec.cam_offset.length().max(1e-3);
+        let pitch = (spec.cam_offset.y / dist).asin();
+        let polar = (std::f32::consts::FRAC_PI_2 - pitch).clamp(0.35, 1.32);
+        let min_zoom = match layout {
+            OfficeLayout::Hq => 0.36 / layout.base_zoom(),
+            OfficeLayout::Pro => 0.5 / layout.base_zoom(),
+            OfficeLayout::Cozy => 0.7 / layout.base_zoom(),
+        };
+        Self {
+            default_offset: spec.cam_offset,
+            photo_unlocked: false,
+            polar,
+            zoom: 1.0,
+            min_zoom,
+            max_zoom: 2.8,
+            follow_worker: None,
+            follow_action: true,
+            pan_vel: Vec2::ZERO,
+            auto_cam_idle_secs: 0.0,
+            auto_cam_enabled: true,
+            reduce_motion: false,
+            goal_target: None,
+            goal_zoom: None,
+            stage_aspect: 16.0 / 9.0,
+            auto_dir: 1.0,
+            backed_base_distance: None,
+            base_fog_range: None,
+            last_adjusted_fog: (0.0, 0.0),
+        }
+    }
+
+    pub fn set_photo_mode(&mut self, unlocked: bool) {
+        self.photo_unlocked = unlocked;
+        if unlocked {
+            self.polar = self.polar.clamp(0.05, 1.52);
+            self.zoom = self.zoom.clamp(0.3, 6.0);
+        } else {
+            self.polar = self.polar.clamp(0.35, 1.32);
+            self.zoom = self.zoom.clamp(self.min_zoom, 2.8);
+        }
+    }
+}
+
 #[derive(Resource, Debug, Clone)]
 pub struct CameraRig {
+    pub layout: OfficeLayout,
     pub target: Vec3,
     pub yaw: f32,
     pub pitch: f32,
@@ -514,15 +609,21 @@ pub struct CameraRig {
     pub first_person: bool,
     pub fp_pos: Vec3,
     pub fp_yaw: f32,
+    pub state: CameraRigState,
+    last_synced_height: f32,
 }
 
 impl CameraRig {
     pub fn from_layout(spec: &LayoutSpec) -> Self {
+        let mut state = CameraRigState::default_for(spec.layout);
         let offset = spec.cam_offset;
         let dist = offset.length();
         let yaw = offset.x.atan2(offset.z);
-        let pitch = (offset.y / dist).asin().clamp(0.42, 1.15);
+        let pitch = (offset.y / dist).asin().clamp(0.25, 1.22);
+        state.polar = (std::f32::consts::FRAC_PI_2 - pitch).clamp(0.35, 1.32);
+        let max_height = if spec.layout.is_hq() { 64.0 } else { 48.0 };
         Self {
+            layout: spec.layout,
             target: spec.home,
             yaw,
             pitch,
@@ -530,26 +631,30 @@ impl CameraRig {
             viewport_height: spec.viewport_height,
             base_viewport_height: spec.viewport_height,
             min_height: 5.5,
-            max_height: if spec.layout.is_hq() { 38.0 } else { 28.0 },
+            max_height,
             active_preset: CameraPreset::Home,
             first_person: false,
             fp_pos: Vec3::new(spec.home.x, 1.65, spec.home.z + 3.0),
             fp_yaw: 0.0,
+            state,
+            last_synced_height: spec.viewport_height,
         }
     }
 
     pub fn zoom_pct(&self) -> u32 {
+        if let Some(goal_z) = self.state.goal_zoom {
+            return (goal_z * 100.0).round().clamp(25.0, 600.0) as u32;
+        }
         if self.viewport_height <= 0.0 || self.base_viewport_height <= 0.0 {
             return 100;
         }
         ((self.base_viewport_height / self.viewport_height) * 100.0)
             .round()
-            .clamp(25.0, 500.0) as u32
+            .clamp(25.0, 600.0) as u32
     }
 
-    /// Applies an office camera preset matching `my-station/src/office/ui/camera-bar.js:25-27`.
-    pub fn apply_preset(&mut self, preset: CameraPreset, layout: OfficeLayout) {
-        let (target, zoom_factor) = match (layout, preset) {
+    fn preset_target_and_zoom(preset: CameraPreset, layout: OfficeLayout) -> (Vec3, f32) {
+        match (layout, preset) {
             (OfficeLayout::Hq, CameraPreset::Home) => (Vec3::new(3.0, 0.3, 9.0), 1.0_f32),
             (OfficeLayout::Hq, CameraPreset::Desks) => (Vec3::new(3.0, 0.6, 18.2), 1.6),
             (OfficeLayout::Hq, CameraPreset::Meeting) => (Vec3::new(-1.2, 0.6, -5.4), 2.8),
@@ -562,12 +667,48 @@ impl CameraRig {
             (OfficeLayout::Cozy, CameraPreset::Desks) => (Vec3::new(0.0, 0.6, 0.4), 1.75),
             (OfficeLayout::Cozy, CameraPreset::Meeting) => (Vec3::new(5.2, 0.6, 2.4), 2.3),
             (OfficeLayout::Cozy, CameraPreset::Server) => (Vec3::new(5.4, 1.0, -4.4), 2.2),
-        };
+        }
+    }
+
+    /// Applies an office camera preset synchronously (used by unit tests & immediate resets).
+    pub fn apply_preset(&mut self, preset: CameraPreset, layout: OfficeLayout) {
+        let (target, zoom_factor) = Self::preset_target_and_zoom(preset, layout);
+        self.layout = layout;
         self.target = target;
+        self.state.goal_target = None;
+        self.state.goal_zoom = None;
+        self.state.zoom = zoom_factor;
         self.viewport_height = (self.base_viewport_height / zoom_factor)
             .clamp(self.min_height, self.max_height);
+        self.last_synced_height = self.viewport_height;
         self.first_person = false;
         self.active_preset = preset;
+    }
+
+    /// Glides smoothly toward an office camera preset via `1 - exp(-dt * 4)`.
+    pub fn fly_to_preset(&mut self, preset: CameraPreset, layout: OfficeLayout) {
+        let (target, zoom_factor) = Self::preset_target_and_zoom(preset, layout);
+        self.layout = layout;
+        self.state.goal_target = Some(target);
+        self.state.goal_zoom = Some(zoom_factor);
+        self.state.pan_vel = Vec2::ZERO;
+        self.first_person = false;
+        self.active_preset = preset;
+    }
+
+    /// Unlocks full 360° yaw, polar `[0.05, 1.52]`, and zoom `[0.3, 6.0]` in Photo Mode; clamps on exit.
+    pub fn set_photo_mode(&mut self, unlocked: bool) {
+        self.state.polar = (std::f32::consts::FRAC_PI_2 - self.pitch).clamp(0.05, 1.52);
+        self.state.set_photo_mode(unlocked);
+        self.pitch = std::f32::consts::FRAC_PI_2 - self.state.polar;
+        if !unlocked {
+            self.yaw = self.yaw.clamp(0.12, 1.45);
+        }
+        self.state.goal_zoom = None;
+        self.viewport_height =
+            ortho_frustum_height(self.layout, self.state.stage_aspect, self.state.zoom)
+                .clamp(self.min_height, self.max_height);
+        self.last_synced_height = self.viewport_height;
     }
 
     /// Zooms by `factor` (`> 1.0` zooms in, `< 1.0` zooms out), clamped inside `[min_height, max_height]`.
@@ -575,14 +716,39 @@ impl CameraRig {
         if !factor.is_finite() || factor <= 0.0 {
             return;
         }
+        self.state.goal_zoom = None;
         self.viewport_height =
             (self.viewport_height / factor).clamp(self.min_height, self.max_height);
+        self.last_synced_height = self.viewport_height;
+        let base_ref = ortho_frustum_height(self.layout, self.state.stage_aspect, 1.0);
+        self.state.zoom = (base_ref / self.viewport_height).clamp(0.25, 6.0);
+    }
+
+    /// Glides smoothly toward a multiplied relative zoom goal (`goal_zoom * factor`).
+    pub fn glide_zoom_by(&mut self, factor: f32) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let (z_min, z_max) = if self.state.photo_unlocked {
+            (0.3_f32, 6.0_f32)
+        } else {
+            (self.state.min_zoom, 2.8_f32)
+        };
+        let cur = self.state.goal_zoom.unwrap_or(self.state.zoom);
+        self.state.goal_zoom = Some((cur * factor).clamp(z_min, z_max));
     }
 
     pub fn reset_zoom(&mut self) {
+        self.state.goal_zoom = None;
+        self.state.zoom = 1.0;
         self.viewport_height = self
             .base_viewport_height
             .clamp(self.min_height, self.max_height);
+        self.last_synced_height = self.viewport_height;
+    }
+
+    pub fn glide_reset_zoom(&mut self) {
+        self.state.goal_zoom = Some(1.0);
     }
 
     pub fn projection(&self) -> Projection {
@@ -594,12 +760,13 @@ impl CameraRig {
                 ..default()
             })
         } else {
+            let far = (self.distance + 230.0).max(320.0);
             Projection::Orthographic(OrthographicProjection {
                 scaling_mode: ScalingMode::FixedVertical {
                     viewport_height: self.viewport_height,
                 },
                 near: -80.0,
-                far: 180.0,
+                far,
                 ..OrthographicProjection::default_3d()
             })
         }
@@ -728,6 +895,66 @@ pub fn spawn_lite_2d_camera(commands: &mut Commands) -> Entity {
         .id()
 }
 
+#[derive(SystemParam)]
+pub struct OrbitControlContext<'w, 's> {
+    windows: Query<'w, 's, &'static Window>,
+    workers_q: Query<
+        'w,
+        's,
+        (Entity, &'static GlobalTransform),
+        With<crate::people::LiveSessionWorker>,
+    >,
+}
+
+/// Clamps orbit target inside `layout.reach + 3.0` (`loop.js:230-234`) so panning never loses the office.
+pub fn keep_near(rig: &mut CameraRig, spec: &LayoutSpec) {
+    let x = rig.target.x.clamp(spec.reach.x0 - 3.0, spec.reach.x1 + 3.0);
+    let z = rig.target.z.clamp(spec.reach.z0 - 3.0, spec.reach.z1 + 3.0);
+    let dx = x - rig.target.x;
+    let dz = z - rig.target.z;
+    if dx.abs() > 1e-5 || dz.abs() > 1e-5 {
+        rig.target.x = x;
+        rig.target.z = z;
+        if let Some(ref mut gt) = rig.state.goal_target {
+            gt.x += dx;
+            gt.z += dz;
+        }
+    }
+}
+
+/// Backs orthographic camera along its line of sight at low polar tilts (`loop.js:115-131`) so the bottom
+/// edge clears the ground plane, shifting linear fog start/end by the back-off distance.
+pub fn hold_above_ground(rig: &mut CameraRig, fog: Option<&mut DistanceFog>) {
+    let base_r = *rig
+        .state
+        .backed_base_distance
+        .get_or_insert(rig.distance.max(1.0));
+    let sin_p = rig.pitch.cos().max(0.0);
+    let cos_p = rig.pitch.sin();
+    let half = rig.viewport_height * 0.5;
+    let need = if cos_p > 0.01 {
+        (half * sin_p - (rig.target.y + 0.6) + 1.2) / cos_p
+    } else {
+        400.0
+    };
+    let want = need.clamp(base_r, 400.0);
+    rig.distance = want;
+    let extra = (want - base_r).max(0.0);
+    if let Some(f) = fog
+        && let FogFalloff::Linear { start, end } = &mut f.falloff
+    {
+        if (*start - rig.state.last_adjusted_fog.0).abs() > 1e-3
+            || (*end - rig.state.last_adjusted_fog.1).abs() > 1e-3
+        {
+            rig.state.base_fog_range = Some((*start, *end));
+        }
+        let (base_s, base_e) = *rig.state.base_fog_range.get_or_insert((*start, *end));
+        *start = base_s + extra;
+        *end = base_e + extra;
+        rig.state.last_adjusted_fog = (*start, *end);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn camera_control_system(
     time: Res<Time>,
@@ -741,18 +968,48 @@ pub fn camera_control_system(
     rig: Option<ResMut<CameraRig>>,
     mut fp: Option<ResMut<FirstPersonController>>,
     street_nav: Option<Res<crate::street::CityStreetNav>>,
-    mut q: Query<(&mut Transform, &mut Projection), With<MainOfficeCamera>>,
+    orbit_ctx: OrbitControlContext,
+    mut q: Query<
+        (
+            Option<&Camera>,
+            Option<&GlobalTransform>,
+            &mut Transform,
+            &mut Projection,
+            Option<&mut DistanceFog>,
+        ),
+        With<MainOfficeCamera>,
+    >,
 ) {
     let Some(mut rig) = rig else {
         motion_ev.clear();
         wheel_ev.clear();
         return;
     };
-    let Ok((mut tf, mut proj)) = q.single_mut() else {
+    let Ok((cam_opt, cam_gtf_opt, mut tf, mut proj, fog_opt)) = q.single_mut() else {
         motion_ev.clear();
         wheel_ev.clear();
         return;
     };
+
+    if let Some(cam) = cam_opt
+        && let Some(sz) = cam
+            .logical_viewport_size()
+            .or_else(|| cam.physical_viewport_size().map(|p| p.as_vec2()))
+        && sz.x > 4.0
+        && sz.y > 4.0
+    {
+        rig.state.stage_aspect = (sz.x / sz.y).clamp(0.25, 4.0);
+    }
+    let active_layout = layout.as_deref().copied().unwrap_or(rig.layout);
+    rig.layout = active_layout;
+    let spec = LayoutSpec::for_layout(active_layout);
+
+    // Preserve explicit direct field overrides (e.g. single-scene capture scripts setting custom viewport_height)
+    if (rig.viewport_height - rig.last_synced_height).abs() > 1e-3 && rig.viewport_height > 0.1 {
+        let base_ref = ortho_frustum_height(active_layout, rig.state.stage_aspect, 1.0);
+        rig.state.zoom = (base_ref / rig.viewport_height).clamp(0.15, 6.0);
+        rig.state.goal_zoom = None;
+    }
 
     let block_keyboard = ui_capture.as_ref().is_some_and(|c| c.wants_keyboard);
     let block_pointer = ui_capture.as_ref().is_some_and(|c| c.wants_pointer);
@@ -953,29 +1210,137 @@ pub fn camera_control_system(
             }
         }
         wheel_ev.clear();
-    } else if !block_pointer {
-        if buttons.pressed(MouseButton::Right) {
-            rig.yaw = (rig.yaw - delta.x * 0.005).clamp(0.12, 1.45);
-            rig.pitch = (rig.pitch + delta.y * 0.005).clamp(0.42, 1.15);
-        }
-        if buttons.pressed(MouseButton::Left) && delta != Vec2::ZERO {
-            let pan_scale = rig.viewport_height * 0.0014;
-            let right = Vec3::new(rig.yaw.cos(), 0.0, -rig.yaw.sin());
-            let fwd = Vec3::new(-rig.yaw.sin(), 0.0, -rig.yaw.cos());
-            rig.target -= right * (delta.x * pan_scale);
-            rig.target += fwd * (delta.y * pan_scale);
-        }
-        for ev in wheel_ev.read() {
-            rig.viewport_height = (rig.viewport_height * (1.0 - ev.y * 0.08))
-                .clamp(rig.min_height, rig.max_height);
-            if let Projection::Orthographic(ref mut o) = *proj {
-                o.scaling_mode = ScalingMode::FixedVertical {
-                    viewport_height: rig.viewport_height,
+    } else {
+        let dt = time.delta_secs().clamp(0.0, 0.1);
+        let interacting = !block_pointer
+            && (buttons.pressed(MouseButton::Left) || buttons.pressed(MouseButton::Right));
+        let mut wheel_y = 0.0_f32;
+        if !block_pointer {
+            if buttons.pressed(MouseButton::Right) {
+                if rig.state.photo_unlocked {
+                    rig.yaw -= delta.x * 0.005;
+                    rig.state.polar = (rig.state.polar - delta.y * 0.005).clamp(0.05, 1.52);
+                } else {
+                    rig.yaw = (rig.yaw - delta.x * 0.005).clamp(0.12, 1.45);
+                    rig.state.polar = (rig.state.polar - delta.y * 0.005).clamp(0.35, 1.32);
+                }
+                rig.pitch = std::f32::consts::FRAC_PI_2 - rig.state.polar;
+                rig.state.auto_cam_idle_secs = 0.0;
+            }
+            if buttons.pressed(MouseButton::Left) {
+                rig.state.follow_worker = None;
+                rig.state.goal_target = None;
+                rig.state.auto_cam_idle_secs = 0.0;
+                if delta != Vec2::ZERO {
+                    let pan_scale = rig.viewport_height * 0.0014;
+                    let right = Vec3::new(rig.yaw.cos(), 0.0, -rig.yaw.sin());
+                    let fwd = Vec3::new(-rig.yaw.sin(), 0.0, -rig.yaw.cos());
+                    let step_world = (-right * delta.x + fwd * delta.y) * pan_scale;
+                    rig.target += step_world;
+                    if dt > 1e-4 {
+                        rig.state.pan_vel = Vec2::new(step_world.x / dt, step_world.z / dt)
+                            .clamp_length_max(32.0);
+                    }
+                }
+            }
+            for ev in wheel_ev.read() {
+                wheel_y += ev.y;
+            }
+            if wheel_y.abs() > 1e-4 {
+                let (z_min, z_max) = if rig.state.photo_unlocked {
+                    (0.3_f32, 6.0_f32)
+                } else {
+                    (rig.state.min_zoom, 2.8_f32)
                 };
+                let old_zoom = rig.state.zoom;
+                let scale_step = (1.0 - wheel_y * 0.08).max(0.2);
+                let new_zoom = (old_zoom / scale_step).clamp(z_min, z_max);
+                if let (Some(cam), Some(cam_gtf), Some(win)) =
+                    (cam_opt, cam_gtf_opt, orbit_ctx.windows.iter().next())
+                    && let Some(cursor) = win.cursor_position()
+                    && let Ok(ray) = cam.viewport_to_world(cam_gtf, cursor)
+                    && ray.direction.y.abs() > 1e-4
+                {
+                    let t = (rig.target.y - ray.origin.y) / ray.direction.y;
+                    if t.is_finite() {
+                        let hit = ray.origin + ray.direction * t;
+                        rig.target = zoom_target_at_cursor(rig.target, hit, old_zoom, new_zoom);
+                    }
+                }
+                rig.state.zoom = new_zoom;
+                rig.state.goal_zoom = None;
+                rig.state.auto_cam_idle_secs = 0.0;
+            }
+        } else {
+            wheel_ev.clear();
+        }
+
+        // Inertia pan glide (`0.95^(dt*60)` per frame) when user released left mouse drag
+        if !buttons.pressed(MouseButton::Left) && rig.state.pan_vel.length_squared() > 1e-6 && dt > 0.0
+        {
+            rig.target.x += rig.state.pan_vel.x * dt;
+            rig.target.z += rig.state.pan_vel.y * dt;
+            rig.state.pan_vel *= 0.95_f32.powf(dt * 60.0);
+            if rig.state.pan_vel.length_squared() < 1e-4 {
+                rig.state.pan_vel = Vec2::ZERO;
             }
         }
-    } else {
-        wheel_ev.clear();
+
+        // Follow selected worker if `follow_action` is enabled
+        if !interacting
+            && rig.state.follow_action
+            && let Some(worker_ent) = rig.state.follow_worker
+            && let Ok((_, w_gtf)) = orbit_ctx.workers_q.get(worker_ent)
+        {
+            let p = w_gtf.translation();
+            rig.state.goal_target = Some(Vec3::new(p.x, 0.9, p.z));
+        }
+
+        // Exponential target & zoom glide (`1 - exp(-dt * 4)`) matching Oracle `loop.js:210-214`
+        let glide = 1.0 - (-dt * 4.0).exp();
+        if let Some(goal_t) = rig.state.goal_target {
+            rig.target = rig.target.lerp(goal_t, glide);
+            if rig.target.distance_squared(goal_t) < 1e-6 {
+                rig.target = goal_t;
+                rig.state.goal_target = None;
+            }
+        }
+        if let Some(goal_z) = rig.state.goal_zoom {
+            rig.state.zoom += (goal_z - rig.state.zoom) * glide;
+            if (rig.state.zoom - goal_z).abs() < 0.005 {
+                rig.state.zoom = goal_z;
+                rig.state.goal_zoom = None;
+            }
+        }
+
+        // Gentle 30s idle auto-orbit when `!reduce_motion` & `!photo_unlocked`
+        if !interacting && delta == Vec2::ZERO && wheel_y.abs() <= 1e-4 && !block_pointer {
+            rig.state.auto_cam_idle_secs += dt;
+            if rig.state.auto_cam_enabled
+                && !rig.state.reduce_motion
+                && !rig.state.photo_unlocked
+                && rig.state.follow_worker.is_none()
+                && rig.state.auto_cam_idle_secs >= 30.0
+            {
+                rig.yaw += dt * 0.08 * rig.state.auto_dir;
+                if rig.yaw >= 1.45 {
+                    rig.yaw = 1.45;
+                    rig.state.auto_dir = -1.0;
+                } else if rig.yaw <= 0.12 {
+                    rig.yaw = 0.12;
+                    rig.state.auto_dir = 1.0;
+                }
+            }
+        }
+
+        rig.viewport_height =
+            ortho_frustum_height(active_layout, rig.state.stage_aspect, rig.state.zoom)
+                .clamp(rig.min_height, rig.max_height);
+        rig.last_synced_height = rig.viewport_height;
+
+        keep_near(&mut rig, &spec);
+        hold_above_ground(&mut rig, fog_opt.map(|f| f.into_inner()));
+        *proj = rig.projection();
     }
 
     *tf = rig.compute_transform();
@@ -2221,5 +2586,78 @@ mod tests {
             assert!(fp.near_prompt.is_none());
         }
         let _ = unload_backdrop;
+    }
+
+    #[test]
+    fn ortho_height_widens_on_narrow_aspect_and_photo_unlock_clamps_on_exit() {
+        let h_wide = ortho_frustum_height(OfficeLayout::Pro, 16.0 / 9.0, 1.0);
+        let h_narrow = ortho_frustum_height(OfficeLayout::Pro, 0.85, 1.0);
+        assert!((h_wide - 22.0).abs() < 0.05);
+        assert!(h_narrow > 34.0, "narrow drawer viewport must expand vertical span so width fits");
+        let mut rig = CameraRigState::default_for(OfficeLayout::Hq);
+        assert_eq!(rig.default_offset, Vec3::new(19.0, 23.0, 19.0));
+        rig.set_photo_mode(true);
+        rig.polar = 0.08;
+        rig.zoom = 4.8;
+        rig.set_photo_mode(false);
+        assert!(rig.polar >= 0.35 && rig.zoom <= 2.8);
+    }
+
+    #[test]
+    fn cursor_zoom_keep_near_hold_above_ground_and_idle_auto_cam() {
+        // 1. Zoom-to-cursor shifts XZ halfway toward hit on 2x zoom in, preserving target Y.
+        let shifted = zoom_target_at_cursor(Vec3::new(0.0, 0.3, 0.0), Vec3::new(8.0, 0.0, -4.0), 1.0, 2.0);
+        assert!((shifted - Vec3::new(4.0, 0.3, -2.0)).length() < 1e-4);
+
+        // 2. keep_near clamps extreme drags inside reach + 3.0m margin.
+        let mut app = make_camera_test_app();
+        {
+            let mut rig = app.world_mut().resource_mut::<CameraRig>();
+            rig.target = Vec3::new(99.0, 0.3, -99.0);
+            rig.state.polar = 1.48;
+            rig.pitch = std::f32::consts::FRAC_PI_2 - rig.state.polar;
+            rig.state.photo_unlocked = true;
+            rig.state.auto_cam_idle_secs = 29.98;
+            rig.state.reduce_motion = false;
+        }
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(50));
+        app.update();
+        let rig = app.world().resource::<CameraRig>();
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+        assert!(rig.target.x <= spec.reach.x1 + 3.01);
+        assert!(rig.target.z >= spec.reach.z0 - 3.01);
+        assert!(
+            rig.distance > spec.cam_offset.length() + 10.0,
+            "hold_above_ground must back camera away at low polar angles"
+        );
+        if let Projection::Orthographic(ortho) = rig.projection() {
+            assert!(ortho.far >= 320.0, "ortho far plane must stay >= 320m");
+        } else {
+            panic!("expected orthographic projection");
+        }
+
+        // 3. 30s idle auto_cam orbits gently ONLY when !reduce_motion.
+        app.world_mut().resource_mut::<CameraRig>().state.photo_unlocked = false;
+        let yaw0 = app.world().resource::<CameraRig>().yaw;
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(100));
+        app.update();
+        let yaw1 = app.world().resource::<CameraRig>().yaw;
+        assert!((yaw1 - yaw0).abs() > 1e-4, "30s idle must gently orbit when !reduce_motion");
+
+        app.world_mut().resource_mut::<CameraRig>().state.reduce_motion = true;
+        let yaw2 = app.world().resource::<CameraRig>().yaw;
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(100));
+        app.update();
+        assert_eq!(
+            app.world().resource::<CameraRig>().yaw,
+            yaw2,
+            "reduce_motion must freeze 30s auto_cam orbit"
+        );
     }
 }
