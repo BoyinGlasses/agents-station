@@ -5,12 +5,14 @@ use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
 
-pub const IBL_FACE_SIZE: u32 = 64;
+pub const IBL_SPECULAR_SIZE: u32 = 64;
+pub const IBL_SPECULAR_MIPS: u32 = 7; // 64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1
+pub const IBL_DIFFUSE_SIZE: u32 = 32;
 pub const IBL_FACE_COUNT: u32 = 6;
 pub const IBL_VRAM_BUDGET_BYTES: usize = 1_572_864; // 1.5 MiB
 
 /// Procedural Studio Day & Night cubemap handles for `EnvironmentMapLight`.
-/// All 4 images are `64x64x6` `Rgba16Float` with `RenderAssetUsages::RENDER_WORLD` (~786 KB total).
+/// Specular maps are `64x64x6` with 7 GGX-convolved mips in LayerMajor order; diffuse maps are `32x32x6` (`~608 KB` total).
 #[derive(Resource, Debug, Clone)]
 pub struct OfficeIbl {
     pub day_diffuse: Handle<Image>,
@@ -22,10 +24,10 @@ pub struct OfficeIbl {
 impl OfficeIbl {
     pub fn generate(images: &mut Assets<Image>) -> Self {
         Self {
-            day_diffuse: build_cubemap(images, sample_day_diffuse),
-            day_specular: build_cubemap(images, sample_day_specular),
-            night_diffuse: build_cubemap(images, sample_night_diffuse),
-            night_specular: build_cubemap(images, sample_night_specular),
+            day_diffuse: images.add(build_diffuse_cubemap(false)),
+            day_specular: images.add(build_ibl_cubemap(false)),
+            night_diffuse: images.add(build_diffuse_cubemap(true)),
+            night_specular: images.add(build_ibl_cubemap(true)),
         }
     }
 
@@ -91,37 +93,60 @@ fn cube_direction(face: usize, u: f32, v: f32) -> Vec3 {
     d.normalize()
 }
 
+fn srgb_u8(r: u8, g: u8, b: u8) -> Vec3 {
+    let to_lin = |c: u8| {
+        let s = c as f32 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Vec3::new(to_lin(r), to_lin(g), to_lin(b))
+}
+
 fn softbox_lobe(dir: Vec3, center: Vec3, power: f32, gain: f32) -> f32 {
     dir.dot(center.normalize()).max(0.0).powf(power) * gain
 }
 
-/// Smooth day studio irradiance approximating Three.js `RoomEnvironment`.
-fn sample_day_diffuse(dir: Vec3) -> Vec3 {
-    let up = (dir.y * 0.5 + 0.5).clamp(0.0, 1.0);
-    // Warm ceiling (#FFF8EE) to sage-tinted floor bounce (#A9B98A)
-    let floor = Vec3::new(0.46, 0.49, 0.41);
-    let mid = Vec3::new(0.74, 0.73, 0.70);
-    let ceil = Vec3::new(1.05, 1.01, 0.94);
-    let base = if up < 0.5 {
-        floor.lerp(mid, up * 2.0)
-    } else {
-        mid.lerp(ceil, (up - 0.5) * 2.0)
-    };
-    let sun_side = softbox_lobe(dir, Vec3::new(0.6, 0.7, 0.45), 2.0, 0.22);
-    base + Vec3::new(1.0, 0.95, 0.86) * sun_side
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t.clamp(0.0, 1.0)
 }
 
-/// Crisp day studio specular map with overhead & side softboxes matching `RoomEnvironment.js`.
-fn sample_day_specular(dir: Vec3) -> Vec3 {
-    let mut col = sample_day_diffuse(dir) * 0.85;
-    // Overhead ceiling softbox (+Y) and 5 wall softboxes from Three's RoomEnvironment.js
-    col += Vec3::new(1.0, 0.98, 0.94) * softbox_lobe(dir, Vec3::Y, 14.0, 1.35);
-    col += Vec3::new(1.0, 0.97, 0.92) * softbox_lobe(dir, Vec3::new(-0.85, 0.42, 0.32), 16.0, 0.85);
-    col += Vec3::new(0.95, 0.97, 1.0) * softbox_lobe(dir, Vec3::new(-0.82, 0.50, -0.35), 16.0, 0.75);
-    col += Vec3::new(0.98, 0.96, 0.93) * softbox_lobe(dir, Vec3::new(0.88, 0.45, -0.12), 14.0, 0.55);
-    col += Vec3::new(1.0, 0.97, 0.92) * softbox_lobe(dir, Vec3::new(0.0, 0.48, 0.88), 14.0, 0.75);
-    col += Vec3::new(0.92, 0.96, 1.0) * softbox_lobe(dir, Vec3::new(0.22, 0.60, -0.78), 16.0, 0.50);
-    col
+/// Smooth day studio hemisphere wrap diffuse (`#FFF4DC` ceiling to `#A9B98A` ground).
+fn sample_day_diffuse(dir: Vec3) -> Vec3 {
+    let up = (dir.y * 0.5 + 0.5).clamp(0.0, 1.0);
+    let sky = srgb_u8(0xFF, 0xF4, 0xDC) * 1.12;
+    let ground = srgb_u8(0xA9, 0xB9, 0x8A) * 0.92;
+    let sun_side = softbox_lobe(dir, Vec3::new(0.6, 0.7, 0.45), 1.8, 0.18);
+    ground.lerp(sky, up) + Vec3::new(1.0, 0.95, 0.86) * sun_side
+}
+
+/// Roughness-convolved day studio specular radiance (`roughness` in `[0, 1]`).
+fn sample_day_specular_rough(dir: Vec3, roughness: f32) -> Vec3 {
+    let diffuse_avg = sample_day_diffuse(dir);
+    let widen = |base_pow: f32| lerp(base_pow, 1.15, roughness.sqrt());
+    // Energy conservation gently softens narrow peak highlights as GGX lobe widens.
+    let peak_damp = lerp(1.0, 0.10, roughness.clamp(0.0, 1.0));
+    let mut sharp = diffuse_avg * 0.82;
+    sharp += Vec3::new(1.0, 0.98, 0.94) * softbox_lobe(dir, Vec3::Y, widen(16.0), 1.45 * peak_damp);
+    sharp += Vec3::new(1.0, 0.97, 0.92)
+        * softbox_lobe(dir, Vec3::new(-0.85, 0.42, 0.32), widen(16.0), 0.90 * peak_damp);
+    sharp += Vec3::new(0.95, 0.97, 1.0)
+        * softbox_lobe(dir, Vec3::new(-0.82, 0.50, -0.35), widen(16.0), 0.78 * peak_damp);
+    sharp += Vec3::new(0.98, 0.96, 0.93)
+        * softbox_lobe(dir, Vec3::new(0.88, 0.45, -0.12), widen(14.0), 0.58 * peak_damp);
+    sharp += Vec3::new(1.0, 0.97, 0.92)
+        * softbox_lobe(dir, Vec3::new(0.0, 0.48, 0.88), widen(14.0), 0.78 * peak_damp);
+    sharp += Vec3::new(0.92, 0.96, 1.0)
+        * softbox_lobe(dir, Vec3::new(0.22, 0.60, -0.78), widen(16.0), 0.52 * peak_damp);
+
+    let spherical_mean = Vec3::new(0.84, 0.82, 0.77);
+    let rough_mix = (roughness.sqrt() * 0.96).clamp(0.0, 0.98);
+    let iso_sheen = diffuse_avg.lerp(spherical_mean, (roughness.sqrt() * 0.92).clamp(0.0, 0.95))
+        * 0.90
+        + Vec3::splat(0.12);
+    sharp.lerp(iso_sheen, rough_mix)
 }
 
 /// Smooth box-rect coverage in [0, 1] for crisp-yet-antialiased night panels.
@@ -131,41 +156,95 @@ fn rect_coverage(x: f32, y: f32, half_w: f32, half_h: f32, feather: f32) -> f32 
     dx.clamp(0.0, 1.0) * dy.clamp(0.0, 1.0)
 }
 
-/// Night specular cubemap matching `renderer.js:85-93`:
-/// 12x12x12 dark blue box `(0.035, 0.05, 0.11)`, warm ceiling `(1.5, 1.0, 0.5)` at `y=5.5` (5x3),
-/// cool window `(0.25, 0.35, 0.7)` at `z=-5.8` (4x3, centered at `y=2`).
-fn sample_night_specular(dir: Vec3) -> Vec3 {
+/// Night specular cubemap matching `renderer.js:85-93` with roughness-convolved blurring for high mips.
+fn sample_night_specular_rough(dir: Vec3, roughness: f32) -> Vec3 {
+    let feather = lerp(0.65, 5.5, roughness * roughness);
+    let gain = lerp(1.0, 0.25, roughness);
     let mut col = Vec3::new(0.035, 0.05, 0.11);
-    // Warm overhead plane at y = 5.5, size 5x3
     if dir.y > 0.05 {
         let t = 5.5 / dir.y;
-        let hit_x = dir.x * t;
-        let hit_z = dir.z * t;
-        let cov = rect_coverage(hit_x, hit_z, 2.5, 1.5, 0.65);
-        col += Vec3::new(1.5, 1.0, 0.5) * cov;
+        let cov = rect_coverage(dir.x * t, dir.z * t, 2.5, 1.5, feather);
+        col += Vec3::new(1.5, 1.0, 0.5) * (cov * gain);
     }
-    // Cool window plane at z = -5.8, size 4x3 centered at y = 2.0
     if dir.z < -0.05 {
         let t = -5.8 / dir.z;
-        let hit_x = dir.x * t;
-        let hit_y = dir.y * t - 2.0;
-        let cov = rect_coverage(hit_x, hit_y, 2.0, 1.5, 0.65);
-        col += Vec3::new(0.25, 0.35, 0.7) * cov;
+        let cov = rect_coverage(dir.x * t, dir.y * t - 2.0, 2.0, 1.5, feather);
+        col += Vec3::new(0.25, 0.35, 0.7) * (cov * gain);
     }
-    col
+    col.lerp(sample_night_diffuse(dir), (roughness * roughness * 0.85).clamp(0.0, 0.85))
 }
 
-/// Smooth night diffuse irradiance derived from `renderer.js:85-93`.
+/// Smooth night hemisphere diffuse irradiance (`#8FA3D9` sky to `#2E3654` ground bounce + ceiling/window).
 fn sample_night_diffuse(dir: Vec3) -> Vec3 {
-    let base = Vec3::new(0.045, 0.065, 0.135);
-    let warm_ceil = Vec3::new(0.42, 0.28, 0.14) * softbox_lobe(dir, Vec3::Y, 1.6, 1.0);
+    let up = (dir.y * 0.5 + 0.5).clamp(0.0, 1.0);
+    let sky = srgb_u8(0x8F, 0xA3, 0xD9) * 0.24;
+    let ground = srgb_u8(0x2E, 0x36, 0x54) * 0.68;
+    let warm_ceil = Vec3::new(0.36, 0.24, 0.12) * softbox_lobe(dir, Vec3::Y, 1.6, 0.9);
     let cool_win =
-        Vec3::new(0.10, 0.14, 0.28) * softbox_lobe(dir, Vec3::new(0.0, 0.32, -0.95), 2.0, 1.0);
-    base + warm_ceil + cool_win
+        Vec3::new(0.09, 0.13, 0.25) * softbox_lobe(dir, Vec3::new(0.0, 0.32, -0.95), 2.0, 0.9);
+    ground.lerp(sky, up) + warm_ceil + cool_win
 }
 
-fn build_cubemap(images: &mut Assets<Image>, sample: impl Fn(Vec3) -> Vec3) -> Handle<Image> {
-    let size = IBL_FACE_SIZE as usize;
+/// Builds a 7-mip (`64 -> 1`) GGX roughness-convolved `Rgba16Float` cubemap in Bevy/wgpu `LayerMajor` order.
+pub fn build_ibl_cubemap(is_night: bool) -> Image {
+    let base = IBL_SPECULAR_SIZE as usize;
+    let mips = IBL_SPECULAR_MIPS as usize;
+    let face_bytes: usize = (0..mips)
+        .map(|m| {
+            let s = (base >> m).max(1);
+            s * s * 8
+        })
+        .sum();
+    let mut bytes = Vec::with_capacity(face_bytes * (IBL_FACE_COUNT as usize));
+    let one_f16 = f32_to_f16(1.0).to_le_bytes();
+
+    // wgpu default TextureDataOrder::LayerMajor: Layer0Mip0..Layer0Mip6, Layer1Mip0..Layer1Mip6, ...
+    for face in 0..(IBL_FACE_COUNT as usize) {
+        for mip in 0..mips {
+            let size = (base >> mip).max(1);
+            let roughness = mip as f32 / (mips - 1) as f32;
+            for y in 0..size {
+                let v = ((y as f32 + 0.5) / size as f32) * 2.0 - 1.0;
+                for x in 0..size {
+                    let u = ((x as f32 + 0.5) / size as f32) * 2.0 - 1.0;
+                    let dir = cube_direction(face, u, v);
+                    let rgb = if is_night {
+                        sample_night_specular_rough(dir, roughness)
+                    } else {
+                        sample_day_specular_rough(dir, roughness)
+                    };
+                    bytes.extend_from_slice(&f32_to_f16(rgb.x).to_le_bytes());
+                    bytes.extend_from_slice(&f32_to_f16(rgb.y).to_le_bytes());
+                    bytes.extend_from_slice(&f32_to_f16(rgb.z).to_le_bytes());
+                    bytes.extend_from_slice(&one_f16);
+                }
+            }
+        }
+    }
+
+    let mut img = Image::new_uninit(
+        Extent3d {
+            width: IBL_SPECULAR_SIZE,
+            height: IBL_SPECULAR_SIZE,
+            depth_or_array_layers: IBL_FACE_COUNT,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.texture_descriptor.mip_level_count = IBL_SPECULAR_MIPS;
+    img.data = Some(bytes);
+    img.sampler = ImageSampler::linear();
+    img.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    img
+}
+
+/// Builds a `32x32x6` single-mip smooth hemisphere-wrap diffuse irradiance cubemap (`Rgba16Float`).
+pub fn build_diffuse_cubemap(is_night: bool) -> Image {
+    let size = IBL_DIFFUSE_SIZE as usize;
     let total_bytes = size * size * (IBL_FACE_COUNT as usize) * 8;
     let mut bytes = Vec::with_capacity(total_bytes);
     let one_f16 = f32_to_f16(1.0).to_le_bytes();
@@ -175,7 +254,12 @@ fn build_cubemap(images: &mut Assets<Image>, sample: impl Fn(Vec3) -> Vec3) -> H
             let v = ((y as f32 + 0.5) / size as f32) * 2.0 - 1.0;
             for x in 0..size {
                 let u = ((x as f32 + 0.5) / size as f32) * 2.0 - 1.0;
-                let rgb = sample(cube_direction(face, u, v));
+                let dir = cube_direction(face, u, v);
+                let rgb = if is_night {
+                    sample_night_diffuse(dir)
+                } else {
+                    sample_day_diffuse(dir)
+                };
                 bytes.extend_from_slice(&f32_to_f16(rgb.x).to_le_bytes());
                 bytes.extend_from_slice(&f32_to_f16(rgb.y).to_le_bytes());
                 bytes.extend_from_slice(&f32_to_f16(rgb.z).to_le_bytes());
@@ -186,8 +270,8 @@ fn build_cubemap(images: &mut Assets<Image>, sample: impl Fn(Vec3) -> Vec3) -> H
 
     let mut img = Image::new(
         Extent3d {
-            width: IBL_FACE_SIZE,
-            height: IBL_FACE_SIZE,
+            width: IBL_DIFFUSE_SIZE,
+            height: IBL_DIFFUSE_SIZE,
             depth_or_array_layers: IBL_FACE_COUNT,
         },
         TextureDimension::D2,
@@ -200,7 +284,7 @@ fn build_cubemap(images: &mut Assets<Image>, sample: impl Fn(Vec3) -> Vec3) -> H
         dimension: Some(TextureViewDimension::Cube),
         ..default()
     });
-    images.add(img)
+    img
 }
 
 #[cfg(test)]
@@ -223,11 +307,21 @@ mod tests {
         if sign == 1 { -val } else { val }
     }
 
+    fn face_stride_bytes(img: &Image) -> usize {
+        let base_w = img.texture_descriptor.size.width as usize;
+        (0..img.texture_descriptor.mip_level_count as usize)
+            .map(|m| {
+                let s = (base_w >> m).max(1);
+                s * s * 8
+            })
+            .sum()
+    }
+
     fn sample_face_center_rgb(img: &Image, face: usize) -> [f32; 3] {
-        let size = IBL_FACE_SIZE as usize;
+        let size = img.texture_descriptor.size.width as usize;
         let cx = size / 2;
         let cy = size / 2;
-        let px_idx = (face * size * size + cy * size + cx) * 8;
+        let px_idx = face * face_stride_bytes(img) + (cy * size + cx) * 8;
         let data = img.data.as_ref().expect("image bytes present before GPU upload");
         let r = f16_to_f32(u16::from_le_bytes([data[px_idx], data[px_idx + 1]]));
         let g = f16_to_f32(u16::from_le_bytes([data[px_idx + 2], data[px_idx + 3]]));
@@ -235,41 +329,66 @@ mod tests {
         [r, g, b]
     }
 
-    fn avg_luma(img: &Image) -> f32 {
+    fn avg_luma_mip0(img: &Image) -> f32 {
         let data = img.data.as_ref().expect("image bytes present");
-        let px_count = (IBL_FACE_SIZE * IBL_FACE_SIZE * IBL_FACE_COUNT) as usize;
+        let size = img.texture_descriptor.size.width as usize;
+        let px_per_face = size * size;
+        let stride = face_stride_bytes(img);
         let mut sum = 0.0_f64;
-        for i in 0..px_count {
-            let off = i * 8;
-            let r = f16_to_f32(u16::from_le_bytes([data[off], data[off + 1]])) as f64;
-            let g = f16_to_f32(u16::from_le_bytes([data[off + 2], data[off + 3]])) as f64;
-            let b = f16_to_f32(u16::from_le_bytes([data[off + 4], data[off + 5]])) as f64;
-            sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        for face in 0..6 {
+            let start = face * stride;
+            for i in 0..px_per_face {
+                let off = start + i * 8;
+                let r = f16_to_f32(u16::from_le_bytes([data[off], data[off + 1]])) as f64;
+                let g = f16_to_f32(u16::from_le_bytes([data[off + 2], data[off + 3]])) as f64;
+                let b = f16_to_f32(u16::from_le_bytes([data[off + 4], data[off + 5]])) as f64;
+                sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            }
         }
-        (sum / px_count as f64) as f32
+        (sum / (px_per_face * 6) as f64) as f32
+    }
+
+    fn mip_face_luminance_variance(img: &Image, mip: usize) -> f32 {
+        let base_w = img.texture_descriptor.size.width as usize;
+        let data = img.data.as_ref().expect("image bytes present");
+        let stride = face_stride_bytes(img);
+        let mip_offset_in_face: usize = (0..mip)
+            .map(|m| {
+                let s = (base_w >> m).max(1);
+                s * s * 8
+            })
+            .sum();
+        let s = (base_w >> mip).max(1);
+        let px_per_face = s * s;
+        let mut vals = Vec::with_capacity(px_per_face * 6);
+        for face in 0..6 {
+            let start = face * stride + mip_offset_in_face;
+            for p in 0..px_per_face {
+                let off = start + p * 8;
+                let r = f16_to_f32(u16::from_le_bytes([data[off], data[off + 1]]));
+                let g = f16_to_f32(u16::from_le_bytes([data[off + 2], data[off + 3]]));
+                let b = f16_to_f32(u16::from_le_bytes([data[off + 4], data[off + 5]]));
+                vals.push(0.2126 * r + 0.7152 * g + 0.0722 * b);
+            }
+        }
+        let mean = vals.iter().sum::<f32>() / vals.len() as f32;
+        vals.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / vals.len() as f32
     }
 
     #[test]
     fn f32_to_f16_encodes_zero_negatives_subnormals_normals_clamps_and_nan() {
-        // Zero, negative, -Inf, and NaN all clamp safely to 0
         assert_eq!(f32_to_f16(0.0), 0x0000);
         assert_eq!(f32_to_f16(-0.0), 0x0000);
         assert_eq!(f32_to_f16(-1.5), 0x0000);
         assert_eq!(f32_to_f16(f32::NEG_INFINITY), 0x0000);
         assert_eq!(f32_to_f16(f32::NAN), 0x0000);
-
-        // Subnormals: 2^-15 = 0x0200, 2^-24 = 0x0001, 2^-25 rounds to 0x0001, 2^-26 underflows to 0
         assert_eq!(f32_to_f16(2.0_f32.powi(-15)), 0x0200);
         assert_eq!(f32_to_f16(2.0_f32.powi(-24)), 0x0001);
         assert_eq!(f32_to_f16(2.0_f32.powi(-25)), 0x0001);
         assert_eq!(f32_to_f16(2.0_f32.powi(-26)), 0x0000);
-
-        // Normals
         assert_eq!(f32_to_f16(0.5), 0x3800);
         assert_eq!(f32_to_f16(1.0), 0x3c00);
         assert_eq!(f32_to_f16(1.5), 0x3e00);
-
-        // Max finite f16 and positive overflow / +Inf
         assert_eq!(f32_to_f16(65_504.0), 0x7bff);
         assert_eq!(f32_to_f16(100_000.0), 0x7bff);
         assert_eq!(f32_to_f16(f32::INFINITY), 0x7bff);
@@ -282,17 +401,18 @@ mod tests {
         assert_eq!(images.len(), 4);
 
         let handles = [
-            &ibl.day_diffuse,
-            &ibl.day_specular,
-            &ibl.night_diffuse,
-            &ibl.night_specular,
+            (&ibl.day_diffuse, IBL_DIFFUSE_SIZE, 1u32),
+            (&ibl.day_specular, IBL_SPECULAR_SIZE, IBL_SPECULAR_MIPS),
+            (&ibl.night_diffuse, IBL_DIFFUSE_SIZE, 1u32),
+            (&ibl.night_specular, IBL_SPECULAR_SIZE, IBL_SPECULAR_MIPS),
         ];
         let mut total_bytes = 0usize;
-        for h in handles {
+        for (h, expected_size, expected_mips) in handles {
             let img = images.get(h).expect("cubemap handle must exist in Assets<Image>");
-            assert_eq!(img.texture_descriptor.size.width, IBL_FACE_SIZE);
-            assert_eq!(img.texture_descriptor.size.height, IBL_FACE_SIZE);
+            assert_eq!(img.texture_descriptor.size.width, expected_size);
+            assert_eq!(img.texture_descriptor.size.height, expected_size);
             assert_eq!(img.texture_descriptor.size.depth_or_array_layers, IBL_FACE_COUNT);
+            assert_eq!(img.texture_descriptor.mip_level_count, expected_mips);
             assert_eq!(img.texture_descriptor.dimension, TextureDimension::D2);
             assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba16Float);
             assert_eq!(img.asset_usage, RenderAssetUsages::RENDER_WORLD);
@@ -300,8 +420,9 @@ mod tests {
                 img.texture_view_descriptor.as_ref().and_then(|d| d.dimension),
                 Some(TextureViewDimension::Cube)
             );
+            let expected_len = face_stride_bytes(img) * (IBL_FACE_COUNT as usize);
             let len = img.data.as_ref().map(|d| d.len()).unwrap_or(0);
-            assert_eq!(len, (IBL_FACE_SIZE * IBL_FACE_SIZE * IBL_FACE_COUNT * 8) as usize);
+            assert_eq!(len, expected_len);
             total_bytes += len;
         }
         assert!(
@@ -320,17 +441,21 @@ mod tests {
         let night_spec = images.get(&ibl.night_specular).unwrap();
 
         assert!(
-            avg_luma(day_diff) > avg_luma(night_diff) * 2.5,
+            avg_luma_mip0(day_diff) > avg_luma_mip0(night_diff) * 2.5,
             "day diffuse IBL must be significantly brighter than night diffuse"
         );
 
-        // Face 2 is +Y (warm ceiling glow from renderer.js:88: Color(1.5, 1.0, 0.5))
         let [cr, cg, cb] = sample_face_center_rgb(night_spec, 2);
-        assert!(cr > cg && cg > cb, "night +Y ceiling must be warm amber, got [{cr}, {cg}, {cb}]");
+        assert!(
+            cr > cg && cg > cb,
+            "night +Y ceiling must be warm amber, got [{cr}, {cg}, {cb}]"
+        );
 
-        // Face 5 is -Z (cool window plane from renderer.js:90: Color(0.25, 0.35, 0.7))
         let [wr, _wg, wb] = sample_face_center_rgb(night_spec, 5);
-        assert!(wb > wr, "night -Z face must have cool blue radiance, got R={wr}, B={wb}");
+        assert!(
+            wb > wr,
+            "night -Z face must have cool blue radiance, got R={wr}, B={wb}"
+        );
     }
 
     #[test]
@@ -340,5 +465,17 @@ mod tests {
         assert_eq!(images.len(), 4);
         ibl.purge(&mut images);
         assert_eq!(images.len(), 0);
+    }
+
+    #[test]
+    fn specular_ibl_has_7_convolved_mips_with_decreasing_high_frequency_contrast() {
+        let img = build_ibl_cubemap(false);
+        assert_eq!(img.texture_descriptor.mip_level_count, 7);
+        let c_mip0 = mip_face_luminance_variance(&img, 0);
+        let c_mip4 = mip_face_luminance_variance(&img, 4);
+        assert!(
+            c_mip4 < c_mip0 * 0.25,
+            "rough mip 4 ({c_mip4}) must blur softboxes vs mip 0 ({c_mip0})"
+        );
     }
 }
