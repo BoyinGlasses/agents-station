@@ -44,8 +44,9 @@ pub use cast::{
     RoutineKind, SongMood, StaffCastState, StaffRole, StreetOutingsState, karaoke_score,
 };
 pub use chibi::{
-    ChibiLook, ChibiRig, HeadphoneRig, OutfitKind, OuterwearRig, SantaHatRig, SweatDropSprite,
-    solve_two_bone_ik,
+    CarryMode, ChibiLook, ChibiPose, ChibiRig, HeadphoneRig, OutfitKind, OuterwearRig,
+    PhotoSubPose, PoseModifiers, RigJointTargets, SantaHatRig, SweatDropSprite, damp_rig_joints,
+    sample_pose_targets, sample_pose_targets_ex, solve_two_bone_ik,
 };
 pub use chibi_meshes::{ChibiMeshCache, HairStyle};
 pub use chibi_props::{

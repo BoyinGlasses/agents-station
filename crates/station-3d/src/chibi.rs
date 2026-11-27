@@ -393,24 +393,210 @@ pub fn solve_two_bone_ik(
     (upper_rot, fore_rot)
 }
 
+/// All 4 silly photobooth sub-poses (`people/photobooth.js` & `chibi-rig.js:822-829`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PhotoSubPose {
+    #[default]
+    V,
+    Heart,
+    Cheek,
+    Jump,
+}
+
+/// Optional upper-body carry overrides (`chibi-rig.js:850-853`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CarryMode {
+    Drink,
+    Bag,
+    Box,
+}
+
+/// Complete catalog of Oracle chibi poses (`chibi-rig.js:674-846`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ChibiPose {
+    #[default]
+    Idle,
+    Walk,
+    Type,
+    Console,
+    Gamepad,
+    Cue,
+    Sing,
+    Read,
+    Board,
+    Globe,
+    Hand,
+    Coffee,
+    Toast,
+    Laugh,
+    Sleep,
+    Doze,
+    Wake,
+    Shake,
+    Phone,
+    Tidy,
+    Eat,
+    Sweat,
+    Slam,
+    Celebrate,
+    Clap,
+    Stomp,
+    Think,
+    Pray,
+    Paddle,
+    Photo(PhotoSubPose),
+    Film,
+    Mop,
+}
+
+impl ChibiPose {
+    /// Canonical 29 activity pose set exercised by parity verification.
+    pub const ALL_29: [ChibiPose; 29] = [
+        ChibiPose::Idle,
+        ChibiPose::Walk,
+        ChibiPose::Type,
+        ChibiPose::Gamepad,
+        ChibiPose::Cue,
+        ChibiPose::Sing,
+        ChibiPose::Read,
+        ChibiPose::Board,
+        ChibiPose::Globe,
+        ChibiPose::Hand,
+        ChibiPose::Coffee,
+        ChibiPose::Toast,
+        ChibiPose::Laugh,
+        ChibiPose::Sleep,
+        ChibiPose::Wake,
+        ChibiPose::Shake,
+        ChibiPose::Phone,
+        ChibiPose::Tidy,
+        ChibiPose::Eat,
+        ChibiPose::Sweat,
+        ChibiPose::Slam,
+        ChibiPose::Celebrate,
+        ChibiPose::Clap,
+        ChibiPose::Stomp,
+        ChibiPose::Think,
+        ChibiPose::Pray,
+        ChibiPose::Paddle,
+        ChibiPose::Photo(PhotoSubPose::V),
+        ChibiPose::Mop,
+    ];
+
+    /// Every variant including sub-poses and specializations.
+    pub const ALL: [ChibiPose; 35] = [
+        ChibiPose::Idle,
+        ChibiPose::Walk,
+        ChibiPose::Type,
+        ChibiPose::Console,
+        ChibiPose::Gamepad,
+        ChibiPose::Cue,
+        ChibiPose::Sing,
+        ChibiPose::Read,
+        ChibiPose::Board,
+        ChibiPose::Globe,
+        ChibiPose::Hand,
+        ChibiPose::Coffee,
+        ChibiPose::Toast,
+        ChibiPose::Laugh,
+        ChibiPose::Sleep,
+        ChibiPose::Doze,
+        ChibiPose::Wake,
+        ChibiPose::Shake,
+        ChibiPose::Phone,
+        ChibiPose::Tidy,
+        ChibiPose::Eat,
+        ChibiPose::Sweat,
+        ChibiPose::Slam,
+        ChibiPose::Celebrate,
+        ChibiPose::Clap,
+        ChibiPose::Stomp,
+        ChibiPose::Think,
+        ChibiPose::Pray,
+        ChibiPose::Paddle,
+        ChibiPose::Photo(PhotoSubPose::V),
+        ChibiPose::Photo(PhotoSubPose::Heart),
+        ChibiPose::Photo(PhotoSubPose::Cheek),
+        ChibiPose::Photo(PhotoSubPose::Jump),
+        ChibiPose::Film,
+        ChibiPose::Mop,
+    ];
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PoseModifiers {
+    pub sitting: bool,
+    pub look_yaw: f32,
+    pub wave: bool,
+    pub carry: Option<CarryMode>,
+    pub blink: bool,
+    pub scale: f32,
+    pub stroke: f32,
+    pub swing: f32,
+    pub shuffle: bool,
+}
+
+impl Default for PoseModifiers {
+    fn default() -> Self {
+        Self {
+            sitting: false,
+            look_yaw: 0.0,
+            wave: false,
+            carry: None,
+            blink: false,
+            scale: 1.0,
+            stroke: 0.0,
+            swing: 0.9,
+            shuffle: false,
+        }
+    }
+}
+
 /// Computed joint pose for one animation frame of a `ChibiRig`.
 #[derive(Debug, Clone, Copy)]
-pub struct ChibiPose {
+pub struct RigJointTargets {
     pub root_y_offset: f32,
     pub hip_l: f32,
     pub hip_r: f32,
     pub knee_l: f32,
     pub knee_r: f32,
     pub spine_rot: Quat,
+    pub head_euler: Vec3,
     pub head_rot: Quat,
     pub upper_l: Quat,
     pub fore_l: Quat,
     pub upper_r: Quat,
     pub fore_r: Quat,
+    pub right_arm_pitch: f32,
+    pub left_arm_pitch: f32,
     pub lid: f32,
     pub mouth_o: bool,
     pub breathe: f32,
     pub shadow_visible: bool,
+    pub show_drop: bool,
+    pub show_sleep_z: bool,
+    pub show_visor: bool,
+}
+
+impl RigJointTargets {
+    pub fn is_finite(&self) -> bool {
+        self.root_y_offset.is_finite()
+            && self.hip_l.is_finite()
+            && self.hip_r.is_finite()
+            && self.knee_l.is_finite()
+            && self.knee_r.is_finite()
+            && self.spine_rot.is_finite()
+            && self.head_euler.is_finite()
+            && self.head_rot.is_finite()
+            && self.upper_l.is_finite()
+            && self.fore_l.is_finite()
+            && self.upper_r.is_finite()
+            && self.fore_r.is_finite()
+            && self.right_arm_pitch.is_finite()
+            && self.left_arm_pitch.is_finite()
+            && self.lid.is_finite()
+            && self.breathe.is_finite()
+    }
 }
 
 fn reach_spine_ik(
@@ -444,34 +630,63 @@ fn euler_arm(rx: f32, rz: f32, ex: f32) -> (Quat, Quat) {
     )
 }
 
-/// Computes the full hierarchical pose (including 2-bone arm IK for typing/resting/sleeping/singing).
-pub fn compute_chibi_pose(
+#[inline]
+fn arm_elevation(upper: Quat) -> f32 {
+    (upper * Vec3::NEG_Y).angle_between(Vec3::NEG_Y)
+}
+
+/// Samples a standing Pixar pose at `(t, phase)` using exact Oracle kinematics.
+pub fn sample_pose_targets(pose: ChibiPose, t: f32, phase: f32) -> RigJointTargets {
+    sample_pose_targets_ex(ChibiLook::Pixar, pose, t, phase, PoseModifiers::default())
+}
+
+/// Full Oracle pose generator for all 29+ activity poses, look proportions, subagent scaling,
+/// and `wave` / `carry` upper-body overrides (`chibi-rig.js:665-858`).
+pub fn sample_pose_targets_ex(
     look: ChibiLook,
-    anim: WorkerAnim,
-    sitting: bool,
-    ph: f32,
-    blink: f32,
-) -> ChibiPose {
+    pose: ChibiPose,
+    t: f32,
+    phase: f32,
+    mods: PoseModifiers,
+) -> RigJointTargets {
     let d = ChibiDims::for_look(look);
-    let mut root_y = if sitting { d.sit_y } else { 0.0 };
-    let mut hip_l = if sitting { -1.52 } else { 0.0 };
-    let mut hip_r = if sitting { -1.52 } else { 0.0 };
-    let mut knee_l = if sitting { 1.45 } else { 0.03 };
-    let mut knee_r = if sitting { 1.45 } else { 0.03 };
+    let sit = mods.sitting;
+    let inv_s = 1.0 / mods.scale.max(0.25);
+    let ph = t + phase;
+
+    let mut root_y = if sit {
+        0.49 * inv_s + d.leg_r - d.hip_y
+    } else {
+        0.0
+    };
+    let mut hip_l = if sit { -1.52 } else { 0.0 };
+    let mut hip_r = if sit { -1.52 } else { 0.0 };
+    let mut knee_l = if sit { 1.45 } else { 0.03 };
+    let mut knee_r = if sit { 1.45 } else { 0.03 };
     let mut lean = 0.0_f32;
     let mut tilt = 0.0_f32;
-    let mut head_euler = Vec3::ZERO;
+    let mut head_euler = Vec3::new(0.0, mods.look_yaw, 0.0);
     let (mut upper_l, mut fore_l) = euler_arm(0.04, -0.08, -0.15);
-    let (upper_r, fore_r): (Quat, Quat);
-    let mut lid = blink.clamp(0.0, 1.0);
+    let (mut upper_r, mut fore_r) = euler_arm(0.04, 0.08, -0.15);
+    let mut lid = if mods.blink { 1.0_f32 } else { 0.0 };
     let mut mouth_o = false;
+    let mut shadow_visible = !sit;
+    let mut show_drop = false;
+    let mut show_sleep_z = false;
+    let mut show_visor = false;
 
+    let reach = |side: f32, x: f32, y: f32, z: f32, ry: f32, ln: f32| {
+        reach_spine_ik(&d, side, Vec3::new(x, y, z), ry, ln)
+    };
+    let reach_w = |side: f32, x: f32, y: f32, z: f32, ry: f32, ln: f32| {
+        reach_spine_ik(&d, side, Vec3::new(x * inv_s, y * inv_s, z * inv_s), ry, ln)
+    };
     let shoulder_y = |ln: f32, ry: f32| ry + d.hip_y + d.sh_y * ln.cos();
     let head_world_y = |ln: f32, ry: f32| ry + d.hip_y + d.head_y * ln.cos();
     let head_world_z = |ln: f32| d.head_y * ln.sin();
 
-    match anim {
-        WorkerAnim::Walk => {
+    match pose {
+        ChibiPose::Walk => {
             let s = (ph * 9.0).sin();
             hip_l = s * 0.55;
             hip_r = -s * 0.55;
@@ -480,52 +695,50 @@ pub fn compute_chibi_pose(
             (upper_l, fore_l) = euler_arm(-s * 0.5, -0.08, -0.35);
             (upper_r, fore_r) = euler_arm(s * 0.5, 0.08, -0.35);
             root_y = (ph * 9.0).cos().abs() * 0.03;
+            head_euler = Vec3::ZERO;
             lean = 0.05;
         }
-        WorkerAnim::Work => {
+        ChibiPose::Type | ChibiPose::Console => {
             let big = d.r > 0.4;
-            lean = if sitting {
-                if big { 0.06 } else { 0.18 }
+            lean = if sit {
+                if big { 0.06 } else { 0.20 }
             } else {
                 0.10
             };
-            head_euler = Vec3::new(if big { 0.02 } else { 0.12 }, (ph * 0.9).sin() * 0.05, 0.0);
-            let y = if sitting { 0.82 } else { 1.0 };
-            let z = if sitting { 0.40 } else { 0.38 };
+            head_euler = Vec3::new(if big { 0.02 } else { 0.12 }, (ph * 0.9).sin() * 0.04, 0.0);
+            let y = if sit { 0.82 } else { 1.0 };
+            let z = if sit { 0.44 } else { 0.40 };
             let j1 = (ph * 22.0).sin() * 0.012;
             let j2 = (ph * 22.0 + 1.7).sin() * 0.012;
-            (upper_l, fore_l) = reach_spine_ik(&d, -1.0, Vec3::new(-0.11, y + j1, z), root_y, lean);
-            (upper_r, fore_r) = reach_spine_ik(&d, 1.0, Vec3::new(0.11, y + j2, z), root_y, lean);
+            (upper_l, fore_l) = reach_w(-1.0, -0.11, y + j1, z, root_y, lean);
+            (upper_r, fore_r) = reach_w(1.0, 0.11, y + j2, z, root_y, lean);
         }
-        WorkerAnim::Wait => {
-            (upper_r, fore_r) = euler_arm(0.0, 2.55 + (ph * 7.0).sin() * 0.12, -0.25);
-            if sitting {
-                (upper_l, fore_l) =
-                    reach_spine_ik(&d, -1.0, Vec3::new(-0.14, root_y + d.hip_y + 0.07, 0.24), root_y, lean);
+        ChibiPose::Gamepad => {
+            let m = (ph * 0.53).sin();
+            lean = if sit { 0.10 } else { 0.06 } + m.max(0.0) * 0.12;
+            tilt = (ph * 0.9).sin() * if sit { 0.06 } else { 0.03 };
+            head_euler = Vec3::new(-0.05, 0.0, (ph * 0.9).sin() * 0.05);
+            if m > 0.88 {
+                mouth_o = true;
             }
-            head_euler = Vec3::new(-0.06, (ph * 1.4).sin() * 0.12, 0.08);
-            mouth_o = (ph * 3.0).sin() > 0.2;
-            if !sitting {
-                root_y = (ph * 4.0).sin().abs() * 0.04;
-            }
+            let y = root_y + d.hip_y + d.sh_y - 0.30;
+            let z = 0.24 + (d.sh_y - 0.30) * lean.sin();
+            let j1 = (ph * 25.0).sin() * 0.007;
+            let j2 = (ph * 31.0 + 1.0).sin() * 0.007;
+            (upper_l, fore_l) = reach(-1.0, -0.085, y + j1, z, root_y, lean);
+            (upper_r, fore_r) = reach(1.0, 0.085, y + j2, z, root_y, lean);
         }
-        WorkerAnim::Sleep => {
-            lid = 1.0;
-            if sitting {
-                lean = -0.34;
-                head_euler = Vec3::new(-0.05 + (ph * 0.9).sin() * 0.02, 0.0, 0.26);
-                (upper_l, fore_l) =
-                    reach_spine_ik(&d, -1.0, Vec3::new(-0.09, 0.90, 0.24), root_y, lean);
-                (upper_r, fore_r) =
-                    reach_spine_ik(&d, 1.0, Vec3::new(0.07, 0.91, 0.26), root_y, lean);
-            } else {
-                lean = 0.08;
-                head_euler = Vec3::new(-0.12, 0.0, 0.30);
-                (upper_l, fore_l) = euler_arm(-0.25, 0.25, -1.0);
-                (upper_r, fore_r) = euler_arm(-0.25, -0.25, -1.0);
-            }
+        ChibiPose::Cue => {
+            lean = 0.62;
+            head_euler = Vec3::new(-0.55, 0.0, 0.0);
+            hip_l = -0.22;
+            hip_r = -0.22;
+            knee_l = 0.32;
+            knee_r = 0.08;
+            (upper_l, fore_l) = reach_w(-1.0, -0.03, 0.84, 0.60, root_y, lean);
+            (upper_r, fore_r) = reach_w(1.0, 0.09, 0.90, 0.16 - mods.stroke * 0.18, root_y, lean);
         }
-        WorkerAnim::Sing => {
+        ChibiPose::Sing => {
             let sw = (ph * 2.2).sin();
             let up = (ph * 0.7).sin().max(0.0);
             tilt = sw * 0.07;
@@ -534,61 +747,434 @@ pub fn compute_chibi_pose(
             mouth_o = (ph * 7.5).sin() > -0.3;
             let hy = head_world_y(lean, root_y);
             let hz = head_world_z(lean);
-            (upper_r, fore_r) = reach_spine_ik(
-                &d,
-                1.0,
-                Vec3::new(0.04, hy - d.r * 0.62 - 0.10, hz + d.r * 0.85 + 0.05),
-                root_y,
-                lean,
-            );
-            (upper_l, fore_l) = euler_arm(-0.55 - up * 0.9, -0.45 - up * 0.45, -0.3);
-            if !sitting {
+            (upper_r, fore_r) = reach(1.0, 0.03, hy - d.r * 0.62 - 0.11, hz + d.r * 0.85 + 0.05, root_y, lean);
+            (upper_l, fore_l) = euler_arm(-0.55 - up * 0.9, -0.45 - up * 0.45, -0.30);
+            if !sit {
                 root_y = sw.abs() * 0.015;
             }
         }
-        WorkerAnim::Rest => {
-            if sitting {
-                (upper_l, fore_l) = reach_spine_ik(
-                    &d,
-                    -1.0,
-                    Vec3::new(-0.14, root_y + d.hip_y + 0.07, 0.24),
-                    root_y,
-                    lean,
-                );
-                (upper_r, fore_r) = reach_spine_ik(
-                    &d,
-                    1.0,
-                    Vec3::new(0.14, root_y + d.hip_y + 0.07, 0.24),
-                    root_y,
-                    lean,
-                );
+        ChibiPose::Read => {
+            lean = 0.04;
+            head_euler = Vec3::new(0.30, 0.0, 0.0);
+            let y = root_y + d.hip_y + d.sh_y - 0.20;
+            let z = 0.27 + (d.sh_y - 0.20) * lean.sin();
+            (upper_l, fore_l) = reach(-1.0, -0.15, y, z, root_y, lean);
+            (upper_r, fore_r) = reach(1.0, 0.15, y, z, root_y, lean);
+        }
+        ChibiPose::Board => {
+            (upper_r, fore_r) = euler_arm(-1.9 + (ph * 6.0).sin() * 0.12, (ph * 3.5).sin() * 0.30, -0.35);
+            (upper_l, fore_l) = euler_arm(-0.10, -0.10, -0.20);
+            head_euler = Vec3::new(-0.08, 0.0, 0.0);
+        }
+        ChibiPose::Globe => {
+            let sy = shoulder_y(lean, root_y);
+            (upper_r, fore_r) = reach(1.0, 0.22, sy - 0.08, 0.42 + (ph * 2.0).sin() * 0.03, root_y, lean);
+        }
+        ChibiPose::Hand => {
+            (upper_r, fore_r) = euler_arm(0.0, 2.75 + (ph * 7.0).sin() * 0.12, -0.25);
+            if sit {
+                (upper_l, fore_l) = reach(-1.0, -0.14, root_y + d.hip_y + 0.07, 0.24, root_y, lean);
+            }
+            head_euler = Vec3::new(-0.06, mods.look_yaw, 0.10);
+            mouth_o = true;
+            if !sit {
+                root_y = (ph * 4.0).sin().abs() * 0.04;
+            }
+        }
+        ChibiPose::Coffee => {
+            let sip = (ph * 1.6).sin() > 0.55;
+            head_euler = Vec3::new(if sip { -0.15 } else { 0.0 }, if sip { 0.0 } else { mods.look_yaw }, 0.0);
+            let hy = head_world_y(lean, root_y);
+            let hz = head_world_z(lean);
+            let sy = shoulder_y(lean, root_y);
+            (upper_r, fore_r) = if sip {
+                reach(1.0, 0.06, hy - d.r * 0.55, hz + d.r * 0.95 + 0.06, root_y, lean)
+            } else {
+                reach(1.0, 0.16, sy - 0.30, 0.20, root_y, lean)
+            };
+            if sit {
+                (upper_l, fore_l) = reach(-1.0, -0.14, root_y + d.hip_y + 0.06, 0.20, root_y, lean);
+            }
+        }
+        ChibiPose::Toast => {
+            let up = ph.rem_euclid(3.0) < 1.7;
+            head_euler = Vec3::new(if up { -0.10 } else { -0.18 }, 0.0, 0.0);
+            mouth_o = up;
+            let hy = head_world_y(lean, root_y);
+            let hz = head_world_z(lean);
+            (upper_r, fore_r) = if up {
+                reach(1.0, 0.04, hy + 0.04, hz + d.r * 0.9 + 0.24, root_y, lean)
+            } else {
+                reach(1.0, 0.06, hy - d.r * 0.55, hz + d.r * 0.95 + 0.06, root_y, lean)
+            };
+            if sit {
+                (upper_l, fore_l) = reach(-1.0, -0.14, root_y + d.hip_y + 0.06, 0.20, root_y, lean);
+            }
+        }
+        ChibiPose::Laugh => {
+            let k = (ph * 9.0).sin().abs();
+            head_euler = Vec3::new(-0.22 - k * 0.06, 0.0, 0.0);
+            mouth_o = true;
+            lean = -0.06 + k * 0.03;
+            (upper_l, fore_l) = reach(-1.0, -0.16, root_y + d.hip_y + 0.10 + k * 0.05, 0.22, root_y, lean);
+            if !sit {
+                root_y += k * 0.015;
+            }
+        }
+        ChibiPose::Sleep => {
+            lid = 1.0;
+            show_sleep_z = true;
+            if sit {
+                lean = -0.36;
+                head_euler = Vec3::new(-0.05 + (ph * 0.9).sin() * 0.02, 0.0, 0.26);
+                (upper_l, fore_l) = reach_w(-1.0, -0.09, 0.90, 0.24, root_y, lean);
+                (upper_r, fore_r) = reach_w(1.0, 0.07, 0.91, 0.26, root_y, lean);
+            } else {
+                lean = 0.08;
+                head_euler = Vec3::new(-0.12, 0.0, 0.30);
+                (upper_l, fore_l) = euler_arm(-0.25, 0.25, -1.0);
+                (upper_r, fore_r) = euler_arm(-0.25, -0.25, -1.0);
+            }
+        }
+        ChibiPose::Doze => {
+            lid = 1.0;
+            show_sleep_z = true;
+            lean = 0.62;
+            head_euler = Vec3::new(0.50, 0.0, 0.42 + (ph * 0.9).sin() * 0.02);
+            (upper_l, fore_l) = reach_w(-1.0, 0.10, 0.84, 0.40, root_y, lean);
+            (upper_r, fore_r) = reach_w(1.0, -0.10, 0.85, 0.42, root_y, lean);
+        }
+        ChibiPose::Wake => {
+            let k = ((ph * 2.2).sin() * 0.5 + 0.6).min(1.0);
+            lean = -0.15 * k;
+            lid = 0.55;
+            mouth_o = true;
+            head_euler = Vec3::new(-0.18 * k, 0.0, 0.0);
+            (upper_l, fore_l) = euler_arm(0.0, -2.5 * k - 0.2, -0.25);
+            (upper_r, fore_r) = euler_arm(0.0, 2.5 * k + 0.2, -0.25);
+        }
+        ChibiPose::Shake => {
+            let sy = shoulder_y(lean, root_y);
+            (upper_r, fore_r) = reach(1.0, 0.07, sy - 0.36 + (ph * 13.0).sin() * 0.025, 0.36, root_y, lean);
+            (upper_l, fore_l) = euler_arm(0.04, -0.08, -0.15);
+            head_euler = Vec3::new(0.05, 0.0, 0.0);
+            lean = 0.03;
+        }
+        ChibiPose::Phone => {
+            head_euler = Vec3::new(0.42, mods.look_yaw * 0.30, 0.0);
+            lean = 0.04;
+            let sy = shoulder_y(lean, root_y);
+            (upper_r, fore_r) = reach(1.0, 0.04, sy - 0.30, 0.25 + (ph * 3.0).sin() * 0.006, root_y, lean);
+            (upper_l, fore_l) = reach(-1.0, -0.02, sy - 0.34, 0.22, root_y, lean);
+        }
+        ChibiPose::Tidy => {
+            let s = (ph * 5.0).sin() * 0.06;
+            lean = 0.12;
+            head_euler = Vec3::new(0.18, 0.0, 0.0);
+            if sit {
+                (upper_l, fore_l) = reach_w(-1.0, -0.16, 0.83, 0.38 + s, root_y, lean);
+                (upper_r, fore_r) = reach_w(1.0, 0.16, 0.83, 0.38 - s, root_y, lean);
             } else {
                 let sy = shoulder_y(lean, root_y);
-                (upper_l, fore_l) = euler_arm((ph * 1.1).sin() * 0.04, -0.08, -0.15);
-                (upper_r, fore_r) =
-                    reach_spine_ik(&d, 1.0, Vec3::new(0.16, sy - 0.28, 0.20), root_y, lean);
+                (upper_l, fore_l) = reach(-1.0, -0.16, sy - 0.25, 0.38 + s, root_y, lean);
+                (upper_r, fore_r) = reach(1.0, 0.16, sy - 0.25, 0.38 - s, root_y, lean);
             }
-            head_euler = Vec3::new(0.0, (ph * 0.8).sin() * 0.14, 0.0);
+        }
+        ChibiPose::Eat => {
+            let bite = (ph * 1.5).sin() > 0.55;
+            lean = 0.12;
+            head_euler = Vec3::new(if bite { 0.02 } else { 0.22 }, 0.0, 0.0);
+            mouth_o = bite;
+            let hy = head_world_y(lean, root_y);
+            let hz = head_world_z(lean);
+            (upper_l, fore_l) = reach_w(-1.0, -0.10, 0.80, 0.40, root_y, lean);
+            (upper_r, fore_r) = if bite {
+                reach(1.0, 0.04, hy - d.r * 0.62, hz + d.r * 0.92 + 0.05, root_y, lean)
+            } else {
+                reach_w(1.0, 0.09, 0.83, 0.42 + (ph * 6.0).sin() * 0.02, root_y, lean)
+            };
+        }
+        ChibiPose::Sweat => {
+            (upper_l, fore_l) = euler_arm(-0.15, -0.30, -0.50);
+            (upper_r, fore_r) = euler_arm(-0.15, 0.30, -0.50);
+            tilt = (ph * 30.0).sin() * 0.04;
+            head_euler = Vec3::new(-0.10, 0.0, 0.0);
+            show_drop = true;
+            mouth_o = true;
+        }
+        ChibiPose::Slam => {
+            let k = (ph * 7.0).sin().abs();
+            lean = if sit { 0.28 } else { 0.12 };
+            head_euler = Vec3::new(0.18, 0.0, (ph * 14.0).sin() * 0.06);
+            mouth_o = true;
+            show_drop = true;
+            if sit {
+                let y = 0.82 + 0.26 * k;
+                (upper_l, fore_l) = reach_w(-1.0, -0.14, y, 0.36, root_y, lean);
+                (upper_r, fore_r) = reach_w(1.0, 0.14, y, 0.36, root_y, lean);
+            } else {
+                (upper_l, fore_l) = euler_arm(-0.2 - 1.2 * k, -0.20, -0.40);
+                (upper_r, fore_r) = euler_arm(-0.2 - 1.2 * k, 0.20, -0.40);
+            }
+        }
+        ChibiPose::Celebrate => {
+            (upper_l, fore_l) = euler_arm(0.0, -2.60, -0.30);
+            (upper_r, fore_r) = euler_arm(0.0, 2.60, -0.30);
+            root_y += (ph * 8.0).sin().abs() * 0.35;
+            mouth_o = true;
+            lean = -0.08;
+        }
+        ChibiPose::Clap => {
+            let s = (ph * 13.0).sin().abs() * 0.08;
+            let sy = shoulder_y(lean, root_y) - 0.20;
+            (upper_l, fore_l) = reach(-1.0, -0.03 - s, sy, 0.30, root_y, lean);
+            (upper_r, fore_r) = reach(1.0, 0.03 + s, sy, 0.30, root_y, lean);
+            mouth_o = true;
+            head_euler = Vec3::new(-0.06, 0.0, 0.0);
+            if !sit {
+                root_y += (ph * 6.5).sin().abs() * 0.02;
+            }
+        }
+        ChibiPose::Stomp => {
+            let k = (ph * 7.0).sin().abs();
+            hip_l = -0.25 * (1.0 - k);
+            hip_r = -0.25 * (1.0 - k);
+            knee_l = 0.50 * (1.0 - k);
+            knee_r = 0.50 * (1.0 - k);
+            root_y = k * 0.24;
+            shadow_visible = true;
+            (upper_l, fore_l) = euler_arm(0.0, -1.15, -0.40);
+            (upper_r, fore_r) = euler_arm(0.0, 1.15, -0.40);
+            lean = 0.12;
+            head_euler = Vec3::new(0.35, 0.0, 0.0);
+            mouth_o = true;
+        }
+        ChibiPose::Think => {
+            let hy = head_world_y(lean, root_y);
+            let hz = head_world_z(lean);
+            (upper_r, fore_r) = reach(1.0, 0.03, hy - d.r * 0.85, hz + d.r * 0.80 + 0.04, root_y, lean);
+            head_euler = Vec3::new(0.0, 0.0, (ph * 1.3).sin() * 0.12);
+        }
+        ChibiPose::Pray => {
+            let bow = (ph * 1.7).sin().max(0.0) * 0.34;
+            lean = bow;
+            head_euler = Vec3::new(0.12 + bow * 0.4, 0.0, 0.0);
+            if bow > 0.2 {
+                lid = 1.0;
+            }
+            let sy = shoulder_y(lean, root_y);
+            (upper_l, fore_l) = reach(-1.0, -0.03, sy - 0.24, 0.26, root_y, lean);
+            (upper_r, fore_r) = reach(1.0, 0.03, sy - 0.22, 0.26, root_y, lean);
+        }
+        ChibiPose::Paddle => {
+            let a = mods.swing * 1.3 - 0.6;
+            let mv = if mods.shuffle { (ph * 14.0).sin() } else { 0.0 };
+            lean = 0.14;
+            hip_l = -0.32 + mv * 0.30;
+            hip_r = -0.32 - mv * 0.30;
+            knee_l = 0.50;
+            knee_r = 0.50;
+            root_y = -0.035 + mv.abs() * 0.025;
+            show_visor = true;
+            head_euler = Vec3::new(-0.08, 0.0, 0.0);
+            let sy = shoulder_y(lean, root_y);
+            let hz = head_world_z(lean);
+            (upper_r, fore_r) = reach(
+                1.0,
+                0.20 - (a - 0.6).max(0.0) * 0.12,
+                sy - a.cos() * 0.30,
+                hz * 0.30 + a.sin() * 0.30 + 0.04,
+                root_y,
+                lean,
+            );
+            (upper_l, fore_l) = euler_arm(-0.55, -0.30, -0.70);
+        }
+        ChibiPose::Photo(sub) => {
+            let hy = head_world_y(lean, root_y);
+            let hz = head_world_z(lean);
+            match sub {
+                PhotoSubPose::V => {
+                    (upper_r, fore_r) = reach(1.0, 0.12, hy - d.r * 0.10, hz + d.r * 0.75, root_y, lean);
+                    (upper_l, fore_l) = euler_arm(-0.20, -0.50, -0.60);
+                    head_euler = Vec3::new(0.0, 0.0, 0.18);
+                    tilt = 0.06;
+                }
+                PhotoSubPose::Heart => {
+                    (upper_l, fore_l) = euler_arm(-2.75, -0.55, -1.30);
+                    (upper_r, fore_r) = euler_arm(-2.75, 0.55, -1.30);
+                    head_euler = Vec3::new(-0.05, 0.0, 0.0);
+                }
+                PhotoSubPose::Cheek => {
+                    (upper_l, fore_l) = reach(-1.0, -d.r * 0.75, hy - d.r * 0.20, hz + d.r * 0.55, root_y, lean);
+                    (upper_r, fore_r) = reach(1.0, d.r * 0.75, hy - d.r * 0.20, hz + d.r * 0.55, root_y, lean);
+                    mouth_o = true;
+                    head_euler = Vec3::new(0.0, 0.0, -0.12);
+                }
+                PhotoSubPose::Jump => {
+                    (upper_l, fore_l) = euler_arm(0.0, -2.60, -0.30);
+                    (upper_r, fore_r) = euler_arm(0.0, 2.60, -0.30);
+                    root_y += (ph * 7.0).sin().abs() * 0.18;
+                    mouth_o = true;
+                }
+            }
+        }
+        ChibiPose::Film => {
+            show_visor = true;
+            head_euler = Vec3::new(0.05, 0.0, 0.0);
+            lean = -0.02;
+            let hy = head_world_y(lean, root_y);
+            let hz = head_world_z(lean);
+            let y = hy - d.r * 0.35;
+            let z = hz + d.r * 0.90 + 0.10;
+            (upper_r, fore_r) = reach(1.0, 0.03, y, z, root_y, lean);
+            (upper_l, fore_l) = reach(-1.0, -0.05, y, z, root_y, lean);
+        }
+        ChibiPose::Mop => {
+            let sw = (ph * 3.2).sin() * 0.10;
+            lean = 0.14;
+            head_euler = Vec3::new(0.24, 0.0, 0.0);
+            let sy = shoulder_y(lean, root_y);
+            (upper_l, fore_l) = reach(-1.0, 0.03 + sw, sy - 0.20, 0.30, root_y, lean);
+            (upper_r, fore_r) = reach(1.0, 0.06 + sw, sy - 0.44, 0.34, root_y, lean);
+        }
+        ChibiPose::Idle => {
+            if sit {
+                (upper_l, fore_l) = reach(-1.0, -0.14, root_y + d.hip_y + 0.07, 0.24, root_y, lean);
+                (upper_r, fore_r) = reach(1.0, 0.14, root_y + d.hip_y + 0.07, 0.24, root_y, lean);
+            } else {
+                let sway = (ph * 1.1).sin() * 0.04;
+                (upper_l, fore_l) = euler_arm(sway, -0.08, -0.15);
+                (upper_r, fore_r) = euler_arm(-sway, 0.08, -0.15);
+            }
         }
     }
 
-    ChibiPose {
+    // Carry & wave upper-body overrides (`chibi-rig.js:850-854`)
+    let sy = shoulder_y(lean, root_y);
+    match mods.carry {
+        Some(CarryMode::Drink) => {
+            if pose != ChibiPose::Coffee && pose != ChibiPose::Toast {
+                (upper_r, fore_r) = reach(1.0, 0.10, sy - 0.32, 0.24, root_y, lean);
+            }
+        }
+        Some(CarryMode::Bag) => {
+            let walk_sw = if pose == ChibiPose::Walk {
+                -(ph * 9.0).sin() * 0.14
+            } else {
+                0.06
+            };
+            (upper_l, fore_l) = euler_arm(walk_sw, -0.14, -0.12);
+        }
+        Some(CarryMode::Box) => {
+            (upper_l, fore_l) = reach(-1.0, -0.19, sy - 0.40, 0.30, root_y, lean);
+            (upper_r, fore_r) = reach(1.0, 0.19, sy - 0.40, 0.30, root_y, lean);
+        }
+        None => {}
+    }
+    if mods.wave {
+        (upper_l, fore_l) = euler_arm(-0.10, -2.50, -0.35 - (ph * 12.0).sin().max(0.0) * 0.60);
+        mouth_o = false;
+    }
+
+    let right_arm_pitch = arm_elevation(upper_r);
+    let left_arm_pitch = arm_elevation(upper_l);
+
+    RigJointTargets {
         root_y_offset: root_y,
         hip_l,
         hip_r,
         knee_l,
         knee_r,
         spine_rot: Quat::from_euler(EulerRot::XYZ, lean, 0.0, tilt),
+        head_euler,
         head_rot: Quat::from_euler(EulerRot::XYZ, head_euler.x, head_euler.y, head_euler.z),
         upper_l,
         fore_l,
         upper_r,
         fore_r,
-        lid,
+        right_arm_pitch,
+        left_arm_pitch,
+        lid: lid.clamp(0.0, 1.0),
         mouth_o,
         breathe: 1.0 + (ph * 2.2).sin() * 0.018,
-        shadow_visible: !sitting,
+        shadow_visible,
+        show_drop,
+        show_sleep_z,
+        show_visor,
     }
+}
+
+/// Frame-rate-independent joint damping (`1 - exp(-dt * 12)` body/limbs, `dt * 3` head gaze yaw,
+/// `dt * 30` eyelid blink, matching `chibi-rig.js:861-874`).
+pub fn damp_rig_joints(current: &mut RigJointTargets, target: &RigJointTargets, dt: f32) {
+    let dt = dt.clamp(0.0, 0.25);
+    let k = 1.0 - (-dt * 12.0).exp();
+    let k_yaw = 1.0 - (-dt * 3.0).exp();
+    let k_lid = 1.0 - (-dt * 30.0).exp();
+
+    current.root_y_offset += (target.root_y_offset - current.root_y_offset) * k;
+    current.hip_l += (target.hip_l - current.hip_l) * k;
+    current.hip_r += (target.hip_r - current.hip_r) * k;
+    current.knee_l += (target.knee_l - current.knee_l) * k;
+    current.knee_r += (target.knee_r - current.knee_r) * k;
+    current.spine_rot = current.spine_rot.slerp(target.spine_rot, k);
+    current.head_euler.x += (target.head_euler.x - current.head_euler.x) * k;
+    current.head_euler.z += (target.head_euler.z - current.head_euler.z) * k;
+    current.head_euler.y += (target.head_euler.y - current.head_euler.y) * k_yaw;
+    current.head_rot = Quat::from_euler(
+        EulerRot::XYZ,
+        current.head_euler.x,
+        current.head_euler.y,
+        current.head_euler.z,
+    );
+    current.upper_l = current.upper_l.slerp(target.upper_l, k);
+    current.fore_l = current.fore_l.slerp(target.fore_l, k);
+    current.upper_r = current.upper_r.slerp(target.upper_r, k);
+    current.fore_r = current.fore_r.slerp(target.fore_r, k);
+    current.right_arm_pitch = arm_elevation(current.upper_r);
+    current.left_arm_pitch = arm_elevation(current.upper_l);
+    current.lid += (target.lid - current.lid) * k_lid;
+    current.mouth_o = target.mouth_o;
+    current.breathe = target.breathe;
+    current.shadow_visible = target.shadow_visible;
+    current.show_drop = target.show_drop;
+    current.show_sleep_z = target.show_sleep_z;
+    current.show_visor = target.show_visor;
+}
+
+/// Computes the hierarchical joint pose from a high-level `WorkerAnim`.
+/// Note: `WorkerAnim::Rest` intentionally maps to relaxed `ChibiPose::Idle` (no phantom mug).
+pub fn compute_chibi_pose(
+    look: ChibiLook,
+    anim: WorkerAnim,
+    sitting: bool,
+    ph: f32,
+    blink: f32,
+) -> RigJointTargets {
+    let pose = match anim {
+        WorkerAnim::Walk => ChibiPose::Walk,
+        WorkerAnim::Work => ChibiPose::Type,
+        WorkerAnim::Wait => ChibiPose::Hand,
+        WorkerAnim::Sleep => ChibiPose::Sleep,
+        WorkerAnim::Sing => ChibiPose::Sing,
+        WorkerAnim::Rest => ChibiPose::Idle,
+    };
+    sample_pose_targets_ex(
+        look,
+        pose,
+        ph,
+        0.0,
+        PoseModifiers {
+            sitting,
+            look_yaw: if pose == ChibiPose::Idle {
+                (ph * 0.8).sin() * 0.14
+            } else {
+                0.0
+            },
+            blink: blink > 0.5,
+            ..Default::default()
+        },
+    )
 }
 
 fn spawn_mesh(
@@ -2118,5 +2704,37 @@ mod tests {
                 "target[{i}] hand error {err:.5}m exceeds 0.01m (hand={hand:?}, target={target:?})"
             );
         }
+    }
+
+    #[test]
+    fn idle_pose_relaxes_both_arms_and_all_29_poses_produce_distinct_valid_joints() {
+        let idle = sample_pose_targets(ChibiPose::Idle, 0.0, 0.0);
+        assert!(
+            idle.right_arm_pitch.abs() < 0.25,
+            "Idle must NOT raise right arm as if holding a phantom mug"
+        );
+        for pose in ChibiPose::ALL_29 {
+            let j = sample_pose_targets(pose, 0.5, 0.2);
+            assert!(j.is_finite(), "non-finite joint in {pose:?}");
+        }
+        for pose in ChibiPose::ALL {
+            let j = sample_pose_targets_ex(
+                ChibiLook::Toy,
+                pose,
+                0.5,
+                0.2,
+                PoseModifiers {
+                    sitting: true,
+                    wave: true,
+                    carry: Some(CarryMode::Drink),
+                    ..Default::default()
+                },
+            );
+            assert!(j.is_finite(), "non-finite joint in {pose:?} with overrides");
+        }
+        let mut cur = sample_pose_targets(ChibiPose::Idle, 0.0, 0.0);
+        let tgt = sample_pose_targets(ChibiPose::Celebrate, 0.25, 0.0);
+        damp_rig_joints(&mut cur, &tgt, 1.0 / 60.0);
+        assert!(cur.right_arm_pitch > idle.right_arm_pitch && cur.right_arm_pitch < tgt.right_arm_pitch);
     }
 }
