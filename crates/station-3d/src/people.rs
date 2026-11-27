@@ -1,6 +1,7 @@
 use crate::chibi::{
-    ChibiConfig, ChibiDims, ChibiLook, ChibiRig, ChibiWorker, OutfitKind, WorkerAnim,
-    compute_chibi_pose, spawn_chibi,
+    CarryMode, ChibiConfig, ChibiDims, ChibiLook, ChibiPose, ChibiRig, ChibiWorker, OutfitKind,
+    OuterwearRig, PoseModifiers, RigJointTargets, WorkerAnim, damp_rig_joints,
+    sample_pose_targets_ex, spawn_chibi,
 };
 use crate::chibi_meshes::{ChibiMeshCache, HairStyle};
 use crate::chibi_props::{ActivePropEntity, PropKind, set_active_prop};
@@ -166,6 +167,106 @@ pub struct SleepZFloater {
     pub base_z: f32,
     pub age: f32,
     pub max_age: f32,
+}
+
+/// Persistent damped joint & idle-gaze state per animated `ChibiRig`.
+#[derive(Component, Debug, Clone)]
+pub struct ChibiPoseState {
+    pub pose: ChibiPose,
+    pub pose_override: Option<ChibiPose>,
+    pub current: RigJointTargets,
+    pub initialized: bool,
+    pub gaze_yaw: f32,
+    pub gaze_timer: f32,
+    pub wave: bool,
+    pub carry: Option<CarryMode>,
+}
+
+impl Default for ChibiPoseState {
+    fn default() -> Self {
+        Self {
+            pose: ChibiPose::Idle,
+            pose_override: None,
+            current: crate::chibi::sample_pose_targets(ChibiPose::Idle, 0.0, 0.0),
+            initialized: false,
+            gaze_yaw: 0.0,
+            gaze_timer: 2.5,
+            wave: false,
+            carry: None,
+        }
+    }
+}
+
+fn infer_pose_from_worker(
+    anim: WorkerAnim,
+    prop: Option<PropKind>,
+    sitting: bool,
+) -> (ChibiPose, Option<CarryMode>) {
+    match anim {
+        WorkerAnim::Walk => {
+            let carry = match prop {
+                Some(PropKind::ParcelBox | PropKind::FarewellBox | PropKind::HomeBox) => {
+                    Some(CarryMode::Box)
+                }
+                Some(PropKind::LunchBag | PropKind::CarrierBag | PropKind::GroceryBag | PropKind::TrashBag) => {
+                    Some(CarryMode::Bag)
+                }
+                Some(PropKind::Coffee | PropKind::Cup | PropKind::Boba) => Some(CarryMode::Drink),
+                _ => None,
+            };
+            (ChibiPose::Walk, carry)
+        }
+        WorkerAnim::Work => {
+            let p = match prop {
+                Some(PropKind::Gamepad) => ChibiPose::Gamepad,
+                Some(PropKind::Cue) => ChibiPose::Cue,
+                Some(PropKind::Paddle) => ChibiPose::Paddle,
+                Some(PropKind::Mop) => ChibiPose::Mop,
+                Some(PropKind::Book) => ChibiPose::Read,
+                Some(PropKind::IncenseSticks) => ChibiPose::Pray,
+                _ => ChibiPose::Type,
+            };
+            (p, None)
+        }
+        WorkerAnim::Wait => {
+            let p = match prop {
+                Some(PropKind::Phone) => ChibiPose::Phone,
+                _ => ChibiPose::Hand,
+            };
+            (p, None)
+        }
+        WorkerAnim::Sleep => {
+            let p = if sitting { ChibiPose::Sleep } else { ChibiPose::Sleep };
+            (p, None)
+        }
+        WorkerAnim::Sing => (ChibiPose::Sing, None),
+        WorkerAnim::Rest => {
+            let p = match prop {
+                Some(PropKind::Coffee | PropKind::Mug | PropKind::Cup | PropKind::Boba) => {
+                    ChibiPose::Coffee
+                }
+                Some(PropKind::Beer) => ChibiPose::Toast,
+                Some(
+                    PropKind::Noodle
+                    | PropKind::Tokbokki
+                    | PropKind::Onigiri
+                    | PropKind::BanhBao
+                    | PropKind::IceCream
+                    | PropKind::Chicken
+                    | PropKind::HomeBox
+                    | PropKind::BanhMi
+                    | PropKind::Cake,
+                ) => ChibiPose::Eat,
+                Some(PropKind::Gamepad) => ChibiPose::Gamepad,
+                Some(PropKind::Book) => ChibiPose::Read,
+                Some(PropKind::Phone) => ChibiPose::Phone,
+                Some(PropKind::Paddle) => ChibiPose::Paddle,
+                Some(PropKind::IncenseSticks) => ChibiPose::Pray,
+                _ => ChibiPose::Idle,
+            };
+            (p, None)
+        }
+    }
 }
 
 /// Reusable scratch buffers for `sync_live_workers_and_screens` (zero per-frame heap churn).
@@ -1070,12 +1171,14 @@ pub fn animate_sleep_z_system(
     }
 }
 
-/// Smoothly animates rigged Chibi characters: 2-bone arm IK for typing/resting/singing,
-/// walking leg & arm swing, natural periodic blinking, breathing, and mouth expressions.
+/// Smoothly animates rigged Chibi characters: all 29+ Oracle poses with 2-bone arm IK,
+/// `dt * 12` joint damping, random idle gaze, walking swing, blinking, breathing, mouth expressions,
+/// sweat drop tear, and outerwear transitions.
 #[allow(clippy::type_complexity)]
 pub fn animate_chibis_system(
     time: Res<Time>,
-    workers: Query<(
+    mut commands: Commands,
+    mut workers: Query<(
         Entity,
         &ChibiWorker,
         Option<&ChibiRig>,
@@ -1083,12 +1186,28 @@ pub fn animate_chibis_system(
         Option<&NavWalker>,
         Option<&ChibiScale>,
         Option<&ActivePropEntity>,
+        Option<&WorkerLifecycle>,
+        Option<&mut ChibiPoseState>,
+        Option<&mut OuterwearRig>,
     )>,
     mut transforms: Query<&mut Transform>,
     mut visibilities: Query<&mut Visibility>,
 ) {
+    let dt = time.delta_secs().clamp(0.0, 0.1);
     let t = time.elapsed_secs();
-    for (root, w, rig, patrol, walker, scale_comp, active_prop) in &workers {
+    for (
+        root,
+        w,
+        rig,
+        patrol,
+        walker,
+        scale_comp,
+        active_prop,
+        lifecycle,
+        pose_state_opt,
+        outer_opt,
+    ) in &mut workers
+    {
         let ph = t + w.phase;
         let blink_cycle = (t + w.phase * 1.7).rem_euclid(3.8);
         let blink = if blink_cycle < 0.14 {
@@ -1101,7 +1220,101 @@ pub fn animate_chibis_system(
         let anim = if walking { WorkerAnim::Walk } else { w.anim };
         let look = rig.map(|r| r.look).unwrap_or(ChibiLook::Pixar);
         let scale = scale_comp.map(|s| s.0).unwrap_or(1.0);
-        let pose = compute_chibi_pose(look, anim, w.sitting && !walking, ph, blink);
+        let prop_kind = active_prop.map(|p| p.kind);
+
+        let (resolved_pose, inferred_carry) =
+            infer_pose_from_worker(anim, prop_kind, w.sitting && !walking);
+
+        let pose = if let Some(mut ps) = pose_state_opt {
+            let active_pose = if walking {
+                ChibiPose::Walk
+            } else {
+                ps.pose_override.unwrap_or(resolved_pose)
+            };
+            ps.pose = active_pose;
+            if matches!(
+                active_pose,
+                ChibiPose::Idle | ChibiPose::Coffee | ChibiPose::Phone | ChibiPose::Hand
+            ) {
+                ps.gaze_timer -= dt;
+                if ps.gaze_timer <= 0.0 {
+                    let h = ((t * 1.37 + w.phase * 7.13).sin() * 43758.547).fract();
+                    ps.gaze_yaw = (h - 0.5) * 0.72;
+                    ps.gaze_timer = 2.5 + h * 3.5;
+                }
+            } else {
+                ps.gaze_yaw = 0.0;
+            }
+            let target = sample_pose_targets_ex(
+                look,
+                active_pose,
+                t,
+                w.phase,
+                PoseModifiers {
+                    sitting: w.sitting && !walking,
+                    look_yaw: ps.gaze_yaw,
+                    wave: ps.wave,
+                    carry: ps.carry.or(inferred_carry),
+                    blink: blink > 0.5,
+                    scale,
+                    ..Default::default()
+                },
+            );
+            if !ps.initialized || dt <= 0.0 {
+                ps.current = target;
+                ps.initialized = true;
+            } else {
+                damp_rig_joints(&mut ps.current, &target, dt);
+            }
+            ps.current
+        } else {
+            let target = sample_pose_targets_ex(
+                look,
+                resolved_pose,
+                t,
+                w.phase,
+                PoseModifiers {
+                    sitting: w.sitting && !walking,
+                    look_yaw: if resolved_pose == ChibiPose::Idle {
+                        (ph * 0.8).sin() * 0.14
+                    } else {
+                        0.0
+                    },
+                    carry: inferred_carry,
+                    blink: blink > 0.5,
+                    scale,
+                    ..Default::default()
+                },
+            );
+            commands.entity(root).insert(ChibiPoseState {
+                pose: resolved_pose,
+                pose_override: None,
+                current: target,
+                initialized: true,
+                gaze_yaw: 0.0,
+                gaze_timer: 2.5,
+                wave: false,
+                carry: None,
+            });
+            target
+        };
+
+        if let (Some(lc), Some(mut outer)) = (lifecycle, outer_opt) {
+            let show_outer = matches!(*lc, WorkerLifecycle::Arriving | WorkerLifecycle::Farewell);
+            if outer.visible != show_outer {
+                outer.visible = show_outer;
+                let vis = if show_outer {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+                for &part_ent in &outer.parts {
+                    if let Ok(mut v) = visibilities.get_mut(part_ent) {
+                        *v = vis;
+                    }
+                }
+            }
+        }
 
         if let Ok(mut root_tf) = transforms.get_mut(root) {
             root_tf.scale = Vec3::splat(scale);
@@ -1214,6 +1427,18 @@ pub fn animate_chibis_system(
             } else {
                 Visibility::Hidden
             };
+        }
+        if let Ok(mut v) = visibilities.get_mut(rig.sweat_drop) {
+            *v = if pose.show_drop {
+                Visibility::Visible
+            } else {
+                Visibility::Hidden
+            };
+        }
+        if pose.show_drop
+            && let Ok(mut tf) = transforms.get_mut(rig.sweat_drop)
+        {
+            tf.translation.y = d.hip_y + d.head_y + d.r * 0.60 - (t * 1.3).fract() * 0.30;
         }
     }
 }
