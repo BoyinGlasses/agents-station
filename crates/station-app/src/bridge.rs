@@ -4674,6 +4674,7 @@ impl Plugin for LiveServerBridgePlugin {
                     drive_pending_photo_capture,
                     drive_pending_timelapse_capture,
                     process_ui_actions,
+                    handle_your_turn_shortcut_system,
                     step_demo_simulation_system,
                     step_replay_system,
                     sync_live_sessions_to_3d,
@@ -5107,6 +5108,7 @@ struct LiveLifeSyncParams<'w> {
     your_turn: Option<ResMut<'w, station_3d::YourTurnState>>,
     rocket_queue: Option<ResMut<'w, station_3d::RocketLaunchQueue>>,
     cast_events: Option<ResMut<'w, station_3d::CastEvents>>,
+    sfx: Option<ResMut<'w, station_3d::audio::SfxEngine>>,
 }
 
 fn forward_live_event_to_life(
@@ -5237,6 +5239,7 @@ fn sync_live_quota_and_your_turn(
     }
 
     // 2. YourTurnState: detect work -> rest (done) transitions while unfocused/in-tray
+    let mut play_turn_sfx = false;
     if let Some(yt) = lp.your_turn.as_deref_mut() {
         if !unfocused_or_tray {
             yt.clear_all();
@@ -5248,10 +5251,17 @@ fn sync_live_quota_and_your_turn(
                         .get(&s.id)
                         .is_some_and(|prev| prev == "work")
                 {
+                    let already_queued = yt.unseen_done.iter().any(|id| id == &s.id);
                     yt.mark_done(&s.id, false);
+                    if !already_queued {
+                        play_turn_sfx = true;
+                    }
                 }
             }
         }
+    }
+    if play_turn_sfx && let Some(sfx) = lp.sfx.as_deref_mut() {
+        sfx.play_sfx(SfxKind::Turn);
     }
     bridge.last_session_statuses.clear();
     for s in &ui.sessions {
@@ -6474,8 +6484,11 @@ fn sync_life_world_data_system(
                         .as_deref()
                         .map(|u| station_3d::life::weather_city_display(&u.weather_city).0)
                 })
-                .unwrap_or_else(|| "hcm".to_owned());
-            if spawn_open_meteo_fetch(
+                .unwrap_or_default();
+            if city_code.is_empty() {
+                *weather_started = true;
+                *weather_elapsed = 0.0;
+            } else if spawn_open_meteo_fetch(
                 city_code,
                 bridge.async_tx.clone(),
                 bridge.weather_fetch_in_flight.clone(),
@@ -7051,6 +7064,7 @@ struct AuxActionParams<'w, 's> {
     incidents: Option<ResMut<'w, station_3d::IncidentState>>,
     tests_board: Option<ResMut<'w, station_3d::TestsBoardState>>,
     rocket_queue: Option<ResMut<'w, station_3d::RocketLaunchQueue>>,
+    fire_drill: Option<ResMut<'w, station_3d::FireDrillState>>,
     pending_photo: Option<ResMut<'w, PendingPhotoCapture>>,
     pending_timelapse: Option<ResMut<'w, PendingTimelapseCapture>>,
     wb_q: Query<
@@ -8308,6 +8322,11 @@ fn process_ui_actions(
                 ui.weather_city = display.clone();
                 if let Some(life) = aux.life.as_deref_mut() {
                     life.weather_city = code.clone();
+                    if code.is_empty() {
+                        life.rain_intensity = 0.0;
+                        life.storm = false;
+                        life.cloud = 0.0;
+                    }
                 }
                 if ui.backdrop == station_3d::BackdropKind::City
                     && ui.view_mode == ViewMode::Mode3D
@@ -8320,7 +8339,7 @@ fn process_ui_actions(
                         _ => PendingWorldOp::SwapBackdrop(station_3d::BackdropKind::City),
                     };
                 }
-                if bridge.is_live_net() {
+                if !code.is_empty() && bridge.is_live_net() {
                     spawn_open_meteo_fetch(
                         code.clone(),
                         bridge.async_tx.clone(),
@@ -10304,6 +10323,16 @@ fn process_ui_actions(
                     }
                 }
             }
+            UiAction::TriggerFireDrill => {
+                if let Some(drill) = aux.fire_drill.as_deref_mut() {
+                    let sim_secs = drill.sim_secs;
+                    drill.trigger(sim_secs);
+                }
+                if let Some(sfx) = aux.sfx.as_deref_mut() {
+                    sfx.play_sfx(SfxKind::Alarm);
+                }
+                ui.push_toast(i18n.tr("life.drill.where"), i18n.tr("life.drill.call"));
+            }
             UiAction::RefreshTelemetry => {
                 bridge.sys_refresh_due = true;
                 let sync_dur = bridge.sync_timer.duration();
@@ -10406,7 +10435,7 @@ fn process_ui_actions(
                     .life
                     .as_deref()
                     .map(|l| l.weather_city.as_str())
-                    .unwrap_or("hcm");
+                    .unwrap_or("");
                 let active_temp = aux
                     .life
                     .as_deref()
@@ -10430,6 +10459,63 @@ fn process_ui_actions(
                 brands.clear();
             }
         }
+    }
+}
+
+/// Oracle `src/office/life/your-turn.js`: `KeyN` cycles to the next waiting or unseen-done session,
+/// focuses the 3D camera onto its worker, selects the session card, and plays `SfxKind::Turn`.
+#[allow(clippy::too_many_arguments)]
+fn handle_your_turn_shortcut_system(
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    input_cap: Option<Res<station_3d::UiInputCapture>>,
+    fp_ctrl: Option<Res<station_3d::FirstPersonController>>,
+    mut ui: ResMut<UiState>,
+    mut your_turn: Option<ResMut<station_3d::YourTurnState>>,
+    mut camera_rig: Option<ResMut<station_3d::camera::CameraRig>>,
+    mut sfx: Option<ResMut<station_3d::audio::SfxEngine>>,
+    q_workers: Query<(&station_3d::people::LiveSessionWorker, &Transform)>,
+) {
+    let Some(keys) = keys else {
+        return;
+    };
+    if keys.any_pressed([
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::AltLeft,
+        KeyCode::AltRight,
+        KeyCode::SuperLeft,
+        KeyCode::SuperRight,
+    ]) {
+        return;
+    }
+    if input_cap.is_some_and(|c| c.wants_keyboard)
+        || fp_ctrl.is_some_and(|f| f.active)
+        || !keys.just_pressed(KeyCode::KeyN)
+    {
+        return;
+    }
+
+    let waiting_ids: Vec<&str> = ui
+        .sessions
+        .iter()
+        .filter(|s| s.status == "wait")
+        .map(|s| s.id.as_str())
+        .collect();
+    let Some(sid) = your_turn
+        .as_deref_mut()
+        .and_then(|yt| yt.next_needing_you(&waiting_ids))
+    else {
+        return;
+    };
+
+    ui.selected_session = Some(sid.clone());
+    if let Some((_, tf)) = q_workers.iter().find(|(w, _)| w.session_id == sid)
+        && let Some(rig) = camera_rig.as_deref_mut()
+    {
+        rig.state.goal_target = Some(Vec3::new(tf.translation.x, 0.9, tf.translation.z));
+    }
+    if let Some(sfx_eng) = sfx.as_deref_mut() {
+        sfx_eng.play_sfx(SfxKind::Turn);
     }
 }
 

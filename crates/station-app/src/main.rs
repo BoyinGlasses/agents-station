@@ -407,7 +407,7 @@ fn build_gui_app(cli: &cli::Cli) -> App {
                 prefs
                     .get("weatherCity")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("hcm"),
+                    .unwrap_or(""),
             );
             ui_state.weather_city = initial_city_display;
             if let Ok(raw) = std::fs::read_to_string(data_dir.join("whiteboard.json"))

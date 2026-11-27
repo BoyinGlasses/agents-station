@@ -24,6 +24,7 @@ const DEMO_INK: Color32 = Color32::from_rgb(0xBF, 0xDC, 0xFF);
 const POPOVER_BG: Color32 = Color32::from_rgb(0x15, 0x1C, 0x27);
 
 const WEATHER_CITIES: &[(&str, &str)] = &[
+    ("", "Off"),
     ("hcm", ""),
     ("hn", "Hà Nội"),
     ("dn", "Đà Nẵng"),
@@ -850,7 +851,9 @@ fn draw_settings_office_tab(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nS
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         for &(code, fixed_name) in WEATHER_CITIES {
-            let label = if fixed_name.is_empty() {
+            let label = if code.is_empty() {
+                i18n.tr("settings.weatherOff")
+            } else if fixed_name.is_empty() {
                 i18n.tr("life.weather.hcm")
             } else {
                 fixed_name.to_owned()
@@ -986,6 +989,22 @@ fn draw_settings_more_tab(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nSto
     toggle_switch_row(ui, i18n.tr("station.closeToTray"), &mut state.auto_close_tray);
 
     ui.add_space(10.0);
+    let drill_label = match i18n.lang.as_str() {
+        "vi" => "🔥 Diễn tập PCCC",
+        "th" => "🔥 ซ้อมหนีไฟ",
+        _ => "🔥 Fire drill",
+    };
+    let drill_btn = egui::Button::new(heading_bold(drill_label, 12.0))
+        .fill(CARD_2)
+        .stroke(Stroke::new(1.0_f32, LINE_2))
+        .corner_radius(CornerRadius::same(10))
+        .min_size(vec2(ui.available_width(), 34.0));
+    if ui.add(drill_btn).clicked() {
+        state.open_popover = None;
+        state.push_action(UiAction::TriggerFireDrill);
+    }
+
+    ui.add_space(6.0);
     let tray_btn = egui::Button::new(heading_bold(i18n.tr("station.tray"), 12.0))
         .fill(CARD_2)
         .stroke(Stroke::new(1.0_f32, LINE_2))
