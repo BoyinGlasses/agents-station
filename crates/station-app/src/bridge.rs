@@ -28,9 +28,9 @@ use station_ui::state::{
     CleanupRowUi, ClipShape, DevServerUi, FeedEntry, HarnessDockItem, MacDrawerState,
     PendingPermCard, PhotoSize, PlaceCardAction, PlaceCardInfo, PlaceCardRow,
     PromptReportExampleUi, PromptReportUi, QuotaWindowUi, ReplayRange, SessionCard, SessionLogItem,
-    SessionUndoView, StrandedItemUi, SysProcRow, SysSnapshot, TodoItem, UiAction, UndoFileEntry,
-    VaultListItem, VaultMsgUi, VaultTranscriptUi, WrappedSummaryUi, normalize_feed_kind,
-    normalize_status,
+    SessionUndoView, StrandedItemUi, SysProcRow, SysSnapshot, TimelineDrawerState, TimelineRange,
+    TimelineSpanRow, TodoItem, UiAction, UndoFileEntry, VaultListItem, VaultMsgUi,
+    VaultTranscriptUi, WrappedSummaryUi, normalize_feed_kind, normalize_status,
 };
 use station_ui::theme::{ACCENT, AMBER, BLUE, GREEN, RED};
 use station_ui::{ActiveDrawer, I18nStore, StageViewportRect, UiState, ViewMode};
@@ -85,6 +85,7 @@ enum RemoteQueryCmd {
     FetchWrapped,
     FetchImage { id: String },
     FetchBurn(BurnRange),
+    FetchTimeline(TimelineRange),
     FetchVaultList { query: String, fresh: bool, seq: u64 },
     FetchVaultTranscript { sid: String },
     FetchVaultReport,
@@ -126,6 +127,7 @@ enum BridgeAsyncResult {
     },
     ChatImage(Result<ChatImagePreview, String>),
     BurnData(Result<BurnDrawerState, String>),
+    TimelineData(Result<TimelineDrawerState, String>),
     VaultList {
         seq: u64,
         items: Vec<VaultListItem>,
@@ -2726,6 +2728,26 @@ fn spawn_attached_sse_client(
                                         };
                                         let _ = async_q.try_send(BridgeAsyncResult::BurnData(res));
                                     }
+                                    RemoteQueryCmd::FetchTimeline(range) => {
+                                        let url = format!("{base_q}/api/timeline");
+                                        let res = match client_q
+                                            .get(url)
+                                            .query(&[("range", range.api_str())])
+                                            .header("host", &host_q)
+                                            .timeout(Duration::from_secs(6))
+                                            .send()
+                                            .await
+                                        {
+                                            Ok(r) if r.status().is_success() => r
+                                                .json::<station_core::shared::timeline::TimelineResult>()
+                                                .await
+                                                .map(|t| timeline_result_to_drawer_state(range, &t))
+                                                .map_err(|e| e.to_string()),
+                                            Ok(r) => Err(format!("HTTP {}", r.status().as_u16())),
+                                            Err(e) => Err(e.to_string()),
+                                        };
+                                        let _ = async_q.try_send(BridgeAsyncResult::TimelineData(res));
+                                    }
                                     RemoteQueryCmd::FetchVaultList { query, fresh, seq } => {
                                         let url = format!("{base_q}/api/vault");
                                         let mut params: Vec<(&str, &str)> = vec![("limit", "60")];
@@ -4680,6 +4702,7 @@ impl Plugin for LiveServerBridgePlugin {
                     sync_live_sessions_to_3d,
                     sync_portraits_to_ui_system,
                     sync_life_world_data_system,
+                    sync_csgt_and_quality_to_ui_system,
                     handle_picking_events,
                 )
                     .chain()
@@ -5370,6 +5393,19 @@ fn sync_live_state_to_ui(
                     ui.burn_drawer.loading = false;
                     ui.burn_drawer.loaded_range = Some(ui.burn_drawer.range);
                     ui.burn_drawer.error = Some(err);
+                }
+            },
+            BridgeAsyncResult::TimelineData(res) => match res {
+                Ok(data) => {
+                    if data.range == TimelineRange::Today {
+                        ui.waited_today_mins = (data.wait_ms / 60_000) as u32;
+                    }
+                    ui.timeline = data;
+                }
+                Err(err) => {
+                    ui.timeline.loading = false;
+                    ui.timeline.loaded_range = Some(ui.timeline.range);
+                    ui.timeline.error = Some(err);
                 }
             },
             BridgeAsyncResult::VaultList {
@@ -7283,6 +7319,93 @@ fn rebuild_3d_office_world(
     }
 }
 
+fn timeline_range_bounds(range: TimelineRange, now: u64) -> (u64, u64) {
+    match range {
+        TimelineRange::OneHour => (now.saturating_sub(3_600_000), now),
+        TimelineRange::ThreeHours => (now.saturating_sub(10_800_000), now),
+        TimelineRange::Today => (now.saturating_sub(86_400_000), now),
+        TimelineRange::Yesterday => (
+            now.saturating_sub(172_800_000),
+            now.saturating_sub(86_400_000),
+        ),
+    }
+}
+
+fn timeline_result_to_drawer_state(
+    range: TimelineRange,
+    res: &station_core::shared::timeline::TimelineResult,
+) -> TimelineDrawerState {
+    let mut spans = Vec::new();
+    for row in &res.rows {
+        let is_sub = row.agent.is_some();
+        let parent_session_id = if is_sub {
+            Some(row.sess.clone())
+        } else {
+            None
+        };
+        let row_label = if row.name.is_empty() {
+            row.sess.clone()
+        } else {
+            row.name.clone()
+        };
+        let row_agent = row.agent.clone().unwrap_or_else(|| "claude".to_owned());
+        for (start, end, kind, label) in &row.spans {
+            spans.push(TimelineSpanRow {
+                session_id: row.key.clone(),
+                parent_session_id: parent_session_id.clone(),
+                project: row_label.clone(),
+                agent: row_agent.clone(),
+                tool: if label.is_empty() {
+                    kind.clone()
+                } else {
+                    label.clone()
+                },
+                kind: kind.clone(),
+                start_ms: *start as i64,
+                end_ms: *end as i64,
+            });
+        }
+    }
+    TimelineDrawerState {
+        range,
+        loading: false,
+        loaded_range: Some(range),
+        window_start_ms: res.from as i64,
+        window_end_ms: res.to as i64,
+        work_ms: res.totals.work,
+        wait_ms: res.totals.wait,
+        turn_ms: res.totals.turn,
+        prompts: res.totals.prompts,
+        spans,
+        error: None,
+    }
+}
+
+fn sync_csgt_and_quality_to_ui_system(
+    mut ui: ResMut<UiState>,
+    quality: Option<Res<station_3d::OfficeQualityState>>,
+    csgt: Option<Res<station_3d::street::scenes_b::CsgtCheckpointState>>,
+) {
+    if let Some(q) = quality.as_deref() {
+        ui.quality_tier = q.tier;
+        ui.effective_quality = q.effective;
+    }
+    if let Some(c) = csgt.as_deref() {
+        ui.csgt_stop.step_index = c.stop_index as u8;
+        ui.csgt_stop.offence_code = c.active_offence.code.to_owned();
+        ui.csgt_stop.law_clause = c.active_offence.law_clause.to_owned();
+        ui.csgt_stop.fine_min_k = c.active_offence.fine_min_k;
+        ui.csgt_stop.fine_max_k = c.active_offence.fine_max_k;
+        ui.csgt_stop.points_deducted = c.active_offence.points_deducted;
+        ui.csgt_stop.alcohol_mg = c.active_offence.alcohol_mg;
+        ui.csgt_stop.impound_days = c.active_offence.impound_days;
+        ui.csgt_stop.plate = c.plate.clone();
+        ui.csgt_stop.rider_name = c.rider_name.clone();
+        ui.csgt_stop.officer_name = c.officer_name.clone();
+        ui.csgt_stop.impounded_count = c.impounded_count;
+    }
+}
+
 fn process_ui_actions(
     mut commands: Commands,
     mut ui: ResMut<UiState>,
@@ -7291,6 +7414,7 @@ fn process_ui_actions(
     mut world_params: WorldActionParams,
     mut tray_params: TrayActionParams,
     mut aux: AuxActionParams,
+    mut quality: Option<ResMut<station_3d::OfficeQualityState>>,
 ) {
     let has_world = !world_params.world_q.is_empty();
     let has_lite_cam = !world_params.lite_cam_q.is_empty();
@@ -8370,6 +8494,145 @@ fn process_ui_actions(
                     "GPU Preference",
                     format!("Saved {} (applies on next launch)", pref.label()),
                 );
+            }
+            UiAction::SetQualityTier(tier) => {
+                ui.quality_tier = tier;
+                if let Some(q) = quality.as_deref_mut() {
+                    q.set_tier(tier);
+                    ui.effective_quality = q.effective;
+                } else {
+                    ui.effective_quality = match tier {
+                        station_3d::QualityTier::High => station_3d::EffectiveQuality::High,
+                        station_3d::QualityTier::Low => station_3d::EffectiveQuality::Low,
+                        station_3d::QualityTier::Medium | station_3d::QualityTier::Auto => {
+                            station_3d::EffectiveQuality::Medium
+                        }
+                    };
+                }
+                persist_pref(&bridge, "quality", json!(tier.as_pref_str()));
+            }
+            UiAction::SetTimeMode(mode) => {
+                ui.time_mode_override = mode;
+                let night = mode.unwrap_or_else(|| {
+                    let h = Local::now().hour();
+                    !(6..18).contains(&h)
+                });
+                ui.night = night;
+                if let Some(l) = world_params.lighting.as_mut() {
+                    l.night = night;
+                    l.photo_hour = None;
+                    l.room_lights_off = false;
+                }
+                let mode_str = match mode {
+                    None => "auto",
+                    Some(false) => "day",
+                    Some(true) => "night",
+                };
+                persist_pref(&bridge, "timeMode", json!(mode_str));
+            }
+            UiAction::SetHolidayDecor(on) => {
+                ui.holiday_decor = on;
+                persist_pref(&bridge, "holidayDecor", json!(on));
+            }
+            UiAction::SetFollowAction(on) => {
+                ui.follow_action = on;
+                persist_pref(&bridge, "followAction", json!(on));
+            }
+            UiAction::SetZoneChips(on) => {
+                ui.show_zone_chips = on;
+                persist_pref(&bridge, "zoneChips", json!(on));
+            }
+            UiAction::SetAutoCam(on) => {
+                ui.auto_cam = on;
+                persist_pref(&bridge, "autoCam", json!(on));
+            }
+            UiAction::SetToolToasts(on) => {
+                ui.show_tool_toasts = on;
+                persist_pref(&bridge, "toolToasts", json!(on));
+            }
+            UiAction::SetNotifyPerm(on) => {
+                ui.notify_perm = on;
+                persist_pref(&bridge, "notifyPerm", json!(on));
+            }
+            UiAction::FocusTourProp(step) => {
+                let preset = match step {
+                    0 | 1 | 6 => station_3d::camera::CameraPreset::Desks,
+                    5 => station_3d::camera::CameraPreset::Meeting,
+                    3 => station_3d::camera::CameraPreset::Server,
+                    _ => station_3d::camera::CameraPreset::Home,
+                };
+                ui.camera_preset = preset;
+                if let Some(rig) = aux.camera_rig.as_deref_mut() {
+                    rig.fly_to_preset(preset, ui.layout);
+                    ui.camera_zoom_pct = rig.zoom_pct();
+                    let next_proj = rig.projection();
+                    for mut proj in &mut aux.cam_q {
+                        *proj = next_proj.clone();
+                    }
+                }
+            }
+            UiAction::FetchTimeline(range) => {
+                ui.timeline.range = range;
+                ui.timeline.loading = true;
+                ui.timeline.error = None;
+                match &bridge.backend {
+                    BridgeBackend::AttachedHttp { query_tx, .. } => {
+                        let _ = query_tx.try_send(RemoteQueryCmd::FetchTimeline(range));
+                    }
+                    BridgeBackend::InProcess { .. } | BridgeBackend::BindError { .. } => {
+                        let now = now_ms();
+                        let (from, to) = timeline_range_bounds(range, now);
+                        let items =
+                            station_core::state::sessions::read_replay_range(&bridge.data_dir, from, to);
+                        let res = station_core::shared::timeline::build_timeline(&items, from, to, now);
+                        let ds = timeline_result_to_drawer_state(range, &res);
+                        if range == TimelineRange::Today {
+                            ui.waited_today_mins = (ds.wait_ms / 60_000) as u32;
+                        }
+                        ui.timeline = ds;
+                    }
+                }
+            }
+            UiAction::ReplaySeekTimestampMs(ts_ms) => {
+                let target_ms = ts_ms.max(0) as u64;
+                if let Some(rep) = aux.replay.as_deref_mut() {
+                    if rep.events.is_empty() {
+                        let rep_range = match ui.timeline.range {
+                            TimelineRange::OneHour => ReplayRange::H1,
+                            TimelineRange::ThreeHours => ReplayRange::H3,
+                            TimelineRange::Today => ReplayRange::Today,
+                            TimelineRange::Yesterday => ReplayRange::Yesterday,
+                        };
+                        load_replay_range_into_state(&bridge.data_dir, rep_range, rep);
+                        ui.replay_heatmap = build_replay_heatmap(rep, 24);
+                    }
+                    let frac = if rep.end_ms > rep.start_ms {
+                        ((target_ms.saturating_sub(rep.start_ms)) as f32
+                            / (rep.end_ms - rep.start_ms) as f32)
+                            .clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    rep.active = true;
+                    rep.playing = false;
+                    rep.scrub(frac);
+                    apply_replay_snapshot_to_ui(rep, &mut ui);
+                    project_replay_world_effects(
+                        rep,
+                        aux.life.as_deref_mut(),
+                        aux.incidents.as_deref_mut(),
+                    );
+                    ui.replay_active = true;
+                    ui.replay_progress = frac;
+                }
+            }
+            UiAction::ExportTimelineCsv => {
+                let csv = station_ui::drawers::modals::export_timeline_csv(&ui.timeline.spans);
+                let out_path = bridge.data_dir.join("agents-station-timeline.csv");
+                let _ = std::fs::write(&out_path, csv);
+                let count_s = ui.timeline.spans.len().to_string();
+                let msg = i18n.tr_vars("timeline.csvSaved", &[("n", count_s.as_str())]);
+                ui.push_toast(i18n.tr("ui.timeline.title"), msg);
             }
             UiAction::SelectCameraPreset(preset) => {
                 ui.camera_preset = preset;
@@ -14734,5 +14997,55 @@ mod tests {
             let card = build_place_card_model(kind, &Default::default());
             assert_ne!(card.kind_key, "desks", "{kind} must not fall back to generic desks card");
         }
+    }
+
+    #[test]
+    fn quality_tier_timeline_fetch_and_replay_seek_wire_cleanly() {
+        let mut ui = UiState::default();
+        assert_eq!(ui.quality_tier, station_3d::QualityTier::Medium);
+
+        let result = station_core::shared::timeline::TimelineResult {
+            from: 1_700_000_000_000,
+            to: 1_700_003_600_000,
+            rows: vec![station_core::shared::timeline::TimelineRow {
+                key: "s1".to_owned(),
+                sess: "s1".to_owned(),
+                agent: None,
+                name: "proj".to_owned(),
+                title: None,
+                desk: 0,
+                spans: vec![(
+                    1_700_000_060_000,
+                    1_700_000_120_000,
+                    "edit".to_owned(),
+                    "Edit".to_owned(),
+                )],
+                marks: vec![],
+                totals: station_core::shared::timeline::TimelineTotals {
+                    work: 60_000,
+                    wait: 0,
+                    turn: 0,
+                    prompts: 1,
+                },
+            }],
+            totals: station_core::shared::timeline::TimelineTotals {
+                work: 60_000,
+                wait: 0,
+                turn: 0,
+                prompts: 1,
+            },
+        };
+        let ds = timeline_result_to_drawer_state(TimelineRange::OneHour, &result);
+        assert_eq!(ds.spans.len(), 1);
+        assert_eq!(ds.spans[0].kind, "edit");
+        assert_eq!(
+            station_ui::drawers::modals::span_click_seek_target_ms(ds.spans[0].start_ms),
+            1_700_000_045_000
+        );
+
+        ui.timeline = ds;
+        let csv = station_ui::drawers::modals::export_timeline_csv(&ui.timeline.spans);
+        assert!(csv.starts_with('\u{FEFF}'));
+        assert!(csv.contains("proj"));
     }
 }

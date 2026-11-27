@@ -1,11 +1,14 @@
 use crate::i18n::I18nStore;
-use crate::state::{ActiveDrawer, PhoneTab, UiAction, UiState, WrappedSummaryUi};
+use crate::state::{
+    ActiveDrawer, PhoneTab, TimelineRange, TimelineSpanRow, UiAction, UiState, WrappedSummaryUi,
+};
 use crate::theme::{
     ACCENT, ACCENT_HI, AMBER, BG, BLUE, CARD, CARD_2, FAINT, GREEN, INK, LINE, LINE_2, MUTED, RED,
     SIDE, heading_bold, status_dot,
 };
 use bevy_egui::egui::{
-    self, Align, Color32, CornerRadius, Margin, RichText, Stroke, TextureFilter, TextureOptions, vec2,
+    self, Align, Color32, CornerRadius, FontFamily, FontId, Margin, Rect, RichText, Sense, Stroke,
+    StrokeKind, TextureFilter, TextureOptions, pos2, vec2,
 };
 use std::net::Ipv4Addr;
 
@@ -990,20 +993,100 @@ pub fn draw_settings_modal(ctx: &egui::Context, state: &mut UiState, i18n: &I18n
     }
 }
 
-/// Fully localized `Timeline` drawer (100% `I18nStore`).
+/// Computes the 15-second lead-in replay target timestamp (ms) when clicking a timeline span.
+pub fn span_click_seek_target_ms(span_start_ms: i64) -> i64 {
+    span_start_ms.saturating_sub(15_000)
+}
+
+fn csv_escape_field(raw: &str) -> String {
+    if raw.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", raw.replace('"', "\"\""))
+    } else {
+        raw.to_owned()
+    }
+}
+
+/// Exports timeline spans as a UTF-8 BOM CSV matching `TimelinePanel.tsx`.
+pub fn export_timeline_csv(rows: &[TimelineSpanRow]) -> String {
+    let mut out = String::from("\u{FEFF}Session,Subagent,Start,End,Seconds,Kind,Details\n");
+    for r in rows {
+        let sess = if r.project.is_empty() {
+            r.session_id.as_str()
+        } else {
+            r.project.as_str()
+        };
+        let sub = r.parent_session_id.as_deref().unwrap_or("");
+        let secs = r.end_ms.saturating_sub(r.start_ms).max(0) / 1000;
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{}\n",
+            csv_escape_field(sess),
+            csv_escape_field(sub),
+            r.start_ms,
+            r.end_ms,
+            secs,
+            csv_escape_field(&r.kind),
+            csv_escape_field(&r.tool),
+        ));
+    }
+    out
+}
+
+fn format_duration_ms(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let mins = total_secs / 60;
+    let hrs = mins / 60;
+    if hrs > 0 {
+        format!("{hrs}h {}m", mins % 60)
+    } else if mins > 0 {
+        format!("{mins}m")
+    } else {
+        format!("{total_secs}s")
+    }
+}
+
+fn format_hm_utc_offset(ms: i64) -> String {
+    let total_mins = (ms.max(0) / 60_000) % (24 * 60);
+    format!("{:02}:{:02}", total_mins / 60, total_mins % 60)
+}
+
+const TIMELINE_KIND_STYLES: [(&str, &str, Color32); 8] = [
+    ("think", "timeline.kind.think", Color32::from_rgb(0x9A, 0xA6, 0xB8)),
+    ("read", "timeline.kind.read", Color32::from_rgb(0x5E, 0xA8, 0xFF)),
+    ("edit", "timeline.kind.edit", Color32::from_rgb(0x47, 0xD1, 0x8C)),
+    ("shell", "timeline.kind.shell", Color32::from_rgb(0xF0, 0x8A, 0x3E)),
+    ("web", "timeline.kind.web", Color32::from_rgb(0xA6, 0x82, 0xFF)),
+    ("agent", "timeline.kind.agent", Color32::from_rgb(0x3B, 0xC9, 0xDB)),
+    ("wait", "timeline.kind.wait", Color32::from_rgb(0xF2, 0xB5, 0x44)),
+    ("turn", "timeline.kind.turn", Color32::from_rgb(0xFF, 0x6B, 0x6B)),
+];
+
+fn color_for_timeline_kind(kind: &str) -> Color32 {
+    TIMELINE_KIND_STYLES
+        .iter()
+        .find(|(k, _, _)| *k == kind)
+        .map(|(_, _, c)| *c)
+        .unwrap_or(FAINT)
+}
+
+/// Interactive Gantt swimlane `Timeline` drawer (`TimelinePanel.tsx` 1:1 parity).
 pub fn draw_timeline_modal(ctx: &egui::Context, state: &mut UiState, i18n: &I18nStore) {
     if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         state.active_drawer = ActiveDrawer::None;
         return;
     }
 
+    if state.timeline.loaded_range != Some(state.timeline.range) && !state.timeline.loading {
+        state.timeline.loading = true;
+        state.push_action(UiAction::FetchTimeline(state.timeline.range));
+    }
+
     let mut open = true;
     egui::Window::new(heading_bold(i18n.tr("ui.timeline.title"), 14.0).color(INK))
         .id(egui::Id::new("station_timeline_drawer"))
         .open(&mut open)
-        .anchor(egui::Align2::RIGHT_TOP, vec2(-14.0, 62.0))
-        .default_width(390.0)
-        .max_height(540.0)
+        .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .default_width(680.0)
+        .max_height(560.0)
         .collapsible(false)
         .resizable(false)
         .frame(
@@ -1014,45 +1097,238 @@ pub fn draw_timeline_modal(ctx: &egui::Context, state: &mut UiState, i18n: &I18n
                 .inner_margin(Margin::symmetric(14, 12)),
         )
         .show(ctx, |ui| {
+            // Range selector strip + CSV Export button
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (r, k) in [
+                    (TimelineRange::OneHour, "ui.ranges.h1"),
+                    (TimelineRange::ThreeHours, "ui.ranges.h3"),
+                    (TimelineRange::Today, "ui.ranges.today"),
+                    (TimelineRange::Yesterday, "ui.ranges.yesterday"),
+                ] {
+                    let active = state.timeline.range == r;
+                    let btn = egui::Button::new(
+                        heading_bold(i18n.tr(k), 11.0).color(if active { INK } else { MUTED }),
+                    )
+                    .fill(if active { CARD_2 } else { CARD })
+                    .stroke(Stroke::new(1.0_f32, if active { ACCENT } else { LINE }))
+                    .corner_radius(CornerRadius::same(7));
+                    if ui.add(btn).clicked() && state.timeline.range != r {
+                        state.timeline.range = r;
+                        state.timeline.loaded_range = None;
+                        state.timeline.loading = true;
+                        state.push_action(UiAction::FetchTimeline(r));
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let csv_btn = egui::Button::new(
+                        heading_bold(i18n.tr("ui.timeline.csv"), 11.0).color(INK),
+                    )
+                    .fill(CARD_2)
+                    .stroke(Stroke::new(1.0_f32, LINE_2))
+                    .corner_radius(CornerRadius::same(7));
+                    if ui.add(csv_btn).clicked() {
+                        state.push_action(UiAction::ExportTimelineCsv);
+                    }
+                });
+            });
+
+            ui.add_space(6.0);
             ui.label(RichText::new(i18n.tr("ui.timeline.intro")).size(10.5).color(MUTED));
             ui.add_space(6.0);
+
+            // 4 KPI summary cards
+            ui.columns(4, |cols| {
+                let kpis = [
+                    (format_duration_ms(state.timeline.work_ms), "timeline.kpi.work", GREEN),
+                    (format_duration_ms(state.timeline.wait_ms), "timeline.kpi.wait", AMBER),
+                    (format_duration_ms(state.timeline.turn_ms), "timeline.kpi.turn", RED),
+                    (state.timeline.prompts.to_string(), "timeline.kpi.prompts", BLUE),
+                ];
+                for (idx, (val, key, col)) in kpis.into_iter().enumerate() {
+                    egui::Frame::NONE
+                        .fill(CARD)
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .stroke(Stroke::new(1.0_f32, LINE))
+                        .show(&mut cols[idx], |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(heading_bold(val, 13.0).color(col));
+                            ui.label(RichText::new(i18n.tr(key)).size(9.5).color(MUTED));
+                        });
+                }
+            });
+
+            ui.add_space(6.0);
+            // 8-color kind legend
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                for &(_, key, col) in &TIMELINE_KIND_STYLES {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        status_dot(ui, col, 3.5);
+                        ui.label(RichText::new(i18n.tr(key)).size(9.5).color(MUTED));
+                    });
+                }
+            });
+
+            ui.add_space(6.0);
+            if let Some(err) = &state.timeline.error {
+                ui.label(RichText::new(err).size(11.0).color(RED));
+                return;
+            }
+
+            let spans_snapshot = state.timeline.spans.clone();
+            if spans_snapshot.is_empty() {
+                let empty_k = if state.timeline.range == TimelineRange::Yesterday {
+                    "timeline.nothingYesterday"
+                } else {
+                    "timeline.nothingHere"
+                };
+                ui.label(RichText::new(i18n.tr(empty_k)).size(11.5).color(MUTED));
+                return;
+            }
+
+            let min_ts = if state.timeline.window_start_ms > 0 {
+                state.timeline.window_start_ms
+            } else {
+                spans_snapshot.iter().map(|s| s.start_ms).min().unwrap_or(0)
+            };
+            let max_ts = if state.timeline.window_end_ms > min_ts {
+                state.timeline.window_end_ms
+            } else {
+                spans_snapshot
+                    .iter()
+                    .map(|s| s.end_ms)
+                    .max()
+                    .unwrap_or(min_ts + 60_000)
+                    .max(min_ts + 60_000)
+            };
+            let win_span = (max_ts - min_ts).max(1) as f32;
+
+            // Time-axis ticks header
+            let label_col_w = 150.0;
+            ui.horizontal(|ui| {
+                ui.allocate_exact_size(vec2(label_col_w, 14.0), Sense::hover());
+                let track_w = ui.available_width().max(160.0);
+                let (axis_r, _) = ui.allocate_exact_size(vec2(track_w, 14.0), Sense::hover());
+                for step in 0..=4 {
+                    let frac = step as f32 / 4.0;
+                    let ts = min_ts + ((max_ts - min_ts) as f32 * frac).round() as i64;
+                    let x = axis_r.left() + track_w * frac;
+                    let align = if step == 0 {
+                        egui::Align2::LEFT_CENTER
+                    } else if step == 4 {
+                        egui::Align2::RIGHT_CENTER
+                    } else {
+                        egui::Align2::CENTER_CENTER
+                    };
+                    ui.painter().text(
+                        pos2(x, axis_r.center().y),
+                        align,
+                        format_hm_utc_offset(ts),
+                        FontId::new(9.5, FontFamily::Monospace),
+                        FAINT,
+                    );
+                }
+            });
+
+            // Group spans by swimlane (preserving order; subagents stay indented under parent)
+            let mut lanes: Vec<(String, Option<String>, String, Vec<TimelineSpanRow>)> = Vec::new();
+            for sp in spans_snapshot {
+                if let Some((_, _, _, list)) = lanes.iter_mut().find(|(sid, pid, _, _)| {
+                    *sid == sp.session_id && *pid == sp.parent_session_id
+                }) {
+                    list.push(sp);
+                } else {
+                    lanes.push((
+                        sp.session_id.clone(),
+                        sp.parent_session_id.clone(),
+                        sp.project.clone(),
+                        vec![sp],
+                    ));
+                }
+            }
+
             let streamer = state.streamer_mode;
             let redacted = i18n.tr("station.streamerRedacted");
-            egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
-                if state.feed.is_empty() {
-                    ui.label(RichText::new(i18n.tr("ui.activityPanel.empty")).size(11.5).color(MUTED));
-                    return;
-                }
-                for (idx, ev) in state.feed.iter().enumerate() {
-                    ui.push_id(("tl", idx), |ui| {
-                        let col = match ev.level.as_str() {
-                            "ok" => GREEN,
-                            "warn" => AMBER,
-                            "err" => RED,
-                            _ => BLUE,
-                        };
-                        egui::Frame::NONE
-                            .fill(CARD)
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(9, 7))
-                            .stroke(Stroke::new(1.0_f32, LINE))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    status_dot(ui, col, 3.6);
-                                    let ag = if streamer { redacted.as_str() } else { ev.agent.as_str() };
-                                    ui.label(heading_bold(ag, 11.5).color(INK));
-                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(RichText::new(&ev.ts_label).size(10.0).color(MUTED));
-                                    });
-                                });
-                                let msg = if streamer { redacted.as_str() } else { ev.message.as_str() };
-                                ui.label(RichText::new(msg).size(11.0).color(INK));
-                            });
+            let tip_click = i18n.tr("timeline.tipClick");
+            let mut seek_clicked: Option<i64> = None;
+
+            egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
+                for (l_idx, (_sid, parent_id, proj, row_spans)) in lanes.iter().enumerate() {
+                    let is_sub = parent_id.is_some();
+                    ui.push_id(("tl_lane", l_idx), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.allocate_ui_with_layout(
+                                vec2(label_col_w, 22.0),
+                                egui::Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    if is_sub {
+                                        ui.add_space(12.0);
+                                        status_dot(ui, BLUE, 2.8);
+                                    }
+                                    let lbl = if streamer {
+                                        redacted.as_str()
+                                    } else if proj.is_empty() {
+                                        "session"
+                                    } else {
+                                        proj.as_str()
+                                    };
+                                    let short: String = lbl.chars().take(18).collect();
+                                    ui.label(
+                                        RichText::new(short)
+                                            .size(if is_sub { 10.0 } else { 11.0 })
+                                            .color(if is_sub { MUTED } else { INK }),
+                                    );
+                                },
+                            );
+
+                            let track_w = ui.available_width().max(160.0);
+                            let (track_r, _) =
+                                ui.allocate_exact_size(vec2(track_w, 22.0), Sense::hover());
+                            ui.painter().rect(
+                                track_r,
+                                CornerRadius::same(4),
+                                CARD,
+                                Stroke::new(1.0_f32, LINE),
+                                StrokeKind::Inside,
+                            );
+
+                            for (s_idx, sp) in row_spans.iter().enumerate() {
+                                let x0_frac = ((sp.start_ms - min_ts) as f32 / win_span).clamp(0.0, 1.0);
+                                let x1_frac = ((sp.end_ms - min_ts) as f32 / win_span).clamp(0.0, 1.0);
+                                let x0 = track_r.left() + track_w * x0_frac;
+                                let x1 = (track_r.left() + track_w * x1_frac).max(x0 + 4.0).min(track_r.right());
+                                let bar_r = Rect::from_min_max(
+                                    pos2(x0, track_r.top() + 3.0),
+                                    pos2(x1, track_r.bottom() - 3.0),
+                                );
+                                let col = color_for_timeline_kind(&sp.kind);
+                                ui.painter().rect_filled(bar_r, CornerRadius::same(3), col);
+
+                                let span_resp = ui.interact(
+                                    bar_r,
+                                    egui::Id::new(("tl_bar", l_idx, s_idx)),
+                                    Sense::click(),
+                                );
+                                let dur = format_duration_ms(sp.end_ms.saturating_sub(sp.start_ms).max(0) as u64);
+                                let tool_lbl = if streamer { &redacted } else { &sp.tool };
+                                let hover_msg = format!("{tool_lbl} · {dur}\n{tip_click}");
+                                if span_resp.on_hover_text(hover_msg).clicked() {
+                                    seek_clicked = Some(span_click_seek_target_ms(sp.start_ms));
+                                }
+                            }
+                        });
                         ui.add_space(4.0);
                     });
                 }
             });
+
+            if let Some(target_ms) = seek_clicked {
+                state.active_drawer = ActiveDrawer::None;
+                state.push_action(UiAction::ReplaySeekTimestampMs(target_ms));
+            }
         });
 
     if !open {
@@ -1301,5 +1577,40 @@ mod tests {
             !st.phone_modal.loaded,
             "closing PhoneModal must reset loaded for fresh reopen fetch"
         );
+    }
+
+    #[test]
+    fn timeline_csv_includes_utf8_bom_and_span_click_seeks_15s_prior() {
+        let rows = vec![crate::state::TimelineSpanRow::mock(
+            "s1",
+            "proj",
+            "edit",
+            1_700_000_000_000,
+            1_700_000_060_000,
+        )];
+        let csv = export_timeline_csv(&rows);
+        assert!(csv.starts_with('\u{FEFF}'), "CSV must start with UTF-8 BOM");
+        assert!(csv.contains("Session,Subagent,Start,End,Seconds,Kind,Details"));
+        assert!(csv.contains("proj"));
+        assert!(csv.contains("edit"));
+        assert_eq!(span_click_seek_target_ms(1_700_000_060_000), 1_700_000_045_000);
+
+        let tr = i18n("en");
+        let ctx = setup_ctx();
+        let mut st = UiState::default();
+        st.active_drawer = ActiveDrawer::Timeline;
+        st.timeline.loaded_range = Some(TimelineRange::OneHour);
+        st.timeline.window_start_ms = 1_700_000_000_000;
+        st.timeline.window_end_ms = 1_700_000_120_000;
+        st.timeline.work_ms = 60_000;
+        st.timeline.prompts = 2;
+        st.timeline.spans = rows;
+        let _ = ctx.run(egui::RawInput::default(), |c| {
+            draw_timeline_modal(c, &mut st, &tr);
+        });
+        let out = ctx.run(egui::RawInput::default(), |c| {
+            draw_timeline_modal(c, &mut st, &tr);
+        });
+        assert!(!out.shapes.is_empty());
     }
 }
