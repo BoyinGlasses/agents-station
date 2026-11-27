@@ -45,6 +45,7 @@ pub struct PlaceCardState {
     pub active_place: Option<String>,
     pub active_prop_label: Option<String>,
     pub hovered_label: Option<String>,
+    pub hovered_prop_pos: Option<Vec3>,
     pub selected_session_id: Option<String>,
     pub outline_material: Option<Handle<HoverOutlineMaterial>>,
     hovered_root: Option<Entity>,
@@ -314,6 +315,7 @@ fn on_pointer_over(
         }
         pc.hovered_parts.insert(hit_ent);
         pc.hovered_label = Some(label);
+        pc.hovered_prop_pos = if !is_person { Some(pos) } else { None };
 
         if !is_person && pc.outlined_root != Some(root) {
             pc.outlined_root = Some(root);
@@ -396,6 +398,7 @@ fn on_pointer_out(
         }
         pc.hovered_root = None;
         pc.hovered_label = None;
+        pc.hovered_prop_pos = None;
         pc.clear_prop_outline(&mut commands, mats.as_deref_mut());
     }
     for mut vis in &mut ring_q {

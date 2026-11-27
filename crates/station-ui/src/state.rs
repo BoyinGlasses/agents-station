@@ -847,6 +847,7 @@ pub struct PlaceCardInfo {
     pub empty_text: String,
     pub footer_note: Option<String>,
     pub actions: Vec<PlaceCardAction>,
+    pub screen_anchor: Option<egui::Pos2>,
 }
 
 #[derive(Debug, Clone)]
@@ -1120,6 +1121,7 @@ pub struct UiState {
     pub fp_billiards: Option<BilliardsHudState>,
     pub fp_fade_alpha: f32,
     pub active_place_card: Option<PlaceCardInfo>,
+    pub hovered_prop_tip: Option<(String, egui::Pos2)>,
     pub session_filter_status: Option<String>,
     pub session_search: String,
     pub lite_filter: Option<String>,
@@ -1256,6 +1258,7 @@ impl UiState {
             fp_billiards: None,
             fp_fade_alpha: 0.0,
             active_place_card: None,
+            hovered_prop_tip: None,
             session_filter_status: None,
             session_search: String::new(),
             lite_filter: None,
@@ -1632,6 +1635,7 @@ impl UiState {
             fp_billiards: None,
             fp_fade_alpha: 0.0,
             active_place_card: None,
+            hovered_prop_tip: None,
             session_filter_status: None,
             session_search: String::new(),
             lite_filter: None,

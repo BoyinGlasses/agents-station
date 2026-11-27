@@ -50,6 +50,7 @@ pub fn draw_stage_overlays(
 
     draw_perm_stack(ctx, stage_rect, state, i18n);
     draw_place_card(ctx, stage_rect, state, i18n);
+    draw_prop_hover_tip(ctx, stage_rect, state);
 
     if state.first_person {
         draw_first_person_hud(ctx, stage_rect, state, i18n);
@@ -1574,9 +1575,19 @@ pub fn draw_place_card(
     state: &mut UiState,
     i18n: &I18nStore,
 ) {
+    let mem_id = egui::Id::new("station_place_card_last_open_id");
     let Some(card) = state.active_place_card.clone() else {
+        ctx.data_mut(|d| d.remove::<String>(mem_id));
         return;
     };
+    let just_opened = ctx.data_mut(|d| {
+        let prev = d.get_temp::<String>(mem_id);
+        let changed = prev.as_deref() != Some(card.place_id.as_str());
+        if changed {
+            d.insert_temp(mem_id, card.place_id.clone());
+        }
+        changed
+    });
     if stage_rect.width() < 260.0 || stage_rect.height() < 180.0 {
         return;
     }
@@ -1587,10 +1598,24 @@ pub fn draw_place_card(
     let mut select_session: Option<String> = None;
     let mut triggered_action: Option<String> = None;
 
-    egui::Area::new(egui::Id::new("station_stage_place_card"))
+    let anchor_pos = if let Some(pt) = card.screen_anchor {
+        let mut left = pt.x + 22.0;
+        if left + card_w > stage_rect.right() - 12.0 {
+            left = pt.x - card_w - 22.0;
+        }
+        let max_left = (stage_rect.right() - card_w - 12.0).max(stage_rect.left() + 12.0);
+        left = left.clamp(stage_rect.left() + 12.0, max_left);
+        let max_top = (stage_rect.bottom() - max_h.min(260.0) - 16.0).max(stage_rect.top() + 64.0);
+        let top = (pt.y - 70.0).clamp(stage_rect.top() + 64.0, max_top);
+        pos2(left, top)
+    } else {
+        pos2(stage_rect.left() + 14.0, stage_rect.top() + 14.0)
+    };
+
+    let area_resp = egui::Area::new(egui::Id::new("station_stage_place_card"))
         .order(egui::Order::Middle)
         .fade_in(false)
-        .fixed_pos(pos2(stage_rect.left() + 14.0, stage_rect.top() + 14.0))
+        .fixed_pos(anchor_pos)
         .show(ctx, |ui| {
             ui.set_width(card_w);
             egui::Frame::NONE
@@ -1735,8 +1760,18 @@ pub fn draw_place_card(
                 });
         });
 
-    if close_clicked {
+    let empty_stage_click = !just_opened
+        && !ctx.is_pointer_over_area()
+        && ctx.input(|i| {
+            i.pointer.primary_clicked()
+                && i.pointer.interact_pos().is_some_and(|p| {
+                    stage_rect.contains(p) && !area_resp.response.rect.contains(p)
+                })
+        });
+
+    if close_clicked || empty_stage_click {
         state.active_place_card = None;
+        ctx.data_mut(|d| d.remove::<String>(mem_id));
         state.push_action(UiAction::ClosePlaceCard);
     }
     if let Some(sid) = select_session {
@@ -1750,6 +1785,38 @@ pub fn draw_place_card(
             action_id,
         });
     }
+}
+
+/// Floating `.ptip` prop hover tooltip anchored cleanly near the 3D hovered prop cursor point.
+fn draw_prop_hover_tip(ctx: &egui::Context, stage_rect: Rect, state: &UiState) {
+    if state.first_person || state.photo_mode || state.hovered_label_id.is_some() {
+        return;
+    }
+    let Some((ref text, pos)) = state.hovered_prop_tip else {
+        return;
+    };
+    if text.trim().is_empty() {
+        return;
+    }
+    let clamped = pos2(
+        pos.x.clamp(stage_rect.left() + 16.0, (stage_rect.right() - 160.0).max(stage_rect.left() + 16.0)),
+        (pos.y - 28.0).clamp(stage_rect.top() + 56.0, (stage_rect.bottom() - 40.0).max(stage_rect.top() + 56.0)),
+    );
+    egui::Area::new(egui::Id::new("station_prop_hover_tip"))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .fade_in(false)
+        .fixed_pos(clamped)
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(Color32::from_rgba_unmultiplied(0x13, 0x19, 0x22, 238))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(9, 5))
+                .stroke(Stroke::new(1.0_f32, LINE_2))
+                .show(ui, |ui| {
+                    ui.label(heading_bold(text, 11.5).color(INK));
+                });
+        });
 }
 
 fn seg_pill_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
@@ -1907,6 +1974,7 @@ mod tests {
                     label: i18n.tr("ui.cameraToolbar.meeting"),
                     primary: true,
                 }],
+                screen_anchor: None,
             });
             let out_live = ctx.run(raw.clone(), |ctx| {
                 draw_stage_overlays(ctx, stage, &mut state, &i18n);

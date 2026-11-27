@@ -3823,15 +3823,18 @@ fn zone_specs_for_layout(spec: &LayoutSpec) -> Vec<(&'static str, IconKind, &'st
             ("director", IconKind::Home, "places.chip.director", Vec3::new(-5.4, 2.7, -6.2)),
             ("meeting", IconKind::Users, "places.chip.meeting", Vec3::new(0.2, 2.7, -5.6)),
             ("library", IconKind::Book, "places.chip.libraryPro", Vec3::new(5.8, 2.85, -6.6)),
+            ("window", IconKind::Globe, "places.chip.window", Vec3::new(2.5, 3.4, -7.85)),
             ("coffee", IconKind::Coffee, "places.chip.dining", Vec3::new(11.3, 1.4, -3.0)),
             ("lounge", IconKind::Sparkle, "places.chip.lounge", Vec3::new(11.2, 1.3, 6.2)),
             (
                 "deploy",
                 IconKind::Rocket,
                 "places.chip.deploy",
-                Vec3::new(spec.rocket[0], 0.9, spec.rocket[1] + 0.7),
+                Vec3::new(spec.rocket[0], 0.16, spec.rocket[1] + 0.7),
             ),
             ("server", IconKind::Server, "places.chip.serverPro", Vec3::new(-5.8, 2.75, -1.0)),
+            ("door", IconKind::Door, "places.chip.lobby", Vec3::new(-7.0, 3.2, spec.door_z)),
+            ("wc", IconKind::Door, "places.chip.wc", Vec3::new(-5.8, 2.1, 7.2)),
             (
                 "board",
                 IconKind::List,
@@ -3842,12 +3845,32 @@ fn zone_specs_for_layout(spec: &LayoutSpec) -> Vec<(&'static str, IconKind, &'st
     } else {
         vec![
             ("library", IconKind::Book, "places.chip.library", Vec3::new(-5.2, 2.8, -5.3)),
+            ("window", IconKind::Globe, "places.chip.window", Vec3::new(0.9, 3.66, -5.86)),
             ("server", IconKind::Server, "places.chip.server", Vec3::new(5.5, 2.58, -5.08)),
-            ("deploy", IconKind::Rocket, "places.chip.deploy", Vec3::new(7.25, 0.9, -2.9)),
+            ("deploy", IconKind::Rocket, "places.chip.deploy", Vec3::new(7.25, 0.16, -2.9)),
             ("board", IconKind::List, "places.chip.board", Vec3::new(-7.86, 3.4, -2.6)),
+            ("door", IconKind::Door, "places.chip.door", Vec3::new(-7.86, 2.86, spec.door_z)),
             ("coffee", IconKind::Coffee, "places.chip.coffee", Vec3::new(-5.55, 1.02, 5.74)),
             ("meeting", IconKind::Users, "places.chip.meeting", Vec3::new(5.2, 0.9, 2.4)),
         ]
+    }
+}
+
+fn place_world_anchor(spec: &LayoutSpec, place_id: &str) -> Vec3 {
+    if let Some((_, _, _, pos)) = zone_specs_for_layout(spec)
+        .into_iter()
+        .find(|(id, _, _, _)| *id == place_id)
+    {
+        return pos;
+    }
+    match place_id {
+        "printer" => Vec3::new(spec.prn[0], 1.1, spec.prn[1]),
+        "desks" => spec
+            .desks
+            .first()
+            .map(|d| Vec3::new(d.x, 1.0, d.z))
+            .unwrap_or(spec.home),
+        _ => spec.home,
     }
 }
 
@@ -3895,8 +3918,22 @@ fn tool_icon_kind(tool_kind: Option<&str>) -> IconKind {
     }
 }
 
-fn build_place_card_info(place_id: &str, ui: &UiState, i18n: &I18nStore) -> PlaceCardInfo {
-    match place_id {
+pub struct PlaceCardModel {
+    pub kind_key: String,
+    pub info: PlaceCardInfo,
+}
+
+pub fn build_place_card_model(place_id: &str, ui: &UiState) -> PlaceCardModel {
+    let i18n = I18nStore::default();
+    build_place_card_model_with_i18n(place_id, ui, &i18n)
+}
+
+fn build_place_card_model_with_i18n(
+    place_id: &str,
+    ui: &UiState,
+    i18n: &I18nStore,
+) -> PlaceCardModel {
+    let (kind_key, info) = match place_id {
         "meeting" => {
             let mut rows = Vec::new();
             for s in &ui.sessions {
@@ -3909,20 +3946,24 @@ fn build_place_card_info(place_id: &str, ui: &UiState, i18n: &I18nStore) -> Plac
                     });
                 }
             }
-            PlaceCardInfo {
-                place_id: place_id.to_owned(),
-                icon: IconKind::Users,
-                title: i18n.tr("places.meeting.title"),
-                subtitle: i18n.tr("places.meeting.sub"),
-                rows,
-                empty_text: i18n.tr("places.meeting.empty"),
-                footer_note: None,
-                actions: vec![PlaceCardAction {
-                    id: "focus_meeting".to_owned(),
-                    label: i18n.tr("ui.cameraToolbar.meeting"),
-                    primary: true,
-                }],
-            }
+            (
+                "meeting",
+                PlaceCardInfo {
+                    place_id: place_id.to_owned(),
+                    icon: IconKind::Users,
+                    title: i18n.tr("places.meeting.title"),
+                    subtitle: i18n.tr("places.meeting.sub"),
+                    rows,
+                    empty_text: i18n.tr("places.meeting.empty"),
+                    footer_note: None,
+                    actions: vec![PlaceCardAction {
+                        id: "focus_meeting".to_owned(),
+                        label: i18n.tr("ui.cameraToolbar.meeting"),
+                        primary: true,
+                    }],
+                    screen_anchor: None,
+                },
+            )
         }
         "coffee" => {
             let rows = ui
@@ -3940,20 +3981,24 @@ fn build_place_card_info(place_id: &str, ui: &UiState, i18n: &I18nStore) -> Plac
                     accent_tone: Some("amber".to_owned()),
                 })
                 .collect();
-            PlaceCardInfo {
-                place_id: place_id.to_owned(),
-                icon: IconKind::Coffee,
-                title: i18n.tr("places.coffee.title"),
-                subtitle: i18n.tr("places.coffee.sub"),
-                rows,
-                empty_text: i18n.tr("places.coffee.empty"),
-                footer_note: Some(i18n.tr("places.coffee.hint")),
-                actions: vec![PlaceCardAction {
-                    id: "brew".to_owned(),
-                    label: i18n.tr("places.coffee.brew"),
-                    primary: true,
-                }],
-            }
+            (
+                "coffee",
+                PlaceCardInfo {
+                    place_id: place_id.to_owned(),
+                    icon: IconKind::Coffee,
+                    title: i18n.tr("places.coffee.title"),
+                    subtitle: i18n.tr("places.coffee.sub"),
+                    rows,
+                    empty_text: i18n.tr("places.coffee.empty"),
+                    footer_note: Some(i18n.tr("places.coffee.hint")),
+                    actions: vec![PlaceCardAction {
+                        id: "brew".to_owned(),
+                        label: i18n.tr("places.coffee.brew"),
+                        primary: true,
+                    }],
+                    screen_anchor: None,
+                },
+            )
         }
         "lounge" => {
             let rows = ui
@@ -3967,125 +4012,264 @@ fn build_place_card_info(place_id: &str, ui: &UiState, i18n: &I18nStore) -> Plac
                     accent_tone: Some("green".to_owned()),
                 })
                 .collect();
+            (
+                "lounge",
+                PlaceCardInfo {
+                    place_id: place_id.to_owned(),
+                    icon: IconKind::Sparkle,
+                    title: i18n.tr("places.lounge.title"),
+                    subtitle: i18n.tr("places.lounge.sub"),
+                    rows,
+                    empty_text: i18n.tr("places.lounge.empty"),
+                    footer_note: None,
+                    actions: vec![
+                        PlaceCardAction {
+                            id: "cat".to_owned(),
+                            label: i18n.tr("places.lounge.cat"),
+                            primary: false,
+                        },
+                        PlaceCardAction {
+                            id: "rocket".to_owned(),
+                            label: i18n.tr("places.lounge.rocket"),
+                            primary: true,
+                        },
+                    ],
+                    screen_anchor: None,
+                },
+            )
+        }
+        "deploy" => (
+            "deploy",
             PlaceCardInfo {
                 place_id: place_id.to_owned(),
-                icon: IconKind::Sparkle,
-                title: i18n.tr("places.lounge.title"),
-                subtitle: i18n.tr("places.lounge.sub"),
-                rows,
-                empty_text: i18n.tr("places.lounge.empty"),
+                icon: IconKind::Rocket,
+                title: i18n.tr("places.deploy.title"),
+                subtitle: i18n.tr("places.deploy.sub"),
+                rows: ui
+                    .sessions
+                    .iter()
+                    .map(|s| PlaceCardRow {
+                        title: s.project.clone(),
+                        subtitle: s.tool.clone().unwrap_or_else(|| s.model.clone()),
+                        session_id: Some(s.id.clone()),
+                        accent_tone: Some(if s.status == "work" { "green" } else { "amber" }.to_owned()),
+                    })
+                    .collect(),
+                empty_text: i18n.tr("places.deploy.empty"),
                 footer_note: None,
-                actions: vec![
-                    PlaceCardAction {
-                        id: "cat".to_owned(),
-                        label: i18n.tr("places.lounge.cat"),
-                        primary: false,
-                    },
-                    PlaceCardAction {
-                        id: "rocket".to_owned(),
-                        label: i18n.tr("places.lounge.rocket"),
-                        primary: true,
-                    },
-                ],
-            }
-        }
-        "deploy" => PlaceCardInfo {
-            place_id: place_id.to_owned(),
-            icon: IconKind::Rocket,
-            title: i18n.tr("places.deploy.title"),
-            subtitle: i18n.tr("places.deploy.sub"),
-            rows: ui
+                actions: vec![PlaceCardAction {
+                    id: "test_launch".to_owned(),
+                    label: i18n.tr("places.deploy.test"),
+                    primary: true,
+                }],
+                screen_anchor: None,
+            },
+        ),
+        "library" => (
+            "library",
+            PlaceCardInfo {
+                place_id: place_id.to_owned(),
+                icon: IconKind::Book,
+                title: i18n.tr("places.library.title"),
+                subtitle: i18n.tr("places.library.sub"),
+                rows: ui
+                    .sessions
+                    .iter()
+                    .filter(|s| matches!(s.tool_kind.as_deref(), Some("read" | "grep" | "glob")))
+                    .map(|s| PlaceCardRow {
+                        title: s.project.clone(),
+                        subtitle: s.tool.clone().unwrap_or_default(),
+                        session_id: Some(s.id.clone()),
+                        accent_tone: Some("blue".to_owned()),
+                    })
+                    .collect(),
+                empty_text: i18n.tr("places.library.empty"),
+                footer_note: Some(i18n.tr_count("places.library.today", ui.kpi_reads as usize)),
+                actions: Vec::new(),
+                screen_anchor: None,
+            },
+        ),
+        "director" => (
+            "director",
+            PlaceCardInfo {
+                place_id: place_id.to_owned(),
+                icon: IconKind::Home,
+                title: i18n.tr("places.director.title"),
+                subtitle: i18n.tr("places.director.sub"),
+                rows: ui
+                    .sessions
+                    .iter()
+                    .filter(|s| !s.last_prompt.is_empty())
+                    .map(|s| PlaceCardRow {
+                        title: s.project.clone(),
+                        subtitle: s.last_prompt.clone(),
+                        session_id: Some(s.id.clone()),
+                        accent_tone: Some("green".to_owned()),
+                    })
+                    .collect(),
+                empty_text: i18n.tr("places.director.empty"),
+                footer_note: None,
+                actions: Vec::new(),
+                screen_anchor: None,
+            },
+        ),
+        "window" => {
+            let mut rows: Vec<PlaceCardRow> = ui
                 .sessions
                 .iter()
-                .map(|s| PlaceCardRow {
-                    title: s.project.clone(),
-                    subtitle: s.tool.clone().unwrap_or_else(|| s.model.clone()),
-                    session_id: Some(s.id.clone()),
-                    accent_tone: Some(if s.status == "work" { "green" } else { "amber" }.to_owned()),
-                })
-                .collect(),
-            empty_text: i18n.tr("places.deploy.empty"),
-            footer_note: None,
-            actions: vec![PlaceCardAction {
-                id: "test_launch".to_owned(),
-                label: i18n.tr("places.deploy.test"),
-                primary: true,
-            }],
-        },
-        "library" => PlaceCardInfo {
-            place_id: place_id.to_owned(),
-            icon: IconKind::Book,
-            title: i18n.tr("places.library.title"),
-            subtitle: i18n.tr("places.library.sub"),
-            rows: ui
-                .sessions
-                .iter()
-                .filter(|s| matches!(s.tool_kind.as_deref(), Some("read" | "grep" | "glob")))
+                .filter(|s| matches!(s.tool_kind.as_deref(), Some("web" | "fetch" | "browse" | "mcp")))
                 .map(|s| PlaceCardRow {
                     title: s.project.clone(),
                     subtitle: s.tool.clone().unwrap_or_default(),
                     session_id: Some(s.id.clone()),
                     accent_tone: Some("blue".to_owned()),
                 })
-                .collect(),
-            empty_text: i18n.tr("places.library.empty"),
-            footer_note: Some(i18n.tr_count("places.library.today", ui.kpi_reads as usize)),
-            actions: Vec::new(),
-        },
-        "director" => PlaceCardInfo {
-            place_id: place_id.to_owned(),
-            icon: IconKind::Home,
-            title: i18n.tr("places.director.title"),
-            subtitle: i18n.tr("places.director.sub"),
-            rows: ui
+                .collect();
+            for f in ui.feed.iter().rev().filter(|e| e.kind == "web").take(6) {
+                rows.push(PlaceCardRow {
+                    title: f.message.clone(),
+                    subtitle: format!("{} · {}", f.agent, f.ts_label),
+                    session_id: None,
+                    accent_tone: Some("blue".to_owned()),
+                });
+            }
+            let web_cnt = rows.len();
+            (
+                "window",
+                PlaceCardInfo {
+                    place_id: place_id.to_owned(),
+                    icon: IconKind::Globe,
+                    title: i18n.tr("places.window.title"),
+                    subtitle: i18n.tr("places.window.sub"),
+                    rows,
+                    empty_text: i18n.tr("places.window.empty"),
+                    footer_note: Some(i18n.tr_count("places.window.today", web_cnt)),
+                    actions: Vec::new(),
+                    screen_anchor: None,
+                },
+            )
+        }
+        "door" => {
+            let is_lift = ui.layout.is_pro();
+            let rows: Vec<PlaceCardRow> = ui
+                .feed
+                .iter()
+                .rev()
+                .filter(|e| e.kind == "info")
+                .take(8)
+                .map(|e| PlaceCardRow {
+                    title: e.message.clone(),
+                    subtitle: format!("{} · {}", e.agent, e.ts_label),
+                    session_id: None,
+                    accent_tone: Some("green".to_owned()),
+                })
+                .collect();
+            (
+                "door",
+                PlaceCardInfo {
+                    place_id: place_id.to_owned(),
+                    icon: IconKind::Door,
+                    title: i18n.tr(if is_lift { "places.door.titleLift" } else { "places.door.title" }),
+                    subtitle: i18n.tr(if is_lift { "places.door.subLift" } else { "places.door.sub" }),
+                    rows,
+                    empty_text: i18n.tr("places.door.empty"),
+                    footer_note: Some(i18n.tr_count("places.door.open", ui.sessions.len())),
+                    actions: Vec::new(),
+                    screen_anchor: None,
+                },
+            )
+        }
+        "printer" => {
+            let rows: Vec<PlaceCardRow> = ui
                 .sessions
                 .iter()
-                .filter(|s| !s.last_prompt.is_empty())
+                .filter(|s| s.status == "rest" && !s.last_prompt.is_empty())
                 .map(|s| PlaceCardRow {
-                    title: s.project.clone(),
-                    subtitle: s.last_prompt.clone(),
+                    title: s.last_prompt.clone(),
+                    subtitle: s.project.clone(),
                     session_id: Some(s.id.clone()),
                     accent_tone: Some("green".to_owned()),
                 })
-                .collect(),
-            empty_text: i18n.tr("places.director.empty"),
-            footer_note: None,
-            actions: Vec::new(),
-        },
-        _ => PlaceCardInfo {
-            place_id: place_id.to_owned(),
-            icon: IconKind::Monitor,
-            title: i18n.tr("places.desks.title"),
-            subtitle: i18n.tr("places.desks.sub"),
-            rows: ui
-                .sessions
-                .iter()
-                .map(|s| PlaceCardRow {
-                    title: i18n.tr_vars(
-                        "places.desks.row",
-                        &[("n", &(s.desk + 1).to_string()), ("name", &s.project)],
-                    ),
-                    subtitle: s.tool.clone().unwrap_or_else(|| s.model.clone()),
-                    session_id: Some(s.id.clone()),
-                    accent_tone: Some(
-                        match s.status.as_str() {
-                            "work" => "green",
-                            "wait" => "amber",
-                            _ => "blue",
-                        }
-                        .to_owned(),
-                    ),
-                })
-                .collect(),
-            empty_text: i18n.tr("places.desks.empty"),
-            footer_note: Some(i18n.tr_count("places.desks.edits", ui.kpi_edits as usize)),
-            actions: vec![PlaceCardAction {
-                id: "focus_desks".to_owned(),
-                label: i18n.tr("ui.cameraToolbar.desks"),
-                primary: true,
-            }],
-        },
+                .collect();
+            (
+                "printer",
+                PlaceCardInfo {
+                    place_id: place_id.to_owned(),
+                    icon: IconKind::File,
+                    title: i18n.tr("places.printer.title"),
+                    subtitle: i18n.tr("places.printer.sub"),
+                    rows,
+                    empty_text: i18n.tr("places.printer.empty"),
+                    footer_note: Some(i18n.tr("places.printer.hint")),
+                    actions: vec![PlaceCardAction {
+                        id: "reprint".to_owned(),
+                        label: i18n.tr("places.printer.reprint"),
+                        primary: false,
+                    }],
+                    screen_anchor: None,
+                },
+            )
+        }
+        "wc" => (
+            "wc",
+            PlaceCardInfo {
+                place_id: place_id.to_owned(),
+                icon: IconKind::Door,
+                title: i18n.tr("places.wc.title"),
+                subtitle: i18n.tr("places.wc.sub"),
+                rows: Vec::new(),
+                empty_text: i18n.tr("places.wc.empty"),
+                footer_note: None,
+                actions: Vec::new(),
+                screen_anchor: None,
+            },
+        ),
+        _ => (
+            "desks",
+            PlaceCardInfo {
+                place_id: place_id.to_owned(),
+                icon: IconKind::Monitor,
+                title: i18n.tr("places.desks.title"),
+                subtitle: i18n.tr("places.desks.sub"),
+                rows: ui
+                    .sessions
+                    .iter()
+                    .map(|s| PlaceCardRow {
+                        title: i18n.tr_vars(
+                            "places.desks.row",
+                            &[("n", &(s.desk + 1).to_string()), ("name", &s.project)],
+                        ),
+                        subtitle: s.tool.clone().unwrap_or_else(|| s.model.clone()),
+                        session_id: Some(s.id.clone()),
+                        accent_tone: Some(
+                            match s.status.as_str() {
+                                "work" => "green",
+                                "wait" => "amber",
+                                _ => "blue",
+                            }
+                            .to_owned(),
+                        ),
+                    })
+                    .collect(),
+                empty_text: i18n.tr("places.desks.empty"),
+                footer_note: Some(i18n.tr_count("places.desks.edits", ui.kpi_edits as usize)),
+                actions: vec![PlaceCardAction {
+                    id: "focus_desks".to_owned(),
+                    label: i18n.tr("ui.cameraToolbar.desks"),
+                    primary: true,
+                }],
+                screen_anchor: None,
+            },
+        ),
+    };
+    PlaceCardModel {
+        kind_key: kind_key.to_owned(),
+        info,
     }
+}
+
+fn build_place_card_info(place_id: &str, ui: &UiState, i18n: &I18nStore) -> PlaceCardInfo {
+    build_place_card_model_with_i18n(place_id, ui, i18n).info
 }
 
 /// Projects 3D worker tags, speech bubbles, permission alerts, subagents, and zone chips through
@@ -4097,6 +4281,7 @@ pub fn project_stage_labels_to_ui(
     mut ui: ResMut<UiState>,
     rig: Option<Res<station_3d::camera::CameraRig>>,
     mut fp_ctrl: Option<ResMut<station_3d::FirstPersonController>>,
+    place_state: Option<Res<station_3d::interact::PlaceCardState>>,
     cams: Query<(&Camera, &GlobalTransform), With<station_3d::camera::MainOfficeCamera>>,
     live_workers: Query<(&station_3d::people::LiveSessionWorker, &GlobalTransform)>,
     props_q: Query<(&station_3d::interact::InteractiveProp, &GlobalTransform)>,
@@ -4192,10 +4377,12 @@ pub fn project_stage_labels_to_ui(
 
     let Some(stage_rect) = stage_viewport.0 else {
         ui.projected_labels.clear();
+        ui.hovered_prop_tip = None;
         return;
     };
     let Ok((cam, cam_tf)) = cams.single() else {
         ui.projected_labels.clear();
+        ui.hovered_prop_tip = None;
         return;
     };
 
@@ -4370,6 +4557,20 @@ pub fn project_stage_labels_to_ui(
     }
 
     ui.projected_labels = labels;
+    ui.hovered_prop_tip = place_state.as_deref().and_then(|ps| {
+        match (&ps.hovered_label, ps.hovered_prop_pos) {
+            (Some(lbl), Some(pos)) => {
+                project_world_to_stage(pos + Vec3::Y * 0.85, cam, cam_tf, stage_rect)
+                    .map(|(p, _)| (lbl.clone(), p))
+            }
+            _ => None,
+        }
+    });
+    if let Some(ref mut card) = ui.active_place_card {
+        let anchor_world = place_world_anchor(&spec, &card.place_id);
+        card.screen_anchor =
+            project_world_to_stage(anchor_world, cam, cam_tf, stage_rect).map(|(p, _)| p);
+    }
 }
 
 /// Synchronizes the main 3D office camera viewport to the central stage rect reported by `station-ui`.
@@ -5591,6 +5792,8 @@ fn handle_picking_events(
     live_workers: Query<(Entity, &station_3d::people::LiveSessionWorker)>,
     mut worker_ev: EventReader<station_3d::WorkerSelected>,
     mut prop_ev: EventReader<station_3d::interact::PropActivated>,
+    mut fp_cursor: bevy::prelude::Local<'_, bevy::ecs::event::EventCursor<station_3d::FirstPersonActionEvent>>,
+    fp_events: Option<Res<Events<station_3d::FirstPersonActionEvent>>>,
 ) {
     for ev in worker_ev.read() {
         ui.selected_session = Some(ev.session_id.clone());
@@ -5608,6 +5811,44 @@ fn handle_picking_events(
             "tv" | "dev-servers" => ui.active_drawer = ActiveDrawer::System,
             _ => {
                 ui.active_place_card = Some(build_place_card_info(ev.place, &ui, &i18n));
+            }
+        }
+    }
+    if let Some(ev_res) = fp_events.as_deref() {
+        for ev in fp_cursor.read(ev_res) {
+            match ev {
+                station_3d::FirstPersonActionEvent::SelectWorker { session_id } => {
+                    ui.selected_session = Some(session_id.clone());
+                    ui.active_drawer = ActiveDrawer::Session;
+                    if let Some(rig_mut) = rig.as_deref_mut() {
+                        rig_mut.state.follow_worker = live_workers
+                            .iter()
+                            .find(|(_, w)| w.session_id == *session_id)
+                            .map(|(ent, _)| ent);
+                    }
+                }
+                station_3d::FirstPersonActionEvent::WakeWorker { session_id } => {
+                    ui.selected_session = Some(session_id.clone());
+                    ui.active_drawer = ActiveDrawer::Session;
+                    ui.push_toast(i18n.tr("ui.firstPersonHud.title"), session_id.clone());
+                }
+                station_3d::FirstPersonActionEvent::ActivateProp { id, .. } => {
+                    match *id {
+                        "whiteboard" => ui.active_drawer = ActiveDrawer::Whiteboard,
+                        "tv" | "dev-servers" => ui.active_drawer = ActiveDrawer::System,
+                        _ => {}
+                    }
+                }
+                station_3d::FirstPersonActionEvent::StreetVendorBuy {
+                    shop_name,
+                    total_k,
+                    ..
+                } => {
+                    ui.push_toast(
+                        (*shop_name).to_owned(),
+                        station_3d::FirstPersonController::format_vnd(*total_k),
+                    );
+                }
             }
         }
     }
@@ -8477,6 +8718,15 @@ fn process_ui_actions(
                         ui.push_toast(
                             i18n.tr("places.deploy.title"),
                             i18n.tr("places.deploy.test"),
+                        );
+                    }
+                    "reprint" => {
+                        if let Some(sfx) = aux.sfx.as_deref_mut() {
+                            sfx.play_sfx(SfxKind::Print);
+                        }
+                        ui.push_toast(
+                            i18n.tr("places.printer.title"),
+                            i18n.tr("places.printer.turnDone"),
                         );
                     }
                     _ => {
@@ -14251,5 +14501,13 @@ mod tests {
         ));
         assert_eq!(ui.view_mode, ViewMode::Lite2D);
         assert_eq!(ui.toasts.len(), 1);
+    }
+
+    #[test]
+    fn place_card_builders_cover_window_door_printer_and_wc_distinctly() {
+        for kind in ["window", "door", "printer", "wc"] {
+            let card = build_place_card_model(kind, &Default::default());
+            assert_ne!(card.kind_key, "desks", "{kind} must not fall back to generic desks card");
+        }
     }
 }
