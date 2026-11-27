@@ -31,7 +31,10 @@ pub mod sky;
 pub mod street;
 
 use bevy::prelude::*;
-pub use audio::SfxKind;
+pub use audio::{
+    BiquadHighPass, PolyphonicMixer, SfxKind, StereoBuffer, sfx_duration_secs,
+    synth_karaoke_phrase,
+};
 pub use backdrops::{BackdropAssets, BackdropEntity, BackdropKind};
 pub use camera::{
     CameraControlSet, CameraPreset, FirstPersonActionEvent, FirstPersonActivity,
