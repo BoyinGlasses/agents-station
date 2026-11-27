@@ -732,6 +732,20 @@ pub fn spawn_workflow_life(
     fonts: &mut FontEngine,
     spec: &LayoutSpec,
 ) {
+    spawn_workflow_life_with_chibi(commands, pal, materials, images, fonts, spec, None);
+}
+
+/// Spawns all 6 workflow-life props, using a full articulated `ChibiRig` for the Postman
+/// whenever `ChibiMeshCache` is available.
+pub fn spawn_workflow_life_with_chibi(
+    commands: &mut Commands,
+    pal: &mut WorldPalette,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    fonts: &mut FontEngine,
+    spec: &LayoutSpec,
+    chibi_cache: Option<&crate::chibi_meshes::ChibiMeshCache>,
+) {
     let is_pro = spec.layout.is_pro();
 
     // 1. Commit Postbox + Postman (`post.js`)
@@ -791,54 +805,82 @@ pub fn spawn_workflow_life(
         commands.entity(tip).insert((PostboxLetterTip(k), Visibility::Hidden));
     }
 
-    // Postman actor in dark-green uniform + cap + sack (hidden until `on_push()`)
+    // Postman actor in dark-green uniform + cap + sack (full ChibiRig when cache available; hidden until `on_push()`)
     let postman_pos = pb_at(0.0, 0.0, 0.62);
-    let pm_shirt = pal.mat(materials, "#2F5D3A", 0.65, 0.0);
-    let pm_pants = pal.matte(materials, "#2B2F36");
-    let pm_skin = pal.mat(materials, "#EBC3A0", 0.55, 0.0);
-    let pm_bag = pal.matte(materials, "#EFECE3");
-    commands
-        .spawn((
-            WorldEntity,
+    if let Some(cache) = chibi_cache {
+        let mut cfg = crate::chibi::ChibiConfig::for_agent("npc", "Bưu tá", 26);
+        cfg.shirt = "#2F5D3A";
+        cfg.pants = "#2B2F36";
+        cfg.outfit = crate::chibi::OutfitKind::Shirt;
+        cfg.accessory = Some("cap");
+        cfg.look = crate::chibi::ChibiLook::Pixar;
+        let pm_ent = crate::chibi::spawn_chibi(
+            commands,
+            cache,
+            pal,
+            materials,
+            &cfg,
+            Vec3::new(postman_pos.x, 0.0, postman_pos.z),
+            pry + PI,
+            crate::chibi::WorkerAnim::Walk,
+            2.1,
+            false,
+        );
+        commands.entity(pm_ent).insert((
             PostmanActor {
                 home_pos: Vec3::new(postman_pos.x, 0.0, postman_pos.z),
             },
-            Transform::from_xyz(postman_pos.x, 0.0, postman_pos.z)
-                .with_rotation(Quat::from_rotation_y(pry + PI)),
+            crate::people::ChibiScale(1.0),
             Visibility::Hidden,
-        ))
-        .with_children(|p| {
-            p.spawn((
+        ));
+    } else {
+        let pm_shirt = pal.mat(materials, "#2F5D3A", 0.65, 0.0);
+        let pm_pants = pal.matte(materials, "#2B2F36");
+        let pm_skin = pal.mat(materials, "#EBC3A0", 0.55, 0.0);
+        let pm_bag = pal.matte(materials, "#EFECE3");
+        commands
+            .spawn((
                 WorldEntity,
-                Mesh3d(pal.unit_cyl.clone()),
-                MeshMaterial3d(pm_pants),
-                Transform::from_xyz(0.0, 0.28, 0.0).with_scale(Vec3::new(0.24, 0.56, 0.24)),
-            ));
-            p.spawn((
-                WorldEntity,
-                Mesh3d(pal.unit_cyl.clone()),
-                MeshMaterial3d(pm_shirt.clone()),
-                Transform::from_xyz(0.0, 0.78, 0.0).with_scale(Vec3::new(0.32, 0.46, 0.26)),
-            ));
-            p.spawn((
-                WorldEntity,
-                Mesh3d(pal.unit_sphere.clone()),
-                MeshMaterial3d(pm_skin),
-                Transform::from_xyz(0.0, 1.18, 0.0).with_scale(Vec3::splat(0.32)),
-            ));
-            p.spawn((
-                WorldEntity,
-                Mesh3d(pal.unit_cyl.clone()),
-                MeshMaterial3d(pm_shirt),
-                Transform::from_xyz(0.0, 1.32, 0.0).with_scale(Vec3::new(0.34, 0.08, 0.36)),
-            ));
-            p.spawn((
-                WorldEntity,
-                Mesh3d(pal.unit_sphere.clone()),
-                MeshMaterial3d(pm_bag),
-                Transform::from_xyz(0.24, 0.62, 0.06).with_scale(Vec3::new(0.22, 0.28, 0.20)),
-            ));
-        });
+                PostmanActor {
+                    home_pos: Vec3::new(postman_pos.x, 0.0, postman_pos.z),
+                },
+                Transform::from_xyz(postman_pos.x, 0.0, postman_pos.z)
+                    .with_rotation(Quat::from_rotation_y(pry + PI)),
+                Visibility::Hidden,
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    WorldEntity,
+                    Mesh3d(pal.unit_cyl.clone()),
+                    MeshMaterial3d(pm_pants),
+                    Transform::from_xyz(0.0, 0.28, 0.0).with_scale(Vec3::new(0.24, 0.56, 0.24)),
+                ));
+                p.spawn((
+                    WorldEntity,
+                    Mesh3d(pal.unit_cyl.clone()),
+                    MeshMaterial3d(pm_shirt.clone()),
+                    Transform::from_xyz(0.0, 0.78, 0.0).with_scale(Vec3::new(0.32, 0.46, 0.26)),
+                ));
+                p.spawn((
+                    WorldEntity,
+                    Mesh3d(pal.unit_sphere.clone()),
+                    MeshMaterial3d(pm_skin),
+                    Transform::from_xyz(0.0, 1.18, 0.0).with_scale(Vec3::splat(0.32)),
+                ));
+                p.spawn((
+                    WorldEntity,
+                    Mesh3d(pal.unit_cyl.clone()),
+                    MeshMaterial3d(pm_shirt),
+                    Transform::from_xyz(0.0, 1.32, 0.0).with_scale(Vec3::new(0.34, 0.08, 0.36)),
+                ));
+                p.spawn((
+                    WorldEntity,
+                    Mesh3d(pal.unit_sphere.clone()),
+                    MeshMaterial3d(pm_bag),
+                    Transform::from_xyz(0.24, 0.62, 0.06).with_scale(Vec3::new(0.22, 0.28, 0.20)),
+                ));
+            });
+    }
 
     // 2. Incident Red Warning Strobe PointLight (`incidents.js:29,93`)
     commands.spawn((

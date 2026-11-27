@@ -352,14 +352,16 @@ pub fn spawn_full_office_world_with_life_and_quality(
     cast::spawn_office_staff_cast(commands, &chibi_cache, &mut pal, materials, &spec, look);
     camera::spawn_fp_avatar(commands, &chibi_cache, &mut pal, materials, &spec, look);
     commands.insert_resource(camera::FirstPersonController::from_layout(&spec));
-    life::spawn_life_elements(
+    life::spawn_life_elements_with_assets(
         commands,
         &mut pal,
+        meshes,
         materials,
         images,
         fonts,
         &spec,
         life_state,
+        &chibi_cache,
     );
     backdrops::spawn_backdrop(
         commands,

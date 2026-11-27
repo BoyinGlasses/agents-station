@@ -27,6 +27,8 @@ pub struct AltarState {
     pub incense_lit: bool,
     pub burn_elapsed_secs: f32,
     pub burn_duration_secs: f32,
+    pub pray_bows: u8,
+    pub lit_today_ymd: Option<(i32, u32, u32)>,
     pub date_ymd: (i32, u32, u32),
 }
 
@@ -40,6 +42,8 @@ impl Default for AltarState {
             incense_lit: false,
             burn_elapsed_secs: 0.0,
             burn_duration_secs: ALTAR_BURN_SECS,
+            pray_bows: 0,
+            lit_today_ymd: None,
             date_ymd: (today.year(), today.month(), today.day()),
         }
     }
@@ -54,6 +58,8 @@ impl AltarState {
         self.offering_active = true;
         self.incense_lit = true;
         self.burn_elapsed_secs = 0.0;
+        self.pray_bows = 3;
+        self.lit_today_ymd = Some(self.date_ymd);
     }
 }
 
@@ -517,6 +523,9 @@ pub fn update_altar_system(
     let should_offer = altar.force_lunar || is_offering_day(y, mo, d);
     if should_offer {
         altar.offering_active = true;
+        if altar.lit_today_ymd != Some((y, mo, d)) && !altar.incense_lit {
+            altar.light_incense();
+        }
     } else if !altar.incense_lit {
         altar.offering_active = false;
     }

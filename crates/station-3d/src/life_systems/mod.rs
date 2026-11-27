@@ -23,16 +23,19 @@ use station_canvas2d::FontEngine;
 pub use altar::{AltarState, is_offering_day, spawn_than_tai_altar, update_altar_system, vietnamese_lunar_day};
 pub use drill_lift::{
     DrillEvacuating, DrillPhase, FireDrillState, LiftServicePhase, LiftServiceState,
-    compute_evacuation_path, spawn_drill_and_lift_service, update_drill_and_lift_system,
+    compute_evacuation_path, spawn_drill_and_lift_service, spawn_drill_and_lift_service_with_chibi,
+    update_drill_and_lift_system,
 };
 pub use seasons_weather::{
-    RAIN_POOL_CAP, WeatherVisualState, spawn_seasons_and_weather, update_seasons_and_weather_system,
+    BatWing, RAIN_POOL_CAP, WeatherVisualState, build_tet_peach_branch_mesh,
+    spawn_seasons_and_weather, spawn_seasons_and_weather_with_meshes,
+    update_seasons_and_weather_system,
 };
 pub use workflow_life::{
     IncidentState, MAX_PHOTOSTRIPS, MAX_TEST_ROWS, MAX_TROPHY_SLOTS, PhotostripSlot,
     PhotostripsState, PostboxState, PostmanStage, QuotaBoardState, TestRunStatus, TestsBoardState,
-    TrophiesShelfState, TrophyEntry, spawn_workflow_life, sync_photostrips_from_shots_dir,
-    update_workflow_life_system,
+    TrophiesShelfState, TrophyEntry, spawn_workflow_life, spawn_workflow_life_with_chibi,
+    sync_photostrips_from_shots_dir, update_workflow_life_system,
 };
 
 /// Vietnamese office calendar day classification (`src/shared/workdays.js` + `day-swaps.js`).
@@ -214,10 +217,25 @@ pub fn spawn_all_life_systems(
     spec: &LayoutSpec,
     life: &OfficeLifeState,
 ) {
+    spawn_all_life_systems_with_assets(commands, pal, None, materials, images, fonts, spec, life, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_all_life_systems_with_assets(
+    commands: &mut Commands,
+    pal: &mut WorldPalette,
+    meshes: Option<&mut Assets<Mesh>>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    fonts: &mut FontEngine,
+    spec: &LayoutSpec,
+    life: &OfficeLifeState,
+    chibi_cache: Option<&crate::chibi_meshes::ChibiMeshCache>,
+) {
     spawn_than_tai_altar(commands, pal, materials, images, fonts, spec);
-    spawn_drill_and_lift_service(commands, pal, materials, images, fonts, spec);
-    spawn_seasons_and_weather(commands, pal, materials, images, fonts, spec, life);
-    spawn_workflow_life(commands, pal, materials, images, fonts, spec);
+    spawn_drill_and_lift_service_with_chibi(commands, pal, materials, images, fonts, spec, chibi_cache);
+    spawn_seasons_and_weather_with_meshes(commands, pal, meshes, materials, images, fonts, spec, life);
+    spawn_workflow_life_with_chibi(commands, pal, materials, images, fonts, spec, chibi_cache);
 }
 
 /// Inserts all `life_systems` runtime resources into an `App`.
