@@ -22,6 +22,7 @@ pub mod people;
 pub mod pro_floor;
 pub mod props;
 pub mod props_detail;
+pub mod quality;
 pub mod replay;
 pub mod rooms;
 pub mod street;
@@ -69,6 +70,10 @@ pub use pro_floor::{
     CoolerScreen, DiningTable, FoosballTable, PhoneBooth, ReceptionCounter, RestroomStall,
 };
 pub use props_detail::{DeskPropTelemetry, DevServerSpec, PropsLiveTelemetry};
+pub use quality::{
+    AdapterClass, EffectiveQuality, OfficeQualityState, QualityProfile, QualityStepdownMonitor,
+    QualityTier,
+};
 pub use rooms::WindowBlind;
 use station_canvas2d::{BrandRegistry, FontEngine};
 use std::path::{Path, PathBuf};
@@ -132,6 +137,7 @@ fn register_office_runtime(
 ) {
     app.insert_resource(layout)
         .insert_resource(backdrop)
+        .insert_resource(quality::OfficeQualityState::default())
         .insert_resource(lights::LightingState::new(night))
         .insert_resource(life::OfficeLifeState::default())
         .insert_resource(demo::DemoSimState::default())
@@ -157,6 +163,7 @@ fn register_office_runtime(
     app.add_systems(
             Update,
             (
+                quality::sync_quality_system.before(lights::LightingSyncSet),
                 lights::sync_lighting_system.in_set(lights::LightingSyncSet),
                 desks::animate_desks_system,
                 furniture::animate_furniture_system,
