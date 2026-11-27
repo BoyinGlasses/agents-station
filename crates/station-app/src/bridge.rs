@@ -5587,12 +5587,20 @@ fn sync_live_sessions_to_3d(
 fn handle_picking_events(
     mut ui: ResMut<UiState>,
     i18n: Res<I18nStore>,
+    mut rig: Option<ResMut<station_3d::camera::CameraRig>>,
+    live_workers: Query<(Entity, &station_3d::people::LiveSessionWorker)>,
     mut worker_ev: EventReader<station_3d::WorkerSelected>,
     mut prop_ev: EventReader<station_3d::interact::PropActivated>,
 ) {
     for ev in worker_ev.read() {
         ui.selected_session = Some(ev.session_id.clone());
         ui.active_drawer = ActiveDrawer::Session;
+        if let Some(rig_mut) = rig.as_deref_mut() {
+            rig_mut.state.follow_worker = live_workers
+                .iter()
+                .find(|(_, w)| w.session_id == ev.session_id)
+                .map(|(ent, _)| ent);
+        }
     }
     for ev in prop_ev.read() {
         match ev.id {
@@ -7975,7 +7983,7 @@ fn process_ui_actions(
                     fp.return_to_office_now(&LayoutSpec::for_layout(ui.layout));
                 }
                 if let Some(rig) = aux.camera_rig.as_deref_mut() {
-                    rig.apply_preset(preset, ui.layout);
+                    rig.fly_to_preset(preset, ui.layout);
                     ui.camera_zoom_pct = rig.zoom_pct();
                     let next_proj = rig.projection();
                     for mut proj in &mut aux.cam_q {
@@ -7988,23 +7996,15 @@ fn process_ui_actions(
             }
             UiAction::ZoomCamera(factor) => {
                 if let Some(rig) = aux.camera_rig.as_deref_mut() {
-                    rig.zoom_by(factor);
+                    rig.glide_zoom_by(factor);
                     ui.camera_zoom_pct = rig.zoom_pct();
-                    let next_proj = rig.projection();
-                    for mut proj in &mut aux.cam_q {
-                        *proj = next_proj.clone();
-                    }
                 }
             }
             UiAction::ResetCameraZoom => {
                 ui.camera_zoom_pct = 100;
                 if let Some(rig) = aux.camera_rig.as_deref_mut() {
-                    rig.reset_zoom();
+                    rig.glide_reset_zoom();
                     ui.camera_zoom_pct = rig.zoom_pct();
-                    let next_proj = rig.projection();
-                    for mut proj in &mut aux.cam_q {
-                        *proj = next_proj.clone();
-                    }
                 }
             }
             UiAction::ToggleFullscreenStage => {
@@ -8017,10 +8017,19 @@ fn process_ui_actions(
             }
             UiAction::SetPhotoMode(enabled) => {
                 ui.photo_mode = enabled;
+                if let Some(rig) = aux.camera_rig.as_deref_mut() {
+                    rig.set_photo_mode(enabled);
+                }
                 if !enabled {
                     ui.photo_capture_hide_frames = 0;
                     if let Some(pending) = aux.pending_photo.as_deref_mut() {
                         pending.0 = None;
+                    }
+                    if let Some(rig) = aux.camera_rig.as_deref() {
+                        let next_proj = rig.projection();
+                        for mut proj in &mut aux.cam_q {
+                            *proj = next_proj.clone();
+                        }
                     }
                 } else {
                     ui.active_place_card = None;

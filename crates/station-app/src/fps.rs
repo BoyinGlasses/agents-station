@@ -163,6 +163,7 @@ fn sync_adaptive_fps_system(
     walkers: Query<&station_3d::NavWalker>,
     fp: Option<Res<station_3d::FirstPersonController>>,
     replay: Option<Res<station_3d::ReplayState>>,
+    mut rig: Option<ResMut<station_3d::camera::CameraRig>>,
     mut fps_state: ResMut<AdaptiveFpsState>,
     mut winit: ResMut<WinitSettings>,
     mut ui: Option<ResMut<station_ui::UiState>>,
@@ -205,6 +206,9 @@ fn sync_adaptive_fps_system(
 
     if let Some(fp_res) = fp.as_deref() {
         fps_state.first_person = fp_res.active;
+    }
+    if let Some(rig_mut) = rig.as_deref_mut() {
+        rig_mut.state.reduce_motion = fps_state.reduce_motion;
     }
     if !walkers.is_empty() {
         fps_state.actors_walking = walkers.iter().any(|w| w.is_walking());
