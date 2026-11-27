@@ -202,8 +202,18 @@ fn build_gui_app(cli: &cli::Cli) -> App {
     let is_lite_2d = is_lite_or_panel(cli);
     app.add_plugins(build_default_plugins(cli));
     if !is_lite_2d {
+        let initial_shadow_size = {
+            let data_dir = commands::resolve_runtime_data_dir();
+            let prefs = station_core::prefs::PrefsStore::load(&data_dir);
+            station_3d::QualityTier::from_pref_str(prefs.quality())
+                .resolve(station_3d::AdapterClass::Integrated, 8192)
+                .profile()
+                .shadow_map_size
+        };
         app.add_plugins(MeshPickingPlugin)
-            .insert_resource(DirectionalLightShadowMap { size: 1024 })
+            .insert_resource(DirectionalLightShadowMap {
+                size: initial_shadow_size,
+            })
             .insert_resource(PointLightShadowMap { size: 128 });
     }
     app.add_plugins(EguiPlugin {
@@ -435,6 +445,7 @@ fn build_gui_app(cli: &cli::Cli) -> App {
             }
             let initial_sound = ui_state.sound_on;
             let initial_city = initial_city_code;
+            let initial_quality = station_3d::QualityTier::from_pref_str(prefs.quality());
             if is_lite_2d {
                 ui_state.view_mode = if cli.panel {
                     station_ui::ViewMode::PanelCompact
@@ -456,6 +467,9 @@ fn build_gui_app(cli: &cli::Cli) -> App {
                     assets_dir: assets_dir.clone(),
                     night: false,
                 });
+                app.world_mut()
+                    .resource_mut::<station_3d::OfficeQualityState>()
+                    .set_tier(initial_quality);
             }
             app.world_mut()
                 .resource_mut::<station_3d::audio::SfxEngine>()

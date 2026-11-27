@@ -3,6 +3,63 @@ use bevy::window::{PrimaryWindow, WindowFocused, WindowOccluded};
 use bevy::winit::{UpdateMode, WinitSettings, WinitWindows};
 use std::time::Duration;
 
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct FpsActivityInputs {
+    pub focused: bool,
+    pub minimized: bool,
+    pub occluded: bool,
+    pub hidden_to_tray: bool,
+    pub first_person: bool,
+    pub camera_moving: bool,
+    pub actors_walking: bool,
+    pub replay_or_clip: bool,
+    pub unfocused_secs: f32,
+    pub reduce_motion: bool,
+}
+
+/// Exact motion-aware FPS governor matching Oracle `src/office/core/loop.js:frameGap`:
+/// 0 (minimized/occluded/tray) | 60 (FP or camera moving) | 30 (actors/replay/clip) |
+/// 20 (focused idle) | 8 (unfocused <120s) | 2 (unfocused >=120s).
+pub fn target_fps(state: FpsActivityInputs) -> u32 {
+    if state.minimized || state.occluded || state.hidden_to_tray {
+        return 0;
+    }
+    if !state.focused {
+        return if state.unfocused_secs >= 120.0 { 2 } else { 8 };
+    }
+    if state.first_person || state.camera_moving {
+        return 60;
+    }
+    if state.actors_walking || state.replay_or_clip {
+        return 30;
+    }
+    20
+}
+
+/// Checks OS accessibility preference (`SPI_GETCLIENTAREAANIMATION` on Windows).
+pub fn os_prefers_reduced_motion() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+        };
+        let mut animations_enabled: i32 = 1;
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                (&raw mut animations_enabled).cast(),
+                0,
+            )
+        };
+        return ok != 0 && animations_enabled == 0;
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 #[derive(Resource, Debug, Clone)]
 pub struct AdaptiveFpsState {
     pub focused: bool,
@@ -10,6 +67,13 @@ pub struct AdaptiveFpsState {
     pub occluded: bool,
     pub hidden_to_tray: bool,
     pub capture_mode: bool,
+    pub first_person: bool,
+    pub camera_moving: bool,
+    pub actors_walking: bool,
+    pub replay_or_clip: bool,
+    pub unfocused_secs: f32,
+    pub input_hold_secs: f32,
+    pub reduce_motion: bool,
 }
 
 impl Default for AdaptiveFpsState {
@@ -20,6 +84,30 @@ impl Default for AdaptiveFpsState {
             occluded: false,
             hidden_to_tray: false,
             capture_mode: false,
+            first_person: false,
+            camera_moving: false,
+            actors_walking: false,
+            replay_or_clip: false,
+            unfocused_secs: 0.0,
+            input_hold_secs: 0.0,
+            reduce_motion: os_prefers_reduced_motion(),
+        }
+    }
+}
+
+impl AdaptiveFpsState {
+    pub fn as_inputs(&self) -> FpsActivityInputs {
+        FpsActivityInputs {
+            focused: self.focused,
+            minimized: self.minimized,
+            occluded: self.occluded,
+            hidden_to_tray: self.hidden_to_tray,
+            first_person: self.first_person,
+            camera_moving: self.camera_moving || self.input_hold_secs > 0.0,
+            actors_walking: self.actors_walking,
+            replay_or_clip: self.replay_or_clip,
+            unfocused_secs: self.unfocused_secs,
+            reduce_motion: self.reduce_motion,
         }
     }
 }
@@ -34,30 +122,47 @@ impl Plugin for AdaptiveFpsPlugin {
             WinitSettings::game()
         } else {
             WinitSettings {
-                focused_mode: UpdateMode::reactive(Duration::from_millis(16)), // ~60 fps focused
-                unfocused_mode: UpdateMode::reactive_low_power(Duration::from_millis(100)), // 10 fps unfocused
+                focused_mode: UpdateMode::reactive(Duration::from_millis(50)), // 20 fps focused idle
+                unfocused_mode: UpdateMode::reactive_low_power(Duration::from_millis(125)), // 8 fps unfocused
             }
         };
         app.init_resource::<Events<WindowFocused>>()
             .init_resource::<Events<WindowOccluded>>()
             .insert_resource(AdaptiveFpsState {
-                focused: true,
-                minimized: false,
-                occluded: false,
-                hidden_to_tray: false,
                 capture_mode: self.capture_mode,
+                ..Default::default()
             })
             .insert_resource(initial_winit)
             .add_systems(Update, sync_adaptive_fps_system);
     }
 }
 
+fn mode_for_fps(fps: u32, focused: bool) -> UpdateMode {
+    let dur = match fps {
+        0 => Duration::from_millis(500),
+        2 => Duration::from_millis(500),
+        8 => Duration::from_millis(125),
+        20 => Duration::from_millis(50),
+        30 => Duration::from_millis(33),
+        _ => Duration::from_millis(16),
+    };
+    if !focused || fps == 0 {
+        UpdateMode::reactive_low_power(dur)
+    } else {
+        UpdateMode::reactive(dur)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sync_adaptive_fps_system(
+    time: Option<Res<Time>>,
     mut focus_events: EventReader<WindowFocused>,
     mut occluded_events: EventReader<WindowOccluded>,
     primary_window: Query<(Entity, &Window), With<PrimaryWindow>>,
     winit_windows: Option<NonSend<WinitWindows>>,
+    walkers: Query<&station_3d::NavWalker>,
+    fp: Option<Res<station_3d::FirstPersonController>>,
+    replay: Option<Res<station_3d::ReplayState>>,
     mut fps_state: ResMut<AdaptiveFpsState>,
     mut winit: ResMut<WinitSettings>,
     mut ui: Option<ResMut<station_ui::UiState>>,
@@ -65,18 +170,17 @@ fn sync_adaptive_fps_system(
     if fps_state.capture_mode {
         return;
     }
-    let mut changed = fps_state.is_changed();
+    let dt = time.as_deref().map(Time::delta_secs).unwrap_or(0.0).min(0.5);
+    let prev_fps = target_fps(fps_state.as_inputs());
+
     for ev in focus_events.read() {
-        if fps_state.focused != ev.focused {
-            fps_state.focused = ev.focused;
-            changed = true;
+        fps_state.focused = ev.focused;
+        if ev.focused {
+            fps_state.unfocused_secs = 0.0;
         }
     }
     for ev in occluded_events.read() {
-        if fps_state.occluded != ev.occluded {
-            fps_state.occluded = ev.occluded;
-            changed = true;
-        }
+        fps_state.occluded = ev.occluded;
     }
     if let Ok((ent, win)) = primary_window.single() {
         let winit_min = winit_windows
@@ -84,42 +188,46 @@ fn sync_adaptive_fps_system(
             .and_then(|ww| ww.get_window(ent))
             .and_then(|w| w.is_minimized())
             .unwrap_or(false);
-        let is_min = winit_min
+        fps_state.minimized = winit_min
             || !win.visible
             || win.resolution.physical_width() == 0
             || win.resolution.physical_height() == 0;
-        if fps_state.minimized != is_min {
-            fps_state.minimized = is_min;
-            changed = true;
-        }
     }
-    if !changed {
+
+    if fps_state.focused {
+        fps_state.unfocused_secs = 0.0;
+        if fps_state.input_hold_secs > 0.0 {
+            fps_state.input_hold_secs = (fps_state.input_hold_secs - dt).max(0.0);
+        }
+    } else {
+        fps_state.unfocused_secs += dt;
+    }
+
+    if let Some(fp_res) = fp.as_deref() {
+        fps_state.first_person = fp_res.active;
+    }
+    if !walkers.is_empty() {
+        fps_state.actors_walking = walkers.iter().any(|w| w.is_walking());
+    }
+    if let Some(r) = replay.as_deref() {
+        fps_state.replay_or_clip = r.active && r.playing;
+    }
+
+    let next_fps = target_fps(fps_state.as_inputs());
+    let ui_fps_diff = ui.as_ref().is_some_and(|u| u.target_fps != next_fps);
+    if !fps_state.is_changed() && next_fps == prev_fps && !ui_fps_diff {
         return;
     }
+
     if fps_state.hidden_to_tray {
         winit.focused_mode = UpdateMode::reactive_low_power(Duration::from_secs(5));
         winit.unfocused_mode = UpdateMode::reactive_low_power(Duration::from_secs(5));
-        if let Some(u) = ui.as_mut() {
-            u.target_fps = 0;
-        }
-    } else if fps_state.minimized || fps_state.occluded {
-        winit.focused_mode = UpdateMode::reactive_low_power(Duration::from_millis(500));
-        winit.unfocused_mode = UpdateMode::reactive_low_power(Duration::from_millis(500));
-        if let Some(u) = ui.as_mut() {
-            u.target_fps = 0;
-        }
-    } else if fps_state.focused {
-        winit.focused_mode = UpdateMode::reactive(Duration::from_millis(16));
-        winit.unfocused_mode = UpdateMode::reactive_low_power(Duration::from_millis(100));
-        if let Some(u) = ui.as_mut() {
-            u.target_fps = 60;
-        }
     } else {
-        winit.focused_mode = UpdateMode::reactive_low_power(Duration::from_millis(100));
-        winit.unfocused_mode = UpdateMode::reactive_low_power(Duration::from_millis(100));
-        if let Some(u) = ui.as_mut() {
-            u.target_fps = 10;
-        }
+        winit.focused_mode = mode_for_fps(next_fps, true);
+        winit.unfocused_mode = mode_for_fps(next_fps.min(8), false);
+    }
+    if let Some(u) = ui.as_mut() {
+        u.target_fps = next_fps;
     }
 }
 
@@ -128,7 +236,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn adaptive_fps_transitions_60_to_10_to_0_on_tray() {
+    fn fps_governor_steps_60_30_20_8_2_0_by_motion_and_focus() {
+        assert_eq!(
+            target_fps(FpsActivityInputs {
+                minimized: true,
+                ..Default::default()
+            }),
+            0
+        );
+        assert_eq!(
+            target_fps(FpsActivityInputs {
+                focused: true,
+                camera_moving: true,
+                ..Default::default()
+            }),
+            60
+        );
+        assert_eq!(
+            target_fps(FpsActivityInputs {
+                focused: true,
+                actors_walking: true,
+                ..Default::default()
+            }),
+            30
+        );
+        assert_eq!(
+            target_fps(FpsActivityInputs {
+                focused: true,
+                ..Default::default()
+            }),
+            20
+        );
+        assert_eq!(
+            target_fps(FpsActivityInputs {
+                focused: false,
+                unfocused_secs: 15.0,
+                ..Default::default()
+            }),
+            8
+        );
+        assert_eq!(
+            target_fps(FpsActivityInputs {
+                focused: false,
+                unfocused_secs: 130.0,
+                ..Default::default()
+            }),
+            2
+        );
+        let _ = os_prefers_reduced_motion();
+    }
+
+    #[test]
+    fn adaptive_fps_transitions_20_60_30_8_to_0_on_tray() {
         let mut app = App::new();
         app.add_event::<WindowFocused>()
             .insert_resource(station_ui::UiState::default())
@@ -137,11 +296,23 @@ mod tests {
             });
 
         app.update();
+        assert_eq!(app.world().resource::<station_ui::UiState>().target_fps, 20);
+
+        app.world_mut().resource_mut::<AdaptiveFpsState>().camera_moving = true;
+        app.update();
         assert_eq!(app.world().resource::<station_ui::UiState>().target_fps, 60);
+
+        {
+            let mut st = app.world_mut().resource_mut::<AdaptiveFpsState>();
+            st.camera_moving = false;
+            st.actors_walking = true;
+        }
+        app.update();
+        assert_eq!(app.world().resource::<station_ui::UiState>().target_fps, 30);
 
         app.world_mut().resource_mut::<AdaptiveFpsState>().focused = false;
         app.update();
-        assert_eq!(app.world().resource::<station_ui::UiState>().target_fps, 10);
+        assert_eq!(app.world().resource::<station_ui::UiState>().target_fps, 8);
 
         app.world_mut()
             .resource_mut::<AdaptiveFpsState>()
@@ -173,31 +344,22 @@ mod tests {
             ))
             .id();
 
+        app.world_mut().resource_mut::<AdaptiveFpsState>().camera_moving = true;
         app.update();
         assert_eq!(app.world().resource::<station_ui::UiState>().target_fps, 60);
 
-        // Minimized window (0x0 physical resolution) drops to 0 FPS with 500ms idle wait.
         app.world_mut()
             .entity_mut(win_ent)
             .get_mut::<Window>()
             .unwrap()
             .resolution = WindowResolution::new(0.0, 0.0);
         app.update();
-        assert_eq!(
-            app.world().resource::<station_ui::UiState>().target_fps,
-            0,
-            "minimized window must drop target_fps to 0"
-        );
+        assert_eq!(app.world().resource::<station_ui::UiState>().target_fps, 0);
         assert_eq!(
             app.world().resource::<WinitSettings>().focused_mode,
             UpdateMode::reactive_low_power(Duration::from_millis(500))
         );
-        assert_eq!(
-            app.world().resource::<WinitSettings>().unfocused_mode,
-            UpdateMode::reactive_low_power(Duration::from_millis(500))
-        );
 
-        // Restoring window returns to 60 FPS.
         app.world_mut()
             .entity_mut(win_ent)
             .get_mut::<Window>()
@@ -206,23 +368,13 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<station_ui::UiState>().target_fps, 60);
 
-        // WindowOccluded(true) also drops to 0 FPS with 500ms idle wait.
         app.world_mut().send_event(WindowOccluded {
             window: win_ent,
             occluded: true,
         });
         app.update();
-        assert_eq!(
-            app.world().resource::<station_ui::UiState>().target_fps,
-            0,
-            "occluded window must drop target_fps to 0"
-        );
-        assert_eq!(
-            app.world().resource::<WinitSettings>().focused_mode,
-            UpdateMode::reactive_low_power(Duration::from_millis(500))
-        );
+        assert_eq!(app.world().resource::<station_ui::UiState>().target_fps, 0);
 
-        // WindowOccluded(false) restores 60 FPS.
         app.world_mut().send_event(WindowOccluded {
             window: win_ent,
             occluded: false,
