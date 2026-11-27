@@ -59,6 +59,15 @@ pub struct Cli {
     #[arg(long)]
     pub panel: bool,
 
+    #[arg(long)]
+    pub lan: bool,
+
+    #[arg(long)]
+    pub tunnel: bool,
+
+    #[arg(long)]
+    pub no_open: bool,
+
     #[arg(long, hide = true)]
     pub gui_worker: bool,
 
@@ -99,6 +108,15 @@ pub enum Command {
         lan: bool,
     },
     Doctor,
+    Hooks {
+        #[arg(default_value = "install")]
+        action: String,
+        #[arg(long, default_value = "claude")]
+        agent: String,
+        #[arg(long)]
+        settings: Option<PathBuf>,
+    },
+    ResetPin,
 }
 
 #[cfg(test)]
@@ -190,5 +208,19 @@ mod tests {
         let panel = Cli::try_parse_from(["agents-station", "--panel", "--lang", "vi"]).unwrap();
         assert!(panel.panel);
         assert_eq!(panel.lang.as_deref(), Some("vi"));
+    }
+
+    #[test]
+    fn cli_parses_lan_tunnel_no_open_hooks_and_reset_pin() {
+        let net = Cli::try_parse_from(["agents-station", "--lan", "--tunnel", "--no-open"]).unwrap();
+        assert!(net.lan);
+        assert!(net.tunnel);
+        assert!(net.no_open);
+
+        let hk = Cli::try_parse_from(["agents-station", "hooks", "install", "--agent", "codex"]).unwrap();
+        assert!(matches!(hk.command, Some(Command::Hooks { ref action, ref agent, .. }) if action == "install" && agent == "codex"));
+
+        let rp = Cli::try_parse_from(["agents-station", "reset-pin"]).unwrap();
+        assert!(matches!(rp.command, Some(Command::ResetPin)));
     }
 }

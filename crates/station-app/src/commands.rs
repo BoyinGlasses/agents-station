@@ -90,10 +90,17 @@ async fn run_cli_async(cli: &Cli, harnesses: Option<Arc<dyn HarnessApi>>) -> Res
 
     match &cli.command {
         Some(Command::Serve { lan }) => {
-            let host = if *lan { "0.0.0.0" } else { cli.host.as_str() };
+            let bind_lan = *lan || cli.lan;
+            let host = if bind_lan { "0.0.0.0" } else { cli.host.as_str() };
             let state = Arc::new(AppState::new(data_dir, harnesses)?);
             let handle = start_http_server(state.clone(), host, cli.port).await?;
             println!("Agents Station server listening on http://{}", handle.addr);
+            if cli.tunnel {
+                let snap = state.tunnel.start(state.clone()).await;
+                if let Some(url) = snap.url {
+                    println!("Cloudflare quick tunnel: {url}");
+                }
+            }
 
             let _ = tokio::signal::ctrl_c().await;
             let _ = handle.shutdown.send(true);
@@ -197,6 +204,55 @@ async fn run_cli_async(cli: &Cli, harnesses: Option<Arc<dyn HarnessApi>>) -> Res
                 let hooked = is_agent_hooked(agent, None, cli.port);
                 println!("  {agent:<12} hooks: {}", if hooked { "ok" } else { "missing" });
             }
+            Ok(())
+        }
+        Some(Command::Hooks { action, agent, settings }) => {
+            match action.as_str() {
+                "install" => {
+                    let rep = install_agent_hooks_with_data_dir(
+                        agent,
+                        settings.as_deref(),
+                        Some(&data_dir),
+                        &bin_path,
+                        cli.port,
+                    )?;
+                    println!(
+                        "{}: installed {} hook(s) in {}",
+                        rep.agent,
+                        rep.added,
+                        rep.settings_path.display()
+                    );
+                }
+                "uninstall" | "remove" => {
+                    let removed = uninstall_agent_hooks_with_data_dir(
+                        agent,
+                        settings.as_deref(),
+                        Some(&data_dir),
+                        cli.port,
+                    )?;
+                    println!(
+                        "{}: {}",
+                        agent,
+                        if removed {
+                            "hooks removed"
+                        } else {
+                            "no Agents Station hooks found"
+                        }
+                    );
+                }
+                _ => {
+                    for a in ["claude", "codex", "opencode", "zcode", "antigravity"] {
+                        let hooked = is_agent_hooked(a, None, cli.port);
+                        println!("  {a:<12} {}", if hooked { "installed" } else { "missing" });
+                    }
+                }
+            }
+            Ok(())
+        }
+        Some(Command::ResetPin) => {
+            let auth = station_core::auth::AuthStore::load_or_init(&data_dir)?;
+            let pin = auth.regenerate_pin()?;
+            println!("New pairing PIN: {pin}");
             Ok(())
         }
         None | Some(Command::Gui) => Ok(()),

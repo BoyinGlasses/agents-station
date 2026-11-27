@@ -526,8 +526,13 @@ fn start_parent_http_if_needed(cli: &cli::Cli) -> Option<ParentHttpGuard> {
     };
     let state = Arc::new(state);
     let state_guard = state.clone();
-    let host = cli.host.clone();
+    let host = if cli.lan {
+        "0.0.0.0".to_owned()
+    } else {
+        cli.host.clone()
+    };
     let port = cli.port;
+    let start_tunnel = cli.tunnel;
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
 
@@ -545,6 +550,12 @@ fn start_parent_http_if_needed(cli: &cli::Cli) -> Option<ParentHttpGuard> {
             rt.block_on(async move {
                 match station_core::http::start_http_server(state.clone(), &host, port).await {
                     Ok(handle) => {
+                        if start_tunnel {
+                            let st = state.clone();
+                            tokio::spawn(async move {
+                                let _ = st.tunnel.start(st.clone()).await;
+                            });
+                        }
                         let _ = ready_tx.send(true);
                         while !*shutdown_rx.borrow() {
                             if shutdown_rx.changed().await.is_err() {
@@ -625,7 +636,9 @@ fn run_tray_parent(cli: &cli::Cli) -> anyhow::Result<()> {
         Err(_) => None,
     };
 
-    daemon.spawn_initial_worker();
+    if !cli.no_open {
+        daemon.spawn_initial_worker();
+    }
     daemon.run_message_loop();
 
     stop_listener.store(true, Ordering::Relaxed);
