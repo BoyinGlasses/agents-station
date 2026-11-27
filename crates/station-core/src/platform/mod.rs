@@ -9,6 +9,55 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatteryStatus {
+    pub pct: u8,
+    pub charging: bool,
+    #[serde(rename = "ac")]
+    pub ac_online: bool,
+}
+
+pub fn parse_win32_power_status(
+    ac_line_status: u8,
+    battery_flag: u8,
+    battery_life_percent: u8,
+) -> Option<BatteryStatus> {
+    if (battery_flag & 128) != 0 || battery_life_percent == 255 {
+        return None;
+    }
+    Some(BatteryStatus {
+        pct: battery_life_percent.min(100),
+        charging: (battery_flag & 8) != 0,
+        ac_online: ac_line_status == 1,
+    })
+}
+
+pub fn compute_cpu_load_delta(
+    prev: &mut Option<(u64, u64, u64)>,
+    idle: u64,
+    kernel: u64,
+    user: u64,
+) -> f32 {
+    let cur = (idle, kernel, user);
+    let pct = match *prev {
+        Some((p_idle, p_kernel, p_user)) => {
+            let d_idle = idle.saturating_sub(p_idle);
+            let d_kernel = kernel.saturating_sub(p_kernel);
+            let d_user = user.saturating_sub(p_user);
+            let total = d_kernel.saturating_add(d_user);
+            if total == 0 {
+                0.0
+            } else {
+                let busy = total.saturating_sub(d_idle);
+                ((busy as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32
+            }
+        }
+        None => 0.0,
+    };
+    *prev = Some(cur);
+    pct
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcRow {
     pub pid: u32,
@@ -101,6 +150,15 @@ pub trait Platform: Send + Sync {
     fn listeners(&self) -> HashMap<u32, HashSet<u16>>;
     fn established(&self) -> HashMap<u16, u32>;
     fn idle_seconds(&self) -> Option<f64>;
+    fn battery(&self) -> Option<BatteryStatus> {
+        None
+    }
+    fn cpu_load_pct(&self) -> Option<f32> {
+        None
+    }
+    fn cwds(&self, _pids: &[u32]) -> HashMap<u32, String> {
+        HashMap::new()
+    }
     fn folder_bytes(&self, path: &Path) -> u64 {
         folder_bytes_walk(path)
     }

@@ -1,23 +1,27 @@
-use super::{DiskStats, MemStats, Platform, ProcRow, ProcSnapshot, kids_of};
+use super::{
+    BatteryStatus, DiskStats, MemStats, Platform, ProcRow, ProcSnapshot, compute_cpu_load_delta,
+    kids_of, parse_win32_power_status,
+};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
     MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::SystemInformation::{
     GetTickCount, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-    TerminateProcess,
+    GetExitCodeProcess, GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE, TerminateProcess,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
@@ -29,6 +33,7 @@ const CACHE_TTL: Duration = Duration::from_secs(2);
 struct CachedReading {
     at: Instant,
     procs: HashMap<u32, ProcRow>,
+    cwds: HashMap<u32, String>,
     listeners: HashMap<u32, HashSet<u16>>,
     established: HashMap<u16, u32>,
 }
@@ -36,28 +41,77 @@ struct CachedReading {
 struct Win32Inner {
     sys: System,
     cached: Option<CachedReading>,
+    prev_cpu_times: Option<(u64, u64, u64)>,
+    last_cpu_pct: f32,
 }
 
 pub struct Win32Platform {
     inner: Mutex<Win32Inner>,
 }
 
+fn filetime_u64(ft: FILETIME) -> u64 {
+    ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
+}
+
+pub fn read_battery_status() -> Option<BatteryStatus> {
+    let mut sps: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    // SAFETY: valid zeroed SYSTEM_POWER_STATUS passed to GetSystemPowerStatus.
+    let ok = unsafe { GetSystemPowerStatus(&mut sps) };
+    if ok == 0 {
+        return None;
+    }
+    parse_win32_power_status(sps.ACLineStatus, sps.BatteryFlag, sps.BatteryLifePercent)
+}
+
+pub fn sample_cpu_load_pct(prev: &mut Option<(u64, u64, u64)>) -> f32 {
+    let mut idle: FILETIME = unsafe { std::mem::zeroed() };
+    let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
+    let mut user: FILETIME = unsafe { std::mem::zeroed() };
+    // SAFETY: valid pointers to FILETIME structs passed to GetSystemTimes.
+    let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    if ok == 0 {
+        return 0.0;
+    }
+    compute_cpu_load_delta(
+        prev,
+        filetime_u64(idle),
+        filetime_u64(kernel),
+        filetime_u64(user),
+    )
+}
+
 impl Win32Platform {
     pub fn new() -> Self {
+        let mut prev_cpu = None;
+        let _ = sample_cpu_load_pct(&mut prev_cpu);
         Self {
             inner: Mutex::new(Win32Inner {
                 sys: System::new(),
                 cached: None,
+                prev_cpu_times: prev_cpu,
+                last_cpu_pct: 0.0,
             }),
         }
     }
 
-    fn refresh_if_stale(&self) -> (HashMap<u32, ProcRow>, HashMap<u32, HashSet<u16>>, HashMap<u16, u32>) {
+    fn refresh_if_stale(
+        &self,
+    ) -> (
+        HashMap<u32, ProcRow>,
+        HashMap<u32, String>,
+        HashMap<u32, HashSet<u16>>,
+        HashMap<u16, u32>,
+    ) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = &guard.cached
             && c.at.elapsed() < CACHE_TTL
         {
-            return (c.procs.clone(), c.listeners.clone(), c.established.clone());
+            return (
+                c.procs.clone(),
+                c.cwds.clone(),
+                c.listeners.clone(),
+                c.established.clone(),
+            );
         }
 
         guard.sys.refresh_processes_specifics(
@@ -67,7 +121,8 @@ impl Win32Platform {
                 .with_memory()
                 .with_cpu()
                 .with_cmd(UpdateKind::OnlyIfNotSet)
-                .with_exe(UpdateKind::OnlyIfNotSet),
+                .with_exe(UpdateKind::OnlyIfNotSet)
+                .with_cwd(UpdateKind::OnlyIfNotSet),
         );
 
         let now_sec = SystemTime::now()
@@ -76,6 +131,7 @@ impl Win32Platform {
             .unwrap_or(0);
 
         let mut procs = HashMap::with_capacity(guard.sys.processes().len());
+        let mut cwds = HashMap::new();
         for (pid_obj, proc_) in guard.sys.processes() {
             let pid = pid_obj.as_u32();
             let ppid = proc_.parent().map(|p| p.as_u32()).unwrap_or(0);
@@ -100,6 +156,12 @@ impl Win32Platform {
                     .collect::<Vec<_>>()
                     .join(" ")
             };
+            if let Some(cwd) = proc_.cwd() {
+                let s = cwd.to_string_lossy().into_owned();
+                if !s.is_empty() {
+                    cwds.insert(pid, s);
+                }
+            }
             procs.insert(
                 pid,
                 ProcRow {
@@ -123,10 +185,11 @@ impl Win32Platform {
         guard.cached = Some(CachedReading {
             at: Instant::now(),
             procs: procs.clone(),
+            cwds: cwds.clone(),
             listeners: listeners.clone(),
             established: established.clone(),
         });
-        (procs, listeners, established)
+        (procs, cwds, listeners, established)
     }
 }
 
@@ -278,13 +341,40 @@ impl Platform for Win32Platform {
     }
 
     fn processes(&self) -> ProcSnapshot {
-        let (procs, _, _) = self.refresh_if_stale();
+        let (procs, _, _, _) = self.refresh_if_stale();
         let kids = kids_of(&procs);
         ProcSnapshot { procs, kids }
     }
 
     fn lite_procs(&self) -> HashMap<u32, ProcRow> {
         self.refresh_if_stale().0
+    }
+
+    fn cwds(&self, pids: &[u32]) -> HashMap<u32, String> {
+        let (_, cwds, _, _) = self.refresh_if_stale();
+        let mut out = HashMap::new();
+        for pid in pids {
+            if let Some(dir) = cwds.get(pid) {
+                out.insert(*pid, dir.clone());
+            }
+        }
+        out
+    }
+
+    fn battery(&self) -> Option<BatteryStatus> {
+        read_battery_status()
+    }
+
+    fn cpu_load_pct(&self) -> Option<f32> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let had_prev = guard.prev_cpu_times.is_some();
+        let mut prev = guard.prev_cpu_times;
+        let pct = sample_cpu_load_pct(&mut prev);
+        guard.prev_cpu_times = prev;
+        if had_prev {
+            guard.last_cpu_pct = pct;
+        }
+        Some(guard.last_cpu_pct)
     }
 
     fn memory(&self) -> MemStats {
@@ -461,5 +551,18 @@ mod tests {
         let alive = plat.is_pid_alive(pid);
         drop(child);
         assert!(!alive, "exited zombie PID {pid} must not be reported alive");
+    }
+
+    #[test]
+    fn desktop_battery_flag_128_or_255_pct_returns_none() {
+        assert_eq!(parse_win32_power_status(1, 128, 255), None);
+        assert_eq!(
+            parse_win32_power_status(0, 8, 17),
+            Some(BatteryStatus {
+                pct: 17,
+                charging: true,
+                ac_online: false,
+            })
+        );
     }
 }
