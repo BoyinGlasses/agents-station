@@ -3,10 +3,9 @@ use crate::chibi::{
 };
 use crate::chibi_meshes::{ChibiMeshCache, HairStyle};
 use crate::chibi_props::{ActivePropEntity, PropKind, set_active_prop};
-use crate::entrance::LIFT_FRONT;
 use crate::layout::LayoutSpec;
 use crate::nav::{NavGraph, StationKind};
-use crate::palette::{WorldPalette, spawn_box};
+use crate::palette::WorldPalette;
 use crate::people::{ChibiScale, LiveSessionWorker, NavWalker};
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -144,26 +143,6 @@ fn spawn_staff_npc(
     ent
 }
 
-/// Spawns the lift-side HR attendance fingerprint terminal (`hr.js:281-294`) using shared `WorldPalette`.
-fn spawn_attendance_terminal(
-    commands: &mut Commands,
-    palette: &mut WorldPalette,
-    materials: &mut Assets<StandardMaterial>,
-    door_z: f32,
-) {
-    let x = LIFT_FRONT;
-    let z = door_z + 0.98;
-    let dark = palette.mat(materials, "#1B1F26", 0.4, 0.1);
-    let screen = palette.emissive(materials, "#5EA8DC", 0.9);
-    let pad = palette.emissive(materials, "#3BAA6A", 1.1);
-    let plate = palette.mat(materials, "#B8912F", 0.35, 0.6);
-
-    spawn_box(commands, palette, dark, Vec3::new(x + 0.025, 1.24, z), Vec3::new(0.05, 0.22, 0.13));
-    spawn_box(commands, palette, screen, Vec3::new(x + 0.052, 1.285, z), Vec3::new(0.008, 0.079, 0.105));
-    spawn_box(commands, palette, pad, Vec3::new(x + 0.052, 1.185, z), Vec3::new(0.008, 0.035, 0.05));
-    spawn_box(commands, palette, plate, Vec3::new(x + 0.008, 0.92, z), Vec3::new(0.008, 0.08, 0.16));
-}
-
 /// Spawns the full office staff NPC cast (`Director`, `HR`, `Accountant`, `Receptionist`,
 /// `Cleaner`, `ShopeeCourier`, `Guard`, `Intern`, `FarewellGuest`) with zero pre-spawned hidden props.
 pub fn spawn_office_staff_cast(
@@ -177,7 +156,7 @@ pub fn spawn_office_staff_cast(
     let pro = spec.layout.is_pro();
 
     if pro {
-        spawn_attendance_terminal(commands, palette, materials, spec.door_z);
+        // Note: `AttendanceTerminal` is spawned by `pro_floor::spawn_hr_and_accountant_workstations`.
 
         // 1. Director in walnut corner office (`director.js:55`)
         let mut dir_cfg = ChibiConfig::for_agent("npc", "Giám đốc", 10);
@@ -293,7 +272,7 @@ pub fn spawn_office_staff_cast(
     } else {
         Vec3::new(-6.75, 0.0, 4.2)
     };
-    spawn_staff_npc(
+    let cleaner_ent = spawn_staff_npc(
         commands,
         chibi_cache,
         palette,
@@ -307,6 +286,7 @@ pub fn spawn_office_staff_cast(
         WorkerAnim::Rest,
         2.9,
     );
+    commands.entity(cleaner_ent).insert(Visibility::Hidden);
 
     // 6. Shopee delivery courier (`staff.js:380`)
     let mut shp_cfg = ChibiConfig::for_agent("npc", "Shipper Shopee", 17);
@@ -322,7 +302,7 @@ pub fn spawn_office_staff_cast(
     } else {
         Vec3::new(-7.2, 0.0, spec.door_z)
     };
-    spawn_staff_npc(
+    let courier_ent = spawn_staff_npc(
         commands,
         chibi_cache,
         palette,
@@ -336,6 +316,7 @@ pub fn spawn_office_staff_cast(
         WorkerAnim::Rest,
         3.4,
     );
+    commands.entity(courier_ent).insert(Visibility::Hidden);
 
     // 7. Street / entrance security guard (`guard.js:127`)
     let mut grd_cfg = ChibiConfig::for_agent("npc", "Chú bảo vệ", 18);
@@ -425,7 +406,7 @@ pub fn spawn_office_staff_cast(
     fw_cfg.has_lanyard = true;
     fw_cfg.lanyard_color = "#2F6FB5";
     fw_cfg.look = look;
-    spawn_staff_npc(
+    let farewell_ent = spawn_staff_npc(
         commands,
         chibi_cache,
         palette,
@@ -439,6 +420,7 @@ pub fn spawn_office_staff_cast(
         WorkerAnim::Rest,
         5.2,
     );
+    commands.entity(farewell_ent).insert(Visibility::Hidden);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -504,13 +486,18 @@ pub fn step_staff_roles_system(
             npc.dwell_secs = (npc.dwell_secs - dt).max(0.0);
         }
 
-        // Prevent Intern / FarewellGuest from ever sharing a chair with an active LiveSessionWorker.
+        // Prevent Intern / FarewellGuest from ever sharing a chair with an active LiveSessionWorker,
+        // and keep FarewellGuest offstage (`Visibility::Hidden`) while Idle & not walking home.
         if let Some(desk_idx) = npc.home_desk {
             let desk_taken = live_workers_q.iter().any(|w| w.desk_index == desk_idx);
             let departed = npc.role == StaffRole::FarewellGuest
                 && state.farewell_stage == FarewellStage::Leaving
                 && npc.round_step == 2;
-            if desk_taken && !npc.active_job && !walker.is_walking() {
+            let farewell_offstage = npc.role == StaffRole::FarewellGuest
+                && state.farewell_stage == FarewellStage::Idle
+                && !walker.is_walking()
+                && !npc.active_job;
+            if (desk_taken && !npc.active_job && !walker.is_walking()) || farewell_offstage {
                 *vis = Visibility::Hidden;
                 sync_lazy_prop(&mut commands, cache, pal, mats, ent, active_prop, None);
                 continue;
@@ -714,7 +701,8 @@ pub fn step_staff_roles_system(
             }
 
             StaffRole::Cleaner => {
-                let clean_due = !state.cleaner_round_done && (1110..1170).contains(&m);
+                let in_shift = (1140..1215).contains(&m); // 19:00–20:15 evening cleaning window
+                let clean_due = !state.cleaner_round_done && in_shift;
                 if !walker.is_walking() && npc.dwell_secs <= 0.0 {
                     if clean_due {
                         state.cleaner_round_done = true;
@@ -764,6 +752,11 @@ pub fn step_staff_roles_system(
                         }
                     }
                 }
+                *vis = if npc.active_job || walker.is_walking() || in_shift {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                };
             }
 
             StaffRole::ShopeeCourier => {
@@ -797,6 +790,11 @@ pub fn step_staff_roles_system(
                     );
                     npc.active_job = false;
                 }
+                *vis = if state.courier_parcel_active || npc.active_job || walker.is_walking() {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                };
             }
 
             StaffRole::Guard => {
@@ -1367,17 +1365,29 @@ mod tests {
             }
         }
 
-        // Clear live sessions -> Intern and FarewellGuest restore Visibility::Visible on their freed desks.
+        // Clear live sessions -> Intern becomes Visible; FarewellGuest remains offstage while Idle
+        // and becomes Visible once active (`Packing`) with desk 7 free. Cleaner & Courier stay Hidden off-shift.
         sync_live_workers_in_world(&mut world, &[], ChibiLook::Pixar);
         tick_staff(&mut world, &mut sched, 50);
         for (npc, vis) in world.query::<(&OfficeStaffNpc, &Visibility)>().iter(&world) {
-            if matches!(npc.role, StaffRole::Intern | StaffRole::FarewellGuest) {
-                assert_eq!(
-                    *vis,
-                    Visibility::Visible,
-                    "{:?} must become visible again once its desk is free",
-                    npc.role
-                );
+            match npc.role {
+                StaffRole::Intern => assert_eq!(*vis, Visibility::Visible),
+                StaffRole::FarewellGuest | StaffRole::Cleaner | StaffRole::ShopeeCourier => {
+                    assert_eq!(
+                        *vis,
+                        Visibility::Hidden,
+                        "{:?} must stay Hidden when inactive/offstage",
+                        npc.role
+                    );
+                }
+                _ => {}
+            }
+        }
+        world.resource_mut::<StaffCastState>().farewell_stage = FarewellStage::Packing;
+        tick_staff(&mut world, &mut sched, 50);
+        for (npc, vis) in world.query::<(&OfficeStaffNpc, &Visibility)>().iter(&world) {
+            if npc.role == StaffRole::FarewellGuest {
+                assert_eq!(*vis, Visibility::Visible);
             }
         }
     }

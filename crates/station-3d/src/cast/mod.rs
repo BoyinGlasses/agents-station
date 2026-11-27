@@ -86,6 +86,8 @@ pub struct CastEvents {
     pub ci_green: bool,
     /// True if any red CI occurred today (blocks pickleball unless forced).
     pub ci_red_today: bool,
+    /// True when host hardware reports a real battery (desktop PCs set false -> skip `EvSwap`).
+    pub battery_present: bool,
     /// Host laptop battery percentage (`< 20` triggers V-Green scooter `EvSwap`).
     pub battery_pct: u8,
     /// True when host laptop is plugged in / charging.
@@ -124,6 +126,7 @@ impl Default for CastEvents {
             release_tag: None,
             ci_green: false,
             ci_red_today: false,
+            battery_present: true,
             battery_pct: 85,
             battery_charging: false,
             bell_rung: false,
