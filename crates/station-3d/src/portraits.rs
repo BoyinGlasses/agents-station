@@ -49,7 +49,13 @@ enum PortraitJob {
     },
 }
 
+enum PortraitJobKind {
+    Headshot(String),
+    DuoCard(ChibiLook),
+}
+
 struct ActivePortraitStage {
+    kind: PortraitJobKind,
     roots: Vec<Entity>,
     frames_left: u8,
 }
@@ -58,6 +64,8 @@ struct ActivePortraitStage {
 pub struct PortraitStudio {
     pub headshots: HashMap<String, Handle<Image>>,
     pub cards: HashMap<ChibiLook, Handle<Image>>,
+    ready_headshots: HashSet<String>,
+    ready_cards: HashSet<ChibiLook>,
     queued_keys: HashSet<String>,
     pending: VecDeque<PortraitJob>,
     active: Option<ActivePortraitStage>,
@@ -126,8 +134,17 @@ impl PortraitStudio {
         self.cards.get(&look)
     }
 
+    pub fn is_headshot_ready(&self, key: &str) -> bool {
+        self.ready_headshots.contains(key)
+    }
+
+    pub fn is_card_ready(&self, look: ChibiLook) -> bool {
+        self.ready_cards.contains(&look)
+    }
+
     pub fn invalidate_headshots(&mut self) {
         self.headshots.clear();
+        self.ready_headshots.clear();
         self.queued_keys.clear();
     }
 
@@ -140,6 +157,8 @@ impl PortraitStudio {
         self.pending.clear();
         self.headshots.clear();
         self.cards.clear();
+        self.ready_headshots.clear();
+        self.ready_cards.clear();
         self.queued_keys.clear();
         for h in self.tracked_images.drain(..) {
             images.remove(&h);
@@ -177,6 +196,14 @@ pub fn step_portrait_studio_system(
             return;
         }
         let done = studio.active.take().unwrap();
+        match done.kind {
+            PortraitJobKind::Headshot(k) => {
+                studio.ready_headshots.insert(k);
+            }
+            PortraitJobKind::DuoCard(look) => {
+                studio.ready_cards.insert(look);
+            }
+        }
         for ent in done.roots {
             commands.entity(ent).try_despawn();
         }
@@ -226,7 +253,7 @@ pub fn step_portrait_studio_system(
     stage_roots.push(hemi);
     stage_roots.push(fill);
 
-    match job {
+    let stage_kind = match job {
         PortraitJob::Headshot {
             key,
             cfg,
@@ -281,6 +308,7 @@ pub fn step_portrait_studio_system(
                 ))
                 .id();
             stage_roots.push(cam);
+            PortraitJobKind::Headshot(key)
         }
         PortraitJob::DuoCard { look, handle } => {
             let spread = if look == ChibiLook::Toy { 0.42 * 1.28 } else { 0.42 };
@@ -359,8 +387,9 @@ pub fn step_portrait_studio_system(
                 ))
                 .id();
             stage_roots.push(cam);
+            PortraitJobKind::DuoCard(look)
         }
-    }
+    };
 
     let roots_clone = stage_roots.clone();
     commands.queue(move |world: &mut World| {
@@ -370,6 +399,7 @@ pub fn step_portrait_studio_system(
     });
 
     studio.active = Some(ActivePortraitStage {
+        kind: stage_kind,
         roots: stage_roots,
         frames_left: 2,
     });
