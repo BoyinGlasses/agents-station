@@ -5485,6 +5485,7 @@ name = "station-canvas2d"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "cosmic-text",
  "image",
  "qrcode",
@@ -5557,6 +5558,7 @@ dependencies = [
  "station-core",
  "station-launcher",
  "ttf-parser 0.25.1",
+ "unicode-normalization",
  "woff2-patched",
 ]
 
