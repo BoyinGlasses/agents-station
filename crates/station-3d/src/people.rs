@@ -823,18 +823,20 @@ pub fn sync_live_workers_and_screens(
         }
     }
 
-    // 6. Swap DeskScreen materials based on each desk's active session tool (or Off if vacant).
-    if let Some(off_mat) = screen_mats.by_kind.get(&ScreenKind::Off) {
-        for (ds, mut mat) in screens_q.iter_mut() {
-            let kind = scratch
-                .desk_screen_kinds
-                .get(&ds.desk_index)
-                .copied()
-                .unwrap_or(ScreenKind::Off);
-            let desired_mat = screen_mats.by_kind.get(&kind).unwrap_or(off_mat);
-            if mat.0 != *desired_mat {
-                mat.0 = desired_mat.clone();
-            }
+    // 6. Swap DeskScreen base + emissive textures in-place on per-desk materials (`screens.js:94-98`, zero shader rebuilds).
+    let off_img = screen_mats.images_by_kind.get(&ScreenKind::Off);
+    for (ds, mat_comp) in screens_q.iter_mut() {
+        let kind = scratch
+            .desk_screen_kinds
+            .get(&ds.desk_index)
+            .copied()
+            .unwrap_or(ScreenKind::Off);
+        if let Some(desired_img) = screen_mats.images_by_kind.get(&kind).or(off_img)
+            && let Some(mat) = materials.get_mut(&mat_comp.0)
+            && mat.base_color_texture.as_ref() != Some(desired_img)
+        {
+            mat.base_color_texture = Some(desired_img.clone());
+            mat.emissive_texture = Some(desired_img.clone());
         }
     }
 }
@@ -1287,14 +1289,21 @@ mod tests {
         sync_live_workers_in_world(&mut world, &[], ChibiLook::Pixar);
         let empty_entities = world.query_filtered::<Entity, With<WorldEntity>>().iter(&world).count();
         assert_eq!(world.query::<&LiveSessionWorker>().iter(&world).count(), 0);
-        let off_mat = world.resource::<ScreenMaterials>().by_kind[&ScreenKind::Off].clone();
-        assert!(
-            world
-                .query::<(&DeskScreen, &MeshMaterial3d<StandardMaterial>)>()
-                .iter(&world)
-                .all(|(_, m)| m.0 == off_mat),
-            "all desk screens must turn Off when 0 live sessions are active"
-        );
+        let off_img = world.resource::<ScreenMaterials>().images_by_kind[&ScreenKind::Off].clone();
+        let scr_handles: Vec<(usize, Handle<StandardMaterial>)> = world
+            .query::<(&DeskScreen, &MeshMaterial3d<StandardMaterial>)>()
+            .iter(&world)
+            .map(|(ds, m)| (ds.desk_index, m.0.clone()))
+            .collect();
+        {
+            let mats = world.resource::<Assets<StandardMaterial>>();
+            assert!(
+                scr_handles
+                    .iter()
+                    .all(|(_, h)| mats.get(h).unwrap().base_color_texture.as_ref() == Some(&off_img)),
+                "all desk screens must show Off texture when 0 live sessions are active"
+            );
+        }
 
         // 2. Sync with 1 live working session using bash -> spawns 1 LiveSessionWorker and swaps desk 0 screen to Term.
         let s1 = LiveWorkerSpec {
@@ -1310,15 +1319,21 @@ mod tests {
         };
         sync_live_workers_in_world(&mut world, std::slice::from_ref(&s1), ChibiLook::Pixar);
         assert_eq!(world.query::<&LiveSessionWorker>().iter(&world).count(), 1);
-        let term_mat = world.resource::<ScreenMaterials>().by_kind[&ScreenKind::Term].clone();
-        assert!(
-            world
-                .query::<(&DeskScreen, &MeshMaterial3d<StandardMaterial>)>()
-                .iter(&world)
-                .filter(|(ds, _)| ds.desk_index == 0)
-                .all(|(_, m)| m.0 == term_mat),
-            "desk 0 screens must switch to Term material for bash tool"
-        );
+        let term_img = world.resource::<ScreenMaterials>().images_by_kind[&ScreenKind::Term].clone();
+        {
+            let mats = world.resource::<Assets<StandardMaterial>>();
+            assert!(
+                scr_handles
+                    .iter()
+                    .filter(|(idx, _)| *idx == 0)
+                    .all(|(_, h)| {
+                        let mat = mats.get(h).unwrap();
+                        mat.base_color_texture.as_ref() == Some(&term_img)
+                            && mat.emissive_texture.as_ref() == Some(&term_img)
+                    }),
+                "desk 0 screens must switch to Term texture for bash tool without rebuilding materials"
+            );
+        }
 
         // 3. Clear all sessions -> despawns worker + children cleanly back to exact baseline entity count.
         sync_live_workers_in_world(&mut world, &[], ChibiLook::Pixar);

@@ -7,8 +7,10 @@ use crate::palette::{
 };
 use crate::people::{LiveSessionWorker, PreviewCastWorker};
 use crate::rooms::{PlantKind, spawn_typed_plant};
+use bevy::asset::RenderAssetUsages;
 use bevy::math::Affine2;
 use bevy::prelude::*;
+use bevy::render::mesh::{Indices, PrimitiveTopology};
 use station_canvas2d::FontEngine;
 use station_canvas2d::office_surfaces::{
     ALL_SCREEN_KINDS, ScreenKind, draw_blanket_plaid, draw_desk_screen, draw_framed_photo,
@@ -33,9 +35,17 @@ pub const BLANKET_COLORS: [&str; 6] = [
     "#F4C95D", "#F28FA8", "#F7A05A", "#9ED9A8", "#C7A6F2", "#7FD3D9",
 ];
 
-#[derive(Component, Debug, Clone, Copy)]
+/// Inactive task chair upholstery hex matching Oracle `desks.js:28`.
+pub const CHAIR_IDLE: &str = "#596170";
+
+#[derive(Component, Debug, Clone)]
 pub struct DeskSlot {
     pub index: usize,
+    pub base_pos: Vec3,
+    pub rot: Quat,
+    pub slam_until: f32,
+    pub uv_offset_y: f32,
+    pub emissive_intensity: f32,
 }
 
 #[derive(Component, Debug, Clone, Copy)]
@@ -49,18 +59,56 @@ pub struct DeskScreen {
     pub is_laptop: bool,
 }
 
+impl DeskScreen {
+    /// Maps `(tool, status, occupied)` -> `(ScreenKind, scroll_speed)` matching Oracle `screens.js:85-99`.
+    pub fn from_tool_and_status(tool: &str, status: &str, occupied: bool) -> (ScreenKind, f32) {
+        if !occupied {
+            return (ScreenKind::Off, 0.0);
+        }
+        let tool_opt = if tool.trim().is_empty() {
+            None
+        } else {
+            Some(tool)
+        };
+        let kind = screen_kind_for_session(status, tool_opt, tool_opt);
+        let speed = screen_scroll_speed(kind, status, occupied);
+        (kind, speed)
+    }
+}
+
+/// Returns vertical UV scroll speed for a desk monitor (`screens.js:99`: only when busy working).
+pub fn screen_scroll_speed(kind: ScreenKind, status: &str, occupied: bool) -> f32 {
+    if !occupied || !matches!(status, "work" | "working") {
+        return 0.0;
+    }
+    match kind {
+        ScreenKind::Term => 0.090,
+        ScreenKind::Web => 0.020,
+        ScreenKind::Read => 0.032,
+        ScreenKind::Chat => 0.038,
+        ScreenKind::Code => 0.045,
+        ScreenKind::Off | ScreenKind::Wait | ScreenKind::Sleep => 0.0,
+    }
+}
+
 #[derive(Component, Debug, Clone, Copy)]
 pub struct ChairBackPivot {
     pub desk_index: usize,
     pub angle_x: f32,
 }
 
-#[derive(Component, Debug, Clone, Copy)]
+#[derive(Component, Debug, Clone)]
 pub struct DeskKit {
     pub desk_index: usize,
     pub coat_root: Entity,
     pub bag_root: Entity,
+    pub chair_mat: Handle<StandardMaterial>,
+    pub coat_mat: Handle<StandardMaterial>,
+    pub bag_mat: Handle<StandardMaterial>,
     pub occupied: bool,
+    pub coat_hex: &'static str,
+    pub bag_hex: &'static str,
+    pub chair_hex: &'static str,
 }
 
 #[derive(Component, Debug, Clone, Copy)]
@@ -70,6 +118,7 @@ pub struct DeskBedding {
     pub blanket: Entity,
     pub folded: Entity,
     pub napping: bool,
+    pub folding: bool,
     pub progress: f32,
 }
 
@@ -89,6 +138,144 @@ pub struct DeskLampBulb {
 #[derive(Resource, Default)]
 pub struct ScreenMaterials {
     pub by_kind: HashMap<ScreenKind, Handle<StandardMaterial>>,
+    pub images_by_kind: HashMap<ScreenKind, Handle<Image>>,
+    pub per_desk: Vec<Handle<StandardMaterial>>,
+}
+
+/// Exact Oracle `people/bedding.js:8-28` arched nap blanket drape mesh (`(cols + 1) * (rows + 1)` vertices).
+pub fn build_nap_blanket_mesh(cols: usize, rows: usize) -> Mesh {
+    const PROF: [[f32; 2]; 8] = [
+        [0.12, 0.85],
+        [0.24, 0.81],
+        [0.36, 0.77],
+        [0.46, 0.745],
+        [0.53, 0.68],
+        [0.565, 0.55],
+        [0.575, 0.42],
+        [0.58, 0.31],
+    ];
+    let su = cols.max(2);
+    let sv = rows.max(2);
+    let mut arc_len = [0.0_f32; 8];
+    for i in 1..PROF.len() {
+        let dz = PROF[i][0] - PROF[i - 1][0];
+        let dy = PROF[i][1] - PROF[i - 1][1];
+        arc_len[i] = arc_len[i - 1] + dz.hypot(dy);
+    }
+    let total = arc_len[PROF.len() - 1];
+    let sample_at = |d: f32| -> (f32, f32) {
+        let mut i = 1usize;
+        while i < PROF.len() - 1 && arc_len[i] < d {
+            i += 1;
+        }
+        let span = (arc_len[i] - arc_len[i - 1]).max(1e-6);
+        let k = ((d - arc_len[i - 1]) / span).clamp(0.0, 1.0);
+        (
+            PROF[i - 1][0] + (PROF[i][0] - PROF[i - 1][0]) * k,
+            PROF[i - 1][1] + (PROF[i][1] - PROF[i - 1][1]) * k,
+        )
+    };
+
+    const W: f32 = 0.82;
+    let vcount = (su + 1) * (sv + 1);
+    let mut positions = Vec::with_capacity(vcount);
+    let mut uvs = Vec::with_capacity(vcount);
+    let mut indices = Vec::with_capacity(su * sv * 6);
+
+    for j in 0..=sv {
+        let v = j as f32 / sv as f32;
+        let (z, y) = sample_at(v * total);
+        let lap = ((0.55 - (v - 0.35).abs()) / 0.35).clamp(0.0, 1.0);
+        for i in 0..=su {
+            let u_frac = i as f32 / su as f32;
+            let u = u_frac * 2.0 - 1.0;
+            let a = u.abs();
+            let fall = if a > 0.42 {
+                ((a - 0.42) / 0.58).powf(1.6)
+            } else {
+                0.0
+            } * (0.06 + 0.22 * lap);
+            let fold = 0.011 * (v * 21.0 + u * 2.4).sin() * (1.0 - a * 0.4)
+                + 0.008 * (u * 9.0 + v * 5.0).sin();
+            positions.push([
+                u * (W * 0.5) * (1.0 - 0.06 * fall),
+                y - fall + fold,
+                z - fall * 0.18,
+            ]);
+            uvs.push([u_frac, 1.0 - v]);
+        }
+    }
+    for j in 0..sv {
+        for i in 0..su {
+            let a = (j * (su + 1) + i) as u32;
+            let b = a + (su + 1) as u32;
+            indices.extend_from_slice(&[a, b, a + 1, b, b + 1, a + 1]);
+        }
+    }
+
+    let mut acc = vec![Vec3::ZERO; vcount];
+    for tri in indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        let p0 = Vec3::from_array(positions[i0]);
+        let p1 = Vec3::from_array(positions[i1]);
+        let p2 = Vec3::from_array(positions[i2]);
+        let fnrm = (p1 - p0).cross(p2 - p0);
+        acc[i0] += fnrm;
+        acc[i1] += fnrm;
+        acc[i2] += fnrm;
+    }
+    let normals: Vec<[f32; 3]> = acc
+        .into_iter()
+        .map(|n| n.normalize_or(Vec3::Y).to_array())
+        .collect();
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// Evaluates the exact Oracle `room-update.js:133-145` `1.75 s` 4-stage fold-to-drawer trajectory
+/// `(translation, scale, rotation)` for the folded blanket parcel (`chair_root` local space).
+pub fn fold_blanket_stage(progress: f32) -> (Vec3, Vec3, Quat) {
+    let t = progress.clamp(0.0, 1.75);
+    let smooth = |k: f32| {
+        let c = k.clamp(0.0, 1.0);
+        c * c * (3.0 - 2.0 * c)
+    };
+    if t < 0.35 {
+        let k = smooth(t / 0.35);
+        (Vec3::new(0.0, 0.72, 0.20), Vec3::splat(k.max(0.01)), Quat::IDENTITY)
+    } else if t < 0.95 {
+        let k = smooth((t - 0.35) / 0.60);
+        (
+            Vec3::new(
+                -0.42 * k,
+                0.72 + 0.14 * k + 0.25 * (k * PI).sin(),
+                0.20 + 0.62 * k,
+            ),
+            Vec3::ONE,
+            Quat::from_rotation_y(0.5 * k),
+        )
+    } else if t < 1.40 {
+        (
+            Vec3::new(-0.42, 0.86, 0.82),
+            Vec3::ONE,
+            Quat::from_rotation_y(0.5),
+        )
+    } else {
+        let k = smooth((t - 1.40) / 0.35);
+        (
+            Vec3::new(-0.42, 0.86 - 0.30 * k, 0.82),
+            Vec3::splat((1.0 - k).max(0.01)),
+            Quat::from_rotation_y(0.5),
+        )
+    }
 }
 
 /// Returns the 0..=4 desk mess level for `dirty` uncommitted git files (`desks.js:178`).
@@ -119,22 +306,70 @@ pub fn sync_desk_mess(
     }
 }
 
-/// Toggles worker coat (on chair back) and backpack (beside desk) visibility (`desks.js:67-72`).
-pub fn sync_kit(kit: &mut DeskKit, occupied: bool, vis_q: &mut Query<&mut Visibility>) {
-    if kit.occupied == occupied {
-        return;
+const PILLOW_SCALE: Vec3 = Vec3::new(0.42, 0.24, 0.16);
+const FOLDED_SCALE: Vec3 = Vec3::new(0.36, 0.12, 0.28);
+
+fn session_seed(session_id: &str, desk_index: usize) -> usize {
+    session_id
+        .bytes()
+        .fold(desk_index, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize))
+}
+
+fn worker_kit_colors(agent: &str, seed: usize) -> (&'static str, &'static str, &'static str) {
+    let cfg = crate::chibi::ChibiConfig::for_agent(agent, "", seed);
+    (
+        COAT_COLORS[seed % COAT_COLORS.len()],
+        BAG_COLORS[seed % BAG_COLORS.len()],
+        cfg.shirt,
+    )
+}
+
+/// Toggles worker coat/backpack visibility and tints chair upholstery, coat, and backpack
+/// per worker color (`desks.js:67-72`), resetting vacant chair upholstery to `CHAIR_IDLE`.
+pub fn sync_kit(
+    kit: &mut DeskKit,
+    occupied: bool,
+    coat_hex: &'static str,
+    bag_hex: &'static str,
+    chair_hex: &'static str,
+    materials: &mut Assets<StandardMaterial>,
+    vis_q: &mut Query<&mut Visibility>,
+) {
+    if kit.occupied != occupied {
+        kit.occupied = occupied;
+        let vis = if occupied {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if let Ok(mut v) = vis_q.get_mut(kit.coat_root) {
+            *v = vis;
+        }
+        if let Ok(mut v) = vis_q.get_mut(kit.bag_root) {
+            *v = vis;
+        }
     }
-    kit.occupied = occupied;
-    let vis = if occupied {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    };
-    if let Ok(mut v) = vis_q.get_mut(kit.coat_root) {
-        *v = vis;
+
+    let next_chair = if occupied { chair_hex } else { CHAIR_IDLE };
+    if kit.chair_hex != next_chair {
+        kit.chair_hex = next_chair;
+        if let Some(mat) = materials.get_mut(&kit.chair_mat) {
+            mat.base_color = crate::palette::srgb_hex(next_chair);
+        }
     }
-    if let Ok(mut v) = vis_q.get_mut(kit.bag_root) {
-        *v = vis;
+    if occupied {
+        if kit.coat_hex != coat_hex {
+            kit.coat_hex = coat_hex;
+            if let Some(mat) = materials.get_mut(&kit.coat_mat) {
+                mat.base_color = crate::palette::srgb_hex(coat_hex);
+            }
+        }
+        if kit.bag_hex != bag_hex {
+            kit.bag_hex = bag_hex;
+            if let Some(mat) = materials.get_mut(&kit.bag_mat) {
+                mat.base_color = crate::palette::srgb_hex(bag_hex);
+            }
+        }
     }
 }
 
@@ -154,8 +389,8 @@ pub fn screen_kind_for_session(
     let label_l = tool_label.unwrap_or("").to_ascii_lowercase();
     match kind_l.as_str() {
         "bash" | "term" | "terminal" | "shell" | "cmd" | "exec" | "deploy" => ScreenKind::Term,
-        "read" | "grep" | "glob" | "search" | "skill" => ScreenKind::Read,
         "web" | "fetch" | "webfetch" | "websearch" | "mcp" => ScreenKind::Web,
+        "read" | "grep" | "glob" | "search" | "skill" => ScreenKind::Read,
         "chat" | "plan" | "ask" | "agent" | "task" => ScreenKind::Chat,
         "err" | "error" | "fail" | "approve" | "wait" => ScreenKind::Wait,
         "edit" | "write" | "multiedit" | "code" => ScreenKind::Code,
@@ -168,21 +403,23 @@ pub fn screen_kind_for_session(
                 || label_l.contains("deploy")
             {
                 ScreenKind::Term
+            } else if label_l.contains("web") || label_l.contains("http") || label_l.contains("fetch")
+            {
+                ScreenKind::Web
+            } else if label_l.contains("err")
+                || label_l.contains("fail")
+                || label_l.contains("approve")
+                || label_l.contains("ask")
+            {
+                ScreenKind::Wait
             } else if label_l.contains("read")
                 || label_l.contains("grep")
                 || label_l.contains("search")
                 || label_l.contains("inspect")
             {
                 ScreenKind::Read
-            } else if label_l.contains("web") || label_l.contains("http") || label_l.contains("fetch")
-            {
-                ScreenKind::Web
-            } else if label_l.contains("plan") || label_l.contains("ask") || label_l.contains("chat")
-            {
+            } else if label_l.contains("plan") || label_l.contains("chat") {
                 ScreenKind::Chat
-            } else if label_l.contains("err") || label_l.contains("fail") || label_l.contains("approve")
-            {
-                ScreenKind::Wait
             } else {
                 ScreenKind::Code
             }
@@ -224,7 +461,7 @@ const ALL_DESK_TRINKETS: [DeskTrinketKind; 7] = [
     DeskTrinketKind::Books,
 ];
 
-/// Exact Oracle `desks.js:31-45` 5-caster reclining office chair (shared with Pro meeting room!).
+/// Exact Oracle `desks.js:31-45` armless 5-caster reclining office chair (shared with Pro meeting/CEO/Reception!).
 /// Returns `(chair_root, backrest_pivot)`.
 pub fn spawn_office_chair(
     commands: &mut Commands,
@@ -234,6 +471,20 @@ pub fn spawn_office_chair(
     ry: f32,
     seat_mat: Handle<StandardMaterial>,
     desk_index: Option<usize>,
+) -> (Entity, Entity) {
+    spawn_office_chair_sized(commands, palette, materials, pos, ry, seat_mat, desk_index, 0.56)
+}
+
+/// Exact Oracle 5-star caster office chair supporting custom backrest height (e.g. `0.78 m` executive CEO).
+pub fn spawn_office_chair_sized(
+    commands: &mut Commands,
+    palette: &mut WorldPalette,
+    materials: &mut Assets<StandardMaterial>,
+    pos: Vec3,
+    ry: f32,
+    seat_mat: Handle<StandardMaterial>,
+    desk_index: Option<usize>,
+    back_height: f32,
 ) -> (Entity, Entity) {
     let metal = palette.mat(materials, "#2B2F36", 0.35, 0.65);
     let mut back_pivot = Entity::PLACEHOLDER;
@@ -264,7 +515,7 @@ pub fn spawn_office_chair(
                         .with_scale(Vec3::splat(0.07)),
                 ));
             }
-            // Gas cylinder + seat cushion + spine bar
+            // Gas cylinder + seat cushion + spine bar (armless matching Oracle `desks.js:38-43`)
             c.spawn((
                 WorldEntity,
                 Mesh3d(palette.unit_cyl.clone()),
@@ -283,23 +534,6 @@ pub fn spawn_office_chair(
                 MeshMaterial3d(metal.clone()),
                 Transform::from_xyz(0.0, 0.56, -0.25).with_scale(Vec3::new(0.06, 0.3, 0.05)),
             ));
-            // Armrests (supports + pads)
-            for sx in [-1.0_f32, 1.0] {
-                c.spawn((
-                    WorldEntity,
-                    Mesh3d(palette.unit_box.clone()),
-                    MeshMaterial3d(metal.clone()),
-                    Transform::from_xyz(sx * 0.27, 0.52, -0.04)
-                        .with_scale(Vec3::new(0.035, 0.14, 0.04)),
-                ));
-                c.spawn((
-                    WorldEntity,
-                    Mesh3d(palette.unit_box.clone()),
-                    MeshMaterial3d(metal.clone()),
-                    Transform::from_xyz(sx * 0.27, 0.60, -0.02)
-                        .with_scale(Vec3::new(0.05, 0.035, 0.30)),
-                ));
-            }
 
             // Reclining backrest pivot (`desks.js:40-41`)
             let mut bp = c.spawn((
@@ -318,7 +552,8 @@ pub fn spawn_office_chair(
                     WorldEntity,
                     Mesh3d(palette.unit_box.clone()),
                     MeshMaterial3d(seat_mat),
-                    Transform::from_xyz(0.0, 0.30, 0.0).with_scale(Vec3::new(0.50, 0.56, 0.09)),
+                    Transform::from_xyz(0.0, back_height * 0.5 + 0.02, 0.0)
+                        .with_scale(Vec3::new(0.50, back_height, 0.09)),
                 ));
             });
             back_pivot = bp.id();
@@ -335,8 +570,15 @@ fn spawn_coat_on_back(
     back_pivot: Entity,
     coat_hex: &str,
     visible: bool,
-) -> Entity {
-    let coat_m = palette.mat(materials, coat_hex, 0.86, 0.0);
+) -> (Entity, Handle<StandardMaterial>) {
+    let coat_m = palette.add_owned_material(
+        materials,
+        StandardMaterial {
+            base_color: crate::palette::srgb_hex(coat_hex),
+            perceptual_roughness: 0.86,
+            ..default()
+        },
+    );
     let trim_m = palette.mat(materials, "#242830", 0.86, 0.0);
     let vis = if visible {
         Visibility::Inherited
@@ -391,7 +633,7 @@ fn spawn_coat_on_back(
         })
         .id();
     commands.entity(back_pivot).add_child(coat_root);
-    coat_root
+    (coat_root, coat_m)
 }
 
 fn spawn_backpack(
@@ -402,8 +644,15 @@ fn spawn_backpack(
     rot: Quat,
     bag_hex: &str,
     visible: bool,
-) -> Entity {
-    let bag_m = palette.mat(materials, bag_hex, 0.70, 0.0);
+) -> (Entity, Handle<StandardMaterial>) {
+    let bag_m = palette.add_owned_material(
+        materials,
+        StandardMaterial {
+            base_color: crate::palette::srgb_hex(bag_hex),
+            perceptual_roughness: 0.70,
+            ..default()
+        },
+    );
     let strap_m = palette.mat(materials, "#2B2F36", 0.75, 0.0);
     let vis = if visible {
         Visibility::Inherited
@@ -411,7 +660,7 @@ fn spawn_backpack(
         Visibility::Hidden
     };
 
-    commands
+    let bag_root = commands
         .spawn((
             WorldEntity,
             Transform::from_translation(pos)
@@ -429,7 +678,7 @@ fn spawn_backpack(
             g.spawn((
                 WorldEntity,
                 Mesh3d(palette.unit_box.clone()),
-                MeshMaterial3d(bag_m),
+                MeshMaterial3d(bag_m.clone()),
                 Transform::from_xyz(0.0, 0.12, 0.085).with_scale(Vec3::new(0.22, 0.15, 0.05)),
             ));
             g.spawn((
@@ -438,13 +687,12 @@ fn spawn_backpack(
                 MeshMaterial3d(strap_m.clone()),
                 Transform::from_xyz(0.0, 0.21, 0.111).with_scale(Vec3::new(0.23, 0.012, 0.012)),
             ));
+            // Vertical half-torus top carry handle (`desks.js:137`: Quat::IDENTITY in XY)
             g.spawn((
                 WorldEntity,
-                Mesh3d(palette.unit_torus.clone()),
+                Mesh3d(palette.bag_handle_mesh.clone()),
                 MeshMaterial3d(strap_m.clone()),
-                Transform::from_xyz(0.0, 0.385, 0.0)
-                    .with_rotation(Quat::from_rotation_x(FRAC_PI_2))
-                    .with_scale(Vec3::new(0.08, 0.08, 0.05)),
+                Transform::from_xyz(0.0, 0.375, 0.0),
             ));
             for sx in [-1.0_f32, 1.0] {
                 g.spawn((
@@ -456,7 +704,8 @@ fn spawn_backpack(
                 ));
             }
         })
-        .id()
+        .id();
+    (bag_root, bag_m)
 }
 
 fn spawn_nap_bedding(
@@ -481,40 +730,15 @@ fn spawn_nap_bedding(
         .id();
     commands.entity(back_pivot).add_child(pillow);
 
-    // Draped blanket group over lap + knees + shins (`bedding.js:8-28, 41-42`)
+    // Arched 20×26 curved nap blanket mesh over lap/knees/shins (`bedding.js:8-28, 41-42`)
     let blanket = commands
-        .spawn((WorldEntity, Transform::IDENTITY, Visibility::Hidden))
-        .with_children(|g| {
-            // Upper lap panel
-            g.spawn((
-                WorldEntity,
-                Mesh3d(palette.unit_box.clone()),
-                MeshMaterial3d(blanket_mat.clone()),
-                Transform::from_xyz(0.0, 0.79, 0.30)
-                    .with_rotation(Quat::from_rotation_x(0.28))
-                    .with_scale(Vec3::new(0.64, 0.035, 0.42)),
-            ));
-            // Knee drape panel
-            g.spawn((
-                WorldEntity,
-                Mesh3d(palette.unit_box.clone()),
-                MeshMaterial3d(blanket_mat.clone()),
-                Transform::from_xyz(0.0, 0.52, 0.56)
-                    .with_rotation(Quat::from_rotation_x(1.38))
-                    .with_scale(Vec3::new(0.62, 0.035, 0.42)),
-            ));
-            // Side lap skirts
-            for sx in [-1.0_f32, 1.0] {
-                g.spawn((
-                    WorldEntity,
-                    Mesh3d(palette.unit_box.clone()),
-                    MeshMaterial3d(blanket_mat.clone()),
-                    Transform::from_xyz(sx * 0.33, 0.64, 0.33)
-                        .with_rotation(Quat::from_rotation_z(sx * 0.35))
-                        .with_scale(Vec3::new(0.035, 0.28, 0.40)),
-                ));
-            }
-        })
+        .spawn((
+            WorldEntity,
+            Mesh3d(palette.nap_blanket_mesh.clone()),
+            MeshMaterial3d(blanket_mat.clone()),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+        ))
         .id();
     commands.entity(chair_root).add_child(blanket);
 
@@ -915,7 +1139,17 @@ pub fn spawn_desks(
     let mut screen_mats = ScreenMaterials::default();
     for kind in ALL_SCREEN_KINDS {
         let surf = draw_desk_screen(kind, fonts);
-        let mat = palette.repeating_screen_mat(images, materials, surf);
+        let tex = palette.upload_repeating_screen_image(images, surf);
+        screen_mats.images_by_kind.insert(kind, tex.clone());
+        let mat = palette.add_owned_material(
+            materials,
+            StandardMaterial {
+                base_color_texture: Some(tex),
+                unlit: true,
+                uv_transform: Affine2::from_scale(Vec2::new(1.0, 0.5)),
+                ..default()
+            },
+        );
         screen_mats.by_kind.insert(kind, mat);
     }
 
@@ -935,7 +1169,6 @@ pub fn spawn_desks(
     let monitor_m = palette.mat(materials, "#1B1F26", 0.4, 0.1);
     let ped_m = palette.mat(materials, "#D8D3CA", 0.6, 0.0);
     let mug_m = palette.mat(materials, "#FFFFFF", 0.35, 0.0);
-    let chair_m = palette.mat(materials, "#596170", 0.88, 0.0);
     let divider_m = palette.mat(materials, "#6A7C8E", 0.9, 0.0);
 
     // Pod fabric screens between facing pairs on Pro/HQ
@@ -993,7 +1226,26 @@ pub fn spawn_desks(
         } else {
             ScreenKind::Off
         };
-        let scr_mat = screen_mats.by_kind[&scr_kind].clone();
+        let scr_img = screen_mats.images_by_kind[&scr_kind].clone();
+        let v_offset = (i as f32 * 0.137).fract();
+        let init_emissive = if scr_kind == ScreenKind::Off { 0.04 } else { 0.55 };
+        let scr_mat = palette.add_owned_material(
+            materials,
+            StandardMaterial {
+                base_color: Color::WHITE,
+                base_color_texture: Some(scr_img.clone()),
+                emissive: LinearRgba::rgb(init_emissive, init_emissive, init_emissive),
+                emissive_texture: Some(scr_img),
+                perceptual_roughness: 0.3,
+                uv_transform: Affine2::from_scale_angle_translation(
+                    Vec2::new(1.0, 0.5),
+                    0.0,
+                    Vec2::new(0.0, v_offset),
+                ),
+                ..default()
+            },
+        );
+        screen_mats.per_desk.push(scr_mat.clone());
         let lid_rot = rot * Quat::from_rotation_x(LAPTOP_LID_TILT_RAD);
 
         // Pre-pick sticky note presence & colors from seeded RNG (`trinkets.js:62-67`)
@@ -1152,6 +1404,15 @@ pub fn spawn_desks(
         }
 
         // 5-caster reclining office chair + draped coat + backpack + nap bedding + 4-stage mess
+        let chair_m = palette.add_owned_material(
+            materials,
+            StandardMaterial {
+                base_color: crate::palette::srgb_hex(CHAIR_IDLE),
+                perceptual_roughness: 0.88,
+                metallic: 0.0,
+                ..default()
+            },
+        );
         let (chair_root, back_pivot) = spawn_office_chair(
             commands,
             palette,
@@ -1162,21 +1423,23 @@ pub fn spawn_desks(
             Some(i),
         );
         let preview_occupied = i < 6;
-        let coat_root = spawn_coat_on_back(
+        let init_coat_hex = COAT_COLORS[i % COAT_COLORS.len()];
+        let init_bag_hex = BAG_COLORS[i % BAG_COLORS.len()];
+        let (coat_root, coat_mat) = spawn_coat_on_back(
             commands,
             palette,
             materials,
             back_pivot,
-            COAT_COLORS[i % COAT_COLORS.len()],
+            init_coat_hex,
             preview_occupied,
         );
-        let bag_root = spawn_backpack(
+        let (bag_root, bag_mat) = spawn_backpack(
             commands,
             palette,
             materials,
             at(-0.52, 0.0, -0.56),
             rot,
-            BAG_COLORS[i % BAG_COLORS.len()],
+            init_bag_hex,
             preview_occupied,
         );
         let (pillow, blanket, folded) = spawn_nap_bedding(
@@ -1190,12 +1453,25 @@ pub fn spawn_desks(
         let stage_roots = spawn_desk_mess_stages(commands, palette, materials, desk_pos, rot);
 
         commands.entity(desk_ent).insert((
-            DeskSlot { index: i },
+            DeskSlot {
+                index: i,
+                base_pos: at(0.0, 0.75, 0.0),
+                rot,
+                slam_until: 0.0,
+                uv_offset_y: v_offset,
+                emissive_intensity: init_emissive,
+            },
             DeskKit {
                 desk_index: i,
                 coat_root,
                 bag_root,
+                chair_mat: chair_m,
+                coat_mat,
+                bag_mat,
                 occupied: preview_occupied,
+                coat_hex: init_coat_hex,
+                bag_hex: init_bag_hex,
+                chair_hex: CHAIR_IDLE,
             },
             DeskBedding {
                 desk_index: i,
@@ -1203,6 +1479,7 @@ pub fn spawn_desks(
                 blanket,
                 folded,
                 napping: false,
+                folding: false,
                 progress: 0.0,
             },
             DeskMess {
@@ -1217,10 +1494,24 @@ pub fn spawn_desks(
     screen_mats
 }
 
-/// Live `Update` system scrolling active desk screens (zero per-frame allocations!),
-/// toggling desk lamps at night, and syncing worker coats/backpacks, nap bedding + chair
-/// recline, and 4-stage git-dirty desk mess against live workers.
-#[allow(clippy::too_many_arguments)]
+fn screen_kind_for_material(
+    mat: &StandardMaterial,
+    images_by_kind: &HashMap<ScreenKind, Handle<Image>>,
+) -> ScreenKind {
+    let Some(tex) = mat.base_color_texture.as_ref() else {
+        return ScreenKind::Off;
+    };
+    images_by_kind
+        .iter()
+        .find(|(_, handle)| *handle == tex)
+        .map(|(&kind, _)| kind)
+        .unwrap_or(ScreenKind::Off)
+}
+
+/// Live `Update` system driving per-desk busy-only UV scroll & emissive curves (`screens.js:94-99`,
+/// `room-update.js:68-76`), damped slam shake, worker-colored chair/coat/bag sync, and the
+/// curved nap blanket unfold / `1.75 s` 4-stage fold-to-drawer trajectory (`room-update.js:121-145`).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_desks_system(
     time: Res<Time>,
     lighting: Option<Res<LightingState>>,
@@ -1228,44 +1519,32 @@ pub fn animate_desks_system(
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     live_workers: Query<(&LiveSessionWorker, &ChibiWorker)>,
     preview_workers: Query<Entity, With<PreviewCastWorker>>,
-    mut desks_q: Query<(&mut DeskKit, &mut DeskBedding, &mut DeskMess)>,
-    mut backs_q: Query<(&mut ChairBackPivot, &mut Transform), Without<DeskLampBulb>>,
+    mut desks_q: Query<(
+        &mut DeskSlot,
+        &mut DeskKit,
+        &mut DeskBedding,
+        &mut DeskMess,
+        &mut Transform,
+    )>,
+    mut backs_q: Query<(&mut ChairBackPivot, &mut Transform), (Without<DeskSlot>, Without<DeskLampBulb>)>,
+    mut bed_tf_q: Query<
+        &mut Transform,
+        (Without<DeskSlot>, Without<ChairBackPivot>, Without<DeskLampBulb>),
+    >,
     mut vis_q: Query<&mut Visibility>,
     lamp_bulbs_q: Query<&DeskLampBulb>,
-    mut live_by_desk: Local<HashMap<usize, (bool, usize)>>,
+    mut live_by_desk: Local<HashMap<usize, (WorkerAnim, bool, String, usize, usize)>>,
     mut nap_by_desk: Local<HashMap<usize, bool>>,
 ) {
     let dt = time.delta_secs();
     let t = time.elapsed_secs();
+    let night = lighting.as_ref().is_some_and(|l| l.is_night());
 
-    // 1. Scroll 2×-height active desk screen UVs in-place (`screens.js:99`, zero allocations!)
-    if let (Some(scr), Some(mats)) = (screen_mats, materials.as_deref_mut()) {
-        for &(kind, speed) in &[
-            (ScreenKind::Code, 0.045_f32),
-            (ScreenKind::Read, 0.032),
-            (ScreenKind::Term, 0.090),
-            (ScreenKind::Web, 0.020),
-            (ScreenKind::Chat, 0.038),
-        ] {
-            if let Some(handle) = scr.by_kind.get(&kind)
-                && let Some(mat) = mats.get_mut(handle)
-            {
-                let offset_y = (t * speed).fract();
-                mat.uv_transform = Affine2::from_scale_angle_translation(
-                    Vec2::new(1.0, 0.5),
-                    0.0,
-                    Vec2::new(0.0, offset_y),
-                );
-            }
-        }
-    }
-
-    // 2. Sync desk lamp bulb glow with day/night state
-    if let Some(light) = lighting
+    // 1. Sync desk lamp bulb glow with day/night state
+    if let Some(light) = &lighting
         && light.is_changed()
         && let Some(mats) = materials.as_deref_mut()
     {
-        let night = light.is_night();
         let (col, strength) = if night {
             (Color::srgb_u8(255, 224, 158), 2.4_f32)
         } else {
@@ -1275,38 +1554,125 @@ pub fn animate_desks_system(
         for bulb in &lamp_bulbs_q {
             if let Some(mat) = mats.get_mut(&bulb.material) {
                 mat.base_color = col;
-                mat.emissive = LinearRgba::new(lin.red * strength, lin.green * strength, lin.blue * strength, 1.0);
+                mat.emissive = LinearRgba::new(
+                    lin.red * strength,
+                    lin.green * strength,
+                    lin.blue * strength,
+                    1.0,
+                );
             }
         }
     }
 
-    // 3. Collect live desk occupancy, nap state, and git-dirty file count (reusing Local maps)
+    // 2. Collect live desk occupancy, sitting state, agent/seed, and git-dirty count (reusing Local maps)
     let has_preview = !preview_workers.is_empty();
     live_by_desk.clear();
     for (lw, cw) in &live_workers {
-        let napping = cw.anim == WorkerAnim::Sleep;
-        live_by_desk.insert(lw.desk_index, (napping, lw.git_dirty));
+        let seed = session_seed(&lw.session_id, lw.desk_index);
+        live_by_desk.insert(
+            lw.desk_index,
+            (cw.anim, cw.sitting, lw.agent.clone(), seed, lw.git_dirty),
+        );
     }
 
     nap_by_desk.clear();
-    for (mut kit, mut bed, mut mess) in &mut desks_q {
-        let idx = kit.desk_index;
-        let (occupied, napping, dirty) = if let Some(&(nap, dirty)) = live_by_desk.get(&idx) {
-            (true, nap, dirty)
-        } else if has_preview {
-            (idx < 6, false, 0)
+    for (mut slot, mut kit, mut bed, mut mess, mut desk_tf) in &mut desks_q {
+        let idx = slot.index;
+        let kind = if let (Some(scr), Some(mats)) = (&screen_mats, materials.as_deref()) {
+            scr.per_desk
+                .get(idx)
+                .and_then(|h| mats.get(h))
+                .map(|m| screen_kind_for_material(m, &scr.images_by_kind))
+                .unwrap_or(ScreenKind::Off)
         } else {
-            (false, false, 0)
+            ScreenKind::Off
         };
 
-        sync_kit(&mut kit, occupied, &mut vis_q);
+        let (occupied, busy, sleeping, napping, dirty, coat_hex, bag_hex, chair_hex) =
+            if let Some((anim, sitting, agent, seed, dirty)) = live_by_desk.get(&idx) {
+                let (coat, bag, chair) = worker_kit_colors(agent, *seed);
+                let sleep = *anim == WorkerAnim::Sleep;
+                let nap = sleep && *sitting;
+                let is_busy = *sitting
+                    && *anim == WorkerAnim::Work
+                    && !matches!(kind, ScreenKind::Off | ScreenKind::Wait | ScreenKind::Sleep);
+                (true, is_busy, sleep, nap, *dirty, coat, bag, chair)
+            } else if has_preview && idx < 6 {
+                let coat = COAT_COLORS[idx % COAT_COLORS.len()];
+                let bag = BAG_COLORS[idx % BAG_COLORS.len()];
+                let sleep = kind == ScreenKind::Sleep;
+                let is_busy = !matches!(kind, ScreenKind::Off | ScreenKind::Wait | ScreenKind::Sleep);
+                (true, is_busy, sleep, false, 0, coat, bag, CHAIR_IDLE)
+            } else {
+                (false, false, false, false, 0, COAT_COLORS[0], BAG_COLORS[0], CHAIR_IDLE)
+            };
+
+        if let Some(mats) = materials.as_deref_mut() {
+            sync_kit(
+                &mut kit,
+                occupied,
+                coat_hex,
+                bag_hex,
+                chair_hex,
+                mats,
+                &mut vis_q,
+            );
+
+            // Per-desk busy-only UV scroll & state/night emissive curve (`screens.js:94-99`, `room-update.js:70-75`)
+            if let Some(handle) = screen_mats.as_ref().and_then(|s| s.per_desk.get(idx))
+                && let Some(mat) = mats.get_mut(handle)
+            {
+                let speed = screen_scroll_speed(kind, if busy { "work" } else { "idle" }, occupied);
+                if speed > 0.0 {
+                    slot.uv_offset_y = (slot.uv_offset_y + dt * speed).fract();
+                    mat.uv_transform = Affine2::from_scale_angle_translation(
+                        Vec2::new(1.0, 0.5),
+                        0.0,
+                        Vec2::new(0.0, slot.uv_offset_y),
+                    );
+                }
+                let mut target_em = if !occupied || kind == ScreenKind::Off {
+                    0.04
+                } else if sleeping {
+                    0.30
+                } else if busy {
+                    0.85 + (t * 30.0 + idx as f32).sin() * 0.06
+                } else {
+                    0.55
+                };
+                if night {
+                    target_em *= 1.5;
+                }
+                slot.emissive_intensity +=
+                    (target_em - slot.emissive_intensity) * (dt * 8.0).min(1.0);
+                mat.emissive = LinearRgba::rgb(
+                    slot.emissive_intensity,
+                    slot.emissive_intensity,
+                    slot.emissive_intensity,
+                );
+            }
+        }
+
+        // Damped desk slam shake (`room-update.js:68-69`)
+        if slot.slam_until > t {
+            desk_tf.translation = slot.base_pos
+                + Vec3::new(
+                    (t * 61.0).sin() * 0.008,
+                    (t * 44.0).sin().max(0.0) * 0.018,
+                    0.0,
+                );
+        } else if desk_tf.translation != slot.base_pos {
+            desk_tf.translation = slot.base_pos;
+        }
+
         sync_desk_mess(&mut mess, dirty, &mut vis_q);
         nap_by_desk.insert(idx, napping);
 
-        // Animate nap pillow + blanket visibility & unfold (`bedding.js` / `room-update.js:121-145`)
+        // Animate nap pillow + arched blanket unfold / 1.75 s 4-stage fold (`room-update.js:121-145`)
         if napping != bed.napping {
             bed.napping = napping;
             if napping {
+                bed.folding = false;
                 bed.progress = 0.0;
                 if let Ok(mut v) = vis_q.get_mut(bed.pillow) {
                     *v = Visibility::Inherited;
@@ -1318,28 +1684,78 @@ pub fn animate_desks_system(
                     *v = Visibility::Hidden;
                 }
             } else {
-                bed.progress = 1.0;
-                if let Ok(mut v) = vis_q.get_mut(bed.pillow) {
+                bed.folding = true;
+                bed.progress = 0.0;
+            }
+        }
+        bed.progress += dt;
+        if bed.napping {
+            let k = (bed.progress / 0.7).clamp(0.0, 1.0);
+            let e = 1.0 - (1.0 - k).powi(3);
+            if let Ok(mut tf) = bed_tf_q.get_mut(bed.blanket) {
+                tf.scale = Vec3::new(0.3 + 0.7 * e, 1.0, 0.2 + 0.8 * e);
+            }
+            if let Ok(mut tf) = bed_tf_q.get_mut(bed.pillow) {
+                tf.scale = PILLOW_SCALE * e.max(0.01);
+            }
+        } else if bed.folding {
+            if let Ok(mut tf) = bed_tf_q.get_mut(bed.pillow) {
+                tf.scale = PILLOW_SCALE * (1.0 - bed.progress / 0.4).max(0.01);
+            }
+            if bed.progress < 0.35 {
+                let c = (bed.progress / 0.35).clamp(0.0, 1.0);
+                let s = c * c * (3.0 - 2.0 * c);
+                if let Ok(mut tf) = bed_tf_q.get_mut(bed.blanket) {
+                    tf.scale = Vec3::new(1.0 - 0.6 * s, 1.0, 1.0 - 0.7 * s);
+                }
+                if let Ok(mut v) = vis_q.get_mut(bed.folded) {
+                    *v = Visibility::Inherited;
+                }
+                let (pos, fold_s, rot) = fold_blanket_stage(bed.progress);
+                if let Ok(mut tf) = bed_tf_q.get_mut(bed.folded) {
+                    tf.translation = pos;
+                    tf.scale = FOLDED_SCALE * fold_s;
+                    tf.rotation = rot;
+                }
+            } else if bed.progress < 1.75 {
+                if let Ok(mut v) = vis_q.get_mut(bed.blanket) {
                     *v = Visibility::Hidden;
                 }
-                if let Ok(mut v) = vis_q.get_mut(bed.blanket) {
+                if let Ok(mut v) = vis_q.get_mut(bed.pillow) {
                     *v = Visibility::Hidden;
                 }
                 if let Ok(mut v) = vis_q.get_mut(bed.folded) {
                     *v = Visibility::Inherited;
                 }
-            }
-        } else if !bed.napping && bed.progress > 0.0 {
-            bed.progress = (bed.progress - dt * 1.1).max(0.0);
-            if bed.progress == 0.0
-                && let Ok(mut v) = vis_q.get_mut(bed.folded)
-            {
-                *v = Visibility::Hidden;
+                let (pos, fold_s, rot) = fold_blanket_stage(bed.progress);
+                if let Ok(mut tf) = bed_tf_q.get_mut(bed.folded) {
+                    tf.translation = pos;
+                    tf.scale = FOLDED_SCALE * fold_s;
+                    tf.rotation = rot;
+                }
+            } else {
+                bed.folding = false;
+                for ent in [bed.pillow, bed.blanket, bed.folded] {
+                    if let Ok(mut v) = vis_q.get_mut(ent) {
+                        *v = Visibility::Hidden;
+                    }
+                }
+                if let Ok(mut tf) = bed_tf_q.get_mut(bed.blanket) {
+                    tf.scale = Vec3::ONE;
+                }
+                if let Ok(mut tf) = bed_tf_q.get_mut(bed.pillow) {
+                    tf.scale = PILLOW_SCALE;
+                }
+                if let Ok(mut tf) = bed_tf_q.get_mut(bed.folded) {
+                    tf.translation = Vec3::new(0.0, 0.72, 0.20);
+                    tf.scale = FOLDED_SCALE;
+                    tf.rotation = Quat::IDENTITY;
+                }
             }
         }
     }
 
-    // 4. Smoothly recline chair backrest for napping workers (`room-update.js:124`)
+    // 3. Smoothly recline chair backrest for napping workers (`room-update.js:124`)
     for (mut back, mut tf) in &mut backs_q {
         let napping = nap_by_desk.get(&back.desk_index).copied().unwrap_or(false);
         let goal = if napping { -0.62 } else { -0.10 };
@@ -1482,5 +1898,113 @@ mod tests {
                 "dirty={dirty} must show exactly {expected_visible} mess stages"
             );
         }
+    }
+
+    #[test]
+    fn desk_screen_maps_tool_to_exact_kind_and_scrolls_only_when_busy() {
+        let (k_off, sp_off) = DeskScreen::from_tool_and_status("", "rest", false);
+        assert_eq!(k_off, ScreenKind::Off);
+        assert_eq!(sp_off, 0.0);
+
+        let (k_term, sp_term) = DeskScreen::from_tool_and_status("Bash", "work", true);
+        assert_eq!(k_term, ScreenKind::Term);
+        assert!((sp_term - 0.090).abs() < 1e-6);
+
+        let (k_web, sp_web) = DeskScreen::from_tool_and_status("WebSearch", "work", true);
+        assert_eq!(k_web, ScreenKind::Web);
+        assert!((sp_web - 0.020).abs() < 1e-6);
+
+        let (k_wait, sp_wait) = DeskScreen::from_tool_and_status("AskUserQuestion", "wait", true);
+        assert_eq!(k_wait, ScreenKind::Wait);
+        assert_eq!(sp_wait, 0.0);
+
+        let (k_sleep, sp_sleep) = DeskScreen::from_tool_and_status("Edit", "rest", true);
+        assert_eq!(k_sleep, ScreenKind::Sleep);
+        assert_eq!(sp_sleep, 0.0);
+
+        let m = build_nap_blanket_mesh(20, 26);
+        assert_eq!(m.count_vertices(), 21 * 27);
+
+        let (p0, s0, _) = fold_blanket_stage(0.15);
+        let (p1, s1, r1) = fold_blanket_stage(0.65);
+        let (p2, _, _) = fold_blanket_stage(1.15);
+        let (p3, s3, _) = fold_blanket_stage(1.60);
+        assert!(p0.is_finite() && s0.x > 0.0 && p1.y > p0.y && r1 != Quat::IDENTITY);
+        assert!((p2.x + 0.42).abs() < 1e-4 && (p2.z - 0.82).abs() < 1e-4);
+        assert!(p3.y < p2.y && s3.x < s1.x);
+
+        // Live ECS check: busy desk scrolls V, waiting/vacant desk does not, and chairs tint & reset.
+        let mut app = crate::tests::minimal_3d_test_app(OfficeLayout::Pro);
+        let specs = [
+            crate::people::LiveWorkerSpec {
+                session_id: "busy-worker".to_owned(),
+                agent: "claude".to_owned(),
+                name: "busy".to_owned(),
+                status: "work".to_owned(),
+                desk_hint: 0,
+                tool_kind: Some("bash".to_owned()),
+                tool_label: Some("cargo test".to_owned()),
+                git_dirty: 0,
+                subagents: Vec::new(),
+            },
+            crate::people::LiveWorkerSpec {
+                session_id: "wait-worker".to_owned(),
+                agent: "codex".to_owned(),
+                name: "wait".to_owned(),
+                status: "wait".to_owned(),
+                desk_hint: 1,
+                tool_kind: Some("ask".to_owned()),
+                tool_label: None,
+                git_dirty: 0,
+                subagents: Vec::new(),
+            },
+        ];
+        crate::people::sync_live_workers_in_world(app.world_mut(), &specs, crate::chibi::ChibiLook::Pixar);
+
+        for _ in 0..3 {
+            app.world_mut()
+                .resource_mut::<Time<()>>()
+                .advance_by(std::time::Duration::from_millis(100));
+            app.update();
+        }
+        let uv_while_walking = app
+            .world_mut()
+            .query::<&DeskSlot>()
+            .iter(app.world())
+            .find(|s| s.index == 0)
+            .unwrap()
+            .uv_offset_y;
+        assert!(
+            uv_while_walking.abs() < 1e-6,
+            "desk 0 must not scroll before arriving & sitting at desk (got {uv_while_walking})"
+        );
+
+        for _ in 0..80 {
+            app.world_mut()
+                .resource_mut::<Time<()>>()
+                .advance_by(std::time::Duration::from_millis(100));
+            app.update();
+        }
+
+        let mut uv_0 = 0.0_f32;
+        let mut uv_1 = 0.0_f32;
+        for (slot, kit) in app.world_mut().query::<(&DeskSlot, &DeskKit)>().iter(app.world()) {
+            match slot.index {
+                0 => {
+                    uv_0 = slot.uv_offset_y;
+                    assert!(kit.occupied && kit.chair_hex == "#D97757");
+                }
+                1 => {
+                    uv_1 = slot.uv_offset_y;
+                    assert!(kit.occupied && kit.chair_hex == "#3E9B74");
+                }
+                2 => {
+                    assert!(!kit.occupied && kit.chair_hex == CHAIR_IDLE);
+                }
+                _ => {}
+            }
+        }
+        assert!(uv_0 > 0.01, "busy desk 0 must advance UV scroll offset (got {uv_0})");
+        assert!((uv_1 - 0.137).abs() < 1e-4, "waiting desk 1 must keep initial UV offset (got {uv_1})");
     }
 }

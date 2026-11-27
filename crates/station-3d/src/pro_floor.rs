@@ -239,16 +239,18 @@ fn spawn_office_chair(
     color: &str,
     high_back: bool,
 ) {
-    let rot = Quat::from_rotation_y(ry);
-    let at = |lx: f32, ly: f32, lz: f32| Vec3::new(x, 0.0, z) + rot * Vec3::new(lx, ly, lz);
-    let metal = palette.mat(materials, "#2B2F36", 0.35, 0.65);
     let seat_m = palette.mat(materials, color, 0.5, 0.0);
-    spawn_cyl(commands, palette, metal.clone(), at(0.0, 0.04, 0.0), 0.52, 0.04);
-    spawn_cyl(commands, palette, metal, at(0.0, 0.24, 0.0), 0.06, 0.36);
-    let back_scale = if high_back { Vec3::new(0.58, 0.78, 0.11) } else { Vec3::new(0.52, 0.56, 0.09) };
-    let back_y = if high_back { 0.88 } else { 0.78 };
-    spawn_box_rot(commands, palette, seat_m.clone(), at(0.0, 0.45, 0.0), Vec3::new(0.56, 0.09, 0.54), rot);
-    spawn_box_rot(commands, palette, seat_m, at(0.0, back_y, -0.26), back_scale, rot);
+    let back_h = if high_back { 0.78 } else { 0.56 };
+    let _ = crate::desks::spawn_office_chair_sized(
+        commands,
+        palette,
+        materials,
+        Vec3::new(x, 0.0, z),
+        ry,
+        seat_m,
+        None,
+        back_h,
+    );
 }
 
 /// Exact 1:1 port of `src/office/world/pro/floor.js` & `pieces.js`.
