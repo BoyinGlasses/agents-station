@@ -157,6 +157,37 @@ pub struct PendingPermCard {
     pub meta: Option<Value>,
 }
 
+pub const PERM_DANGER_ARM_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
+
+pub fn is_perm_armed(
+    armed: &Option<(String, std::time::Instant)>,
+    perm_id: &str,
+    now: std::time::Instant,
+) -> bool {
+    matches!(
+        armed,
+        Some((id, ts)) if id == perm_id && now.saturating_duration_since(*ts) <= PERM_DANGER_ARM_WINDOW
+    )
+}
+
+pub fn try_arm_or_confirm_perm(
+    armed: &mut Option<(String, std::time::Instant)>,
+    perm_id: &str,
+    is_danger: bool,
+    now: std::time::Instant,
+) -> bool {
+    if !is_danger {
+        *armed = None;
+        return true;
+    }
+    if is_perm_armed(armed, perm_id, now) {
+        *armed = None;
+        return true;
+    }
+    *armed = Some((perm_id.to_owned(), now));
+    false
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AskOption {
     pub label: String,
@@ -1126,7 +1157,7 @@ pub struct UiState {
     pub perm_ask_drafts: HashMap<String, AskCardDraft>,
     pub perm_plan_notes: HashMap<String, String>,
     pub perm_stuck_hints: HashMap<String, String>,
-    pub perm_danger_armed: HashMap<String, bool>,
+    pub perm_danger_armed: Option<(String, std::time::Instant)>,
     pub chat_pinned_id: Option<String>,
     pub chat_typing: Vec<String>,
     pub chat_reply_to: Option<ChatReplyRefUi>,
@@ -1262,7 +1293,7 @@ impl UiState {
             perm_ask_drafts: HashMap::new(),
             perm_plan_notes: HashMap::new(),
             perm_stuck_hints: HashMap::new(),
-            perm_danger_armed: HashMap::new(),
+            perm_danger_armed: None,
             chat_pinned_id: None,
             chat_typing: Vec::new(),
             chat_reply_to: None,
@@ -1683,7 +1714,7 @@ impl UiState {
             perm_ask_drafts: HashMap::new(),
             perm_plan_notes: HashMap::new(),
             perm_stuck_hints: HashMap::new(),
-            perm_danger_armed: HashMap::new(),
+            perm_danger_armed: None,
             chat_pinned_id: Some("demo-poll-1".to_owned()),
             chat_typing: Vec::new(),
             chat_reply_to: None,
@@ -2010,5 +2041,33 @@ mod tests {
         assert_eq!(GpuPrefUi::Discrete.as_pref_str(), "discrete");
         st.push_action(UiAction::SetGpuPref(GpuPrefUi::Discrete));
         assert_eq!(st.drain_actions().len(), 1);
+    }
+
+    #[test]
+    fn danger_perm_requires_two_clicks_on_same_id_within_five_seconds() {
+        let t0 = std::time::Instant::now();
+        let mut armed = None;
+        assert!(!try_arm_or_confirm_perm(&mut armed, "p1", true, t0));
+        assert!(is_perm_armed(&armed, "p1", t0 + std::time::Duration::from_secs(2)));
+        assert!(!try_arm_or_confirm_perm(
+            &mut armed,
+            "p2",
+            true,
+            t0 + std::time::Duration::from_secs(2)
+        ));
+        assert!(try_arm_or_confirm_perm(
+            &mut armed,
+            "p2",
+            true,
+            t0 + std::time::Duration::from_secs(4)
+        ));
+        assert!(!try_arm_or_confirm_perm(&mut armed, "p3", true, t0));
+        assert!(!try_arm_or_confirm_perm(
+            &mut armed,
+            "p3",
+            true,
+            t0 + std::time::Duration::from_secs(6)
+        ));
+        assert!(try_arm_or_confirm_perm(&mut armed, "safe", false, t0));
     }
 }
