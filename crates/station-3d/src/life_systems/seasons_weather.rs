@@ -9,9 +9,11 @@ use crate::palette::{
     WorldEntity, WorldPalette, spawn_box, spawn_box_rot, spawn_cone_rot, spawn_cyl, spawn_cyl_rot,
     spawn_floor_quad, spawn_quad, spawn_sphere, spawn_torus_rot,
 };
+use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
+use bevy::render::mesh::{Indices, PrimitiveTopology};
 use station_canvas2d::{Canvas2d, FontEngine, RgbaSurface, TextAlign, hex};
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 /// Fixed raindrop pool cap: zero per-frame entity spawn/despawn and zero heap allocations.
 pub const RAIN_POOL_CAP: usize = 240;
@@ -25,6 +27,151 @@ pub struct WeatherVisualState {
     pub next_flash_at: f32,
     pub sim_secs: f32,
     pub pending_thunder_at: Option<f32>,
+}
+
+impl WeatherVisualState {
+    /// Default live-weather preference (`""` = Off, matching Oracle `weather.js` pref schema).
+    pub const fn default_city_pref() -> &'static str {
+        ""
+    }
+}
+
+/// Builds a recursive 3D Tết peach-blossom (*hoa đào*) branching tree mesh (`> 120` vertices at `depth = 3`).
+pub fn build_tet_peach_branch_mesh(depth: u32) -> Mesh {
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+
+    fn push_branch(
+        pos: Vec3,
+        dir: Vec3,
+        len: f32,
+        r0: f32,
+        r1: f32,
+        depth: u32,
+        seed: u32,
+        positions: &mut Vec<[f32; 3]>,
+        normals: &mut Vec<[f32; 3]>,
+        uvs: &mut Vec<[f32; 2]>,
+        indices: &mut Vec<u32>,
+    ) {
+        let up = dir.normalize_or_zero();
+        let ref_v = if up.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+        let side = up.cross(ref_v).normalize_or_zero();
+        let fwd = side.cross(up).normalize_or_zero();
+        let end = pos + up * len;
+
+        const SEG: usize = 6;
+        let base_idx = positions.len() as u32;
+        for i in 0..SEG {
+            let a = (i as f32 / SEG as f32) * TAU;
+            let n = side * a.cos() + fwd * a.sin();
+            positions.push((pos + n * r0).to_array());
+            normals.push(n.to_array());
+            uvs.push([i as f32 / SEG as f32, 0.0]);
+
+            positions.push((end + n * r1).to_array());
+            normals.push(n.to_array());
+            uvs.push([i as f32 / SEG as f32, 1.0]);
+        }
+        for i in 0..SEG {
+            let i0 = base_idx + (i * 2) as u32;
+            let i1 = base_idx + (((i + 1) % SEG) * 2) as u32;
+            indices.extend_from_slice(&[i0, i1, i0 + 1, i1, i1 + 1, i0 + 1]);
+        }
+
+        if depth == 0 {
+            return;
+        }
+        let child_count = if depth >= 2 { 3 } else { 2 };
+        for c in 0..child_count {
+            let az = (c as f32 / child_count as f32) * TAU + (seed as f32) * 0.43;
+            let tilt = 0.52 + ((seed + c) % 3) as f32 * 0.14;
+            let child_dir = (up * tilt.cos() + (side * az.cos() + fwd * az.sin()) * tilt.sin())
+                .normalize_or_zero();
+            push_branch(
+                end,
+                child_dir,
+                len * 0.68,
+                r1.max(0.012),
+                (r1 * 0.65).max(0.008),
+                depth - 1,
+                seed.wrapping_mul(31).wrapping_add(c + 7),
+                positions,
+                normals,
+                uvs,
+                indices,
+            );
+        }
+    }
+
+    push_branch(
+        Vec3::new(0.0, 0.46, 0.0),
+        Vec3::new(0.08, 1.0, 0.05),
+        0.58,
+        0.048,
+        0.032,
+        depth.max(1),
+        17,
+        &mut positions,
+        &mut normals,
+        &mut uvs,
+        &mut indices,
+    );
+
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+fn build_ghost_skirt_mesh() -> Mesh {
+    const RINGS: usize = 10;
+    const SEGS: usize = 16;
+    let mut positions = Vec::with_capacity((RINGS + 1) * SEGS);
+    let mut normals = Vec::with_capacity((RINGS + 1) * SEGS);
+    let mut uvs = Vec::with_capacity((RINGS + 1) * SEGS);
+    let mut indices = Vec::with_capacity(RINGS * SEGS * 6);
+
+    for r_i in 0..=RINGS {
+        let v = r_i as f32 / RINGS as f32; // 0 = head crown, 1 = wavy hem
+        let y = 0.36 - v * 0.72;
+        let base_rad = if v < 0.35 {
+            0.22 * (1.0 - ((0.35 - v) / 0.35).powi(2)).sqrt()
+        } else {
+            0.22 + (v - 0.35) * 0.24
+        };
+        for s_i in 0..SEGS {
+            let a = (s_i as f32 / SEGS as f32) * TAU;
+            let wave = if v > 0.7 {
+                ((a * 5.0).sin()) * 0.055 * ((v - 0.7) / 0.3)
+            } else {
+                0.0
+            };
+            let n = Vec3::new(a.cos(), if v < 0.2 { 0.4 } else { 0.1 }, a.sin()).normalize_or_zero();
+            positions.push([a.cos() * base_rad, y + wave, a.sin() * base_rad]);
+            normals.push(n.to_array());
+            uvs.push([s_i as f32 / SEGS as f32, v]);
+        }
+    }
+    for r_i in 0..RINGS {
+        for s_i in 0..SEGS {
+            let i0 = (r_i * SEGS + s_i) as u32;
+            let i1 = (r_i * SEGS + (s_i + 1) % SEGS) as u32;
+            let j0 = ((r_i + 1) * SEGS + s_i) as u32;
+            let j1 = ((r_i + 1) * SEGS + (s_i + 1) % SEGS) as u32;
+            indices.extend_from_slice(&[i0, j0, i1, i1, j0, j1]);
+        }
+    }
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
 }
 
 /// Oracle double-pulse lightning profile matching `weather.js:74`.
@@ -52,6 +199,12 @@ pub struct HalloweenBat {
     pub cz: f32,
     pub radius: f32,
     pub speed: f32,
+    pub phase: f32,
+}
+
+#[derive(Component, Debug, Clone, Copy)]
+pub struct BatWing {
+    pub side: f32,
     pub phase: f32,
 }
 
@@ -232,6 +385,22 @@ pub fn spawn_seasons_and_weather(
     spec: &LayoutSpec,
     life: &OfficeLifeState,
 ) {
+    spawn_seasons_and_weather_with_meshes(commands, pal, None, materials, images, fonts, spec, life);
+}
+
+/// Spawns seasonal decorations + weather visuals using tracked `Assets<Mesh>` when available
+/// (for recursive 3D Tết peach branches & Lathe Halloween ghost skirts, with 0 leaks on purge).
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_seasons_and_weather_with_meshes(
+    commands: &mut Commands,
+    pal: &mut WorldPalette,
+    mut meshes: Option<&mut Assets<Mesh>>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    fonts: &mut FontEngine,
+    spec: &LayoutSpec,
+    life: &OfficeLifeState,
+) {
     let is_pro = spec.layout.is_pro();
 
     // 1. Always-present entrance umbrella stand (`rain.js:55-64`)
@@ -398,12 +567,15 @@ pub fn spawn_seasons_and_weather(
         } else {
             Visibility::Hidden
         };
+        let h_scale = 0.38 + (i % 3) as f32 * 0.14;
         commands.spawn((
             WorldEntity,
             RainDrop { x, z, speed },
             Mesh3d(pal.unit_box.clone()),
             MeshMaterial3d(drop_m.clone()),
-            Transform::from_xyz(x, y, z).with_scale(Vec3::new(0.018, 0.52, 0.018)),
+            Transform::from_xyz(x, y, z)
+                .with_rotation(Quat::from_rotation_z(0.08))
+                .with_scale(Vec3::new(0.018, h_scale, 0.018)),
             vis,
         ));
     }
@@ -469,7 +641,8 @@ pub fn spawn_seasons_and_weather(
             };
             for (k, &(cx, cy, cz, r)) in bat_centers.iter().enumerate() {
                 for j in 0..3 {
-                    let b = commands
+                    let phase = j as f32 * 2.1 + k as f32;
+                    commands
                         .spawn((
                             WorldEntity,
                             SeasonDecorPart,
@@ -479,14 +652,25 @@ pub fn spawn_seasons_and_weather(
                                 cz,
                                 radius: r * (0.75 + j as f32 * 0.2),
                                 speed: (0.55 + j as f32 * 0.15) * if k % 2 == 1 { -1.0 } else { 1.0 },
-                                phase: j as f32 * 2.1 + k as f32,
+                                phase,
                             },
                             Mesh3d(pal.unit_sphere.clone()),
                             MeshMaterial3d(bat_m.clone()),
-                            Transform::from_xyz(cx + r, cy, cz).with_scale(Vec3::new(0.28, 0.06, 0.10)),
+                            Transform::from_xyz(cx + r, cy, cz).with_scale(Vec3::new(0.14, 0.06, 0.10)),
                         ))
-                        .id();
-                    let _ = b;
+                        .with_children(|p| {
+                            for side in [-1.0_f32, 1.0] {
+                                p.spawn((
+                                    WorldEntity,
+                                    SeasonDecorPart,
+                                    BatWing { side, phase },
+                                    Mesh3d(pal.unit_box.clone()),
+                                    MeshMaterial3d(bat_m.clone()),
+                                    Transform::from_xyz(side * 1.15, 0.0, 0.0)
+                                        .with_scale(Vec3::new(1.8, 0.25, 1.1)),
+                                ));
+                            }
+                        });
                 }
             }
 
@@ -496,13 +680,18 @@ pub fn spawn_seasons_and_weather(
                 Vec3::new(-6.4, 2.0, 4.2)
             };
             let ghost_m = pal.mat_blend(materials, "#F7F7FB", 0.88, false);
+            let ghost_mesh = if let Some(ref mut m_assets) = meshes {
+                pal.add_mesh(m_assets, build_ghost_skirt_mesh())
+            } else {
+                pal.unit_sphere.clone()
+            };
             commands.spawn((
                 WorldEntity,
                 SeasonDecorPart,
                 HalloweenGhost { base_y: ghost_pos.y },
-                Mesh3d(pal.unit_sphere.clone()),
+                Mesh3d(ghost_mesh),
                 MeshMaterial3d(ghost_m),
-                Transform::from_translation(ghost_pos).with_scale(Vec3::new(0.36, 0.56, 0.36)),
+                Transform::from_translation(ghost_pos),
             ));
         }
         SeasonTheme::Christmas => {
@@ -543,16 +732,28 @@ pub fn spawn_seasons_and_weather(
             let star = spawn_sphere(commands, pal, star_m, centre + Vec3::new(0.0, 2.22, 0.0), Vec3::splat(0.16));
             commands.entity(star).insert(SeasonDecorPart);
 
-            // Ornaments & wrapped gifts
+            // Ornaments, spiral fairy lights, crimson/gold ribbons & wrapped gifts
             let orn_cols = ["#D7263D", "#E9B949", "#3F7CC4", "#F4F1EA"];
-            for i in 0..16 {
-                let t = i as f32 / 16.0;
-                let ang = t * PI * 7.0;
-                let r = 0.68 * (1.0 - t) + 0.10;
-                let y = 0.65 + t * 1.35;
-                let om = pal.emissive(materials, orn_cols[i % orn_cols.len()], 1.4);
-                let e = spawn_sphere(commands, pal, om, centre + Vec3::new(ang.cos() * r, y, ang.sin() * r), Vec3::splat(0.075));
+            for i in 0..24 {
+                let t = i as f32 / 24.0;
+                let ang = t * PI * 9.0;
+                let r = 0.70 * (1.0 - t) + 0.09;
+                let y = 0.62 + t * 1.42;
+                let om = pal.emissive(materials, orn_cols[i % orn_cols.len()], 1.5);
+                let sz = if i % 3 == 0 { 0.078 } else { 0.045 };
+                let e = spawn_sphere(commands, pal, om, centre + Vec3::new(ang.cos() * r, y, ang.sin() * r), Vec3::splat(sz));
                 commands.entity(e).insert(SeasonDecorPart);
+                if i % 4 == 0 {
+                    let rib = spawn_box_rot(
+                        commands,
+                        pal,
+                        gold.clone(),
+                        centre + Vec3::new(ang.cos() * (r + 0.01), y, ang.sin() * (r + 0.01)),
+                        Vec3::new(0.24, 0.025, 0.018),
+                        Quat::from_euler(EulerRot::XYZ, 0.25, -ang, 0.32),
+                    );
+                    commands.entity(rib).insert(SeasonDecorPart);
+                }
             }
             for (gx, gz, gw, gh, gd, col) in [
                 (0.50_f32, 0.35_f32, 0.30_f32, 0.24_f32, 0.26_f32, "#3F7CC4"),
@@ -630,6 +831,16 @@ pub fn spawn_seasons_and_weather(
             ] {
                 commands.entity(e).insert(SeasonDecorPart);
             }
+            if let Some(ref mut m_assets) = meshes {
+                let branch_mesh = pal.add_mesh(m_assets, build_tet_peach_branch_mesh(3));
+                commands.spawn((
+                    WorldEntity,
+                    SeasonDecorPart,
+                    Mesh3d(branch_mesh),
+                    MeshMaterial3d(bark),
+                    Transform::from_translation(centre),
+                ));
+            }
             for (dx, dy, dz, r, alt) in [
                 (0.0_f32, 1.38_f32, 0.0_f32, 0.48_f32, false),
                 (0.32, 1.20, -0.18, 0.34, true),
@@ -644,6 +855,41 @@ pub fn spawn_seasons_and_weather(
                     Vec3::splat(r * 2.0),
                 );
                 commands.entity(b).insert(SeasonDecorPart);
+            }
+            // Lounge Tết kumquat tree (*cây quất*) with orange-gold fruits
+            let q_pos = if is_pro {
+                Vec3::new(9.2, 0.0, 4.6)
+            } else {
+                Vec3::new(5.1, 0.0, 3.8)
+            };
+            let q_pot = pal.mat(materials, "#9B4B2A", 0.55, 0.0);
+            let q_leaf = pal.matte(materials, "#2A6F38");
+            let q_fruit = pal.emissive(materials, "#FF8A18", 0.4);
+            let q_e = [
+                spawn_cyl(commands, pal, q_pot, q_pos + Vec3::new(0.0, 0.18, 0.0), 0.42, 0.36),
+                spawn_sphere(commands, pal, q_leaf, q_pos + Vec3::new(0.0, 0.72, 0.0), Vec3::new(0.68, 0.84, 0.68)),
+            ];
+            for e in q_e {
+                commands.entity(e).insert(SeasonDecorPart);
+            }
+            for i in 0..8 {
+                let a = (i as f32 / 8.0) * TAU;
+                let fy = 0.55 + (i % 3) as f32 * 0.16;
+                let fr = spawn_sphere(
+                    commands,
+                    pal,
+                    q_fruit.clone(),
+                    q_pos + Vec3::new(a.cos() * 0.26, fy, a.sin() * 0.26),
+                    Vec3::splat(0.065),
+                );
+                commands.entity(fr).insert(SeasonDecorPart);
+            }
+            // Lucky red lì xì envelopes on desks
+            for d in spec.desks.iter().take(6) {
+                let rot = Quat::from_rotation_y(d.ry + 0.18);
+                let lxp = Vec3::new(d.x, 0.768, d.z) + Quat::from_rotation_y(d.ry) * Vec3::new(-0.34, 0.0, 0.14);
+                let env = spawn_box_rot(commands, pal, lixi_red.clone(), lxp, Vec3::new(0.08, 0.008, 0.14), rot);
+                commands.entity(env).insert(SeasonDecorPart);
             }
             for i in 0..4 {
                 let ang = (i as f32) * FRAC_PI_2 + 0.3;
@@ -725,6 +971,7 @@ pub fn update_seasons_and_weather_system(
         (
             Without<WetFloorKitPart>,
             Without<HalloweenBat>,
+            Without<BatWing>,
             Without<HalloweenGhost>,
             Without<SnowFlake>,
         ),
@@ -735,21 +982,26 @@ pub fn update_seasons_and_weather_system(
             With<WetFloorKitPart>,
             Without<RainDrop>,
             Without<HalloweenBat>,
+            Without<BatWing>,
             Without<HalloweenGhost>,
             Without<SnowFlake>,
         ),
     >,
     mut q_bats: Query<
         (&HalloweenBat, &mut Transform),
-        (Without<RainDrop>, Without<HalloweenGhost>, Without<SnowFlake>),
+        (Without<RainDrop>, Without<BatWing>, Without<HalloweenGhost>, Without<SnowFlake>),
+    >,
+    mut q_wings: Query<
+        (&BatWing, &mut Transform),
+        (Without<RainDrop>, Without<HalloweenBat>, Without<HalloweenGhost>, Without<SnowFlake>),
     >,
     mut q_ghost: Query<
         (&HalloweenGhost, &mut Transform),
-        (Without<RainDrop>, Without<HalloweenBat>, Without<SnowFlake>),
+        (Without<RainDrop>, Without<HalloweenBat>, Without<BatWing>, Without<SnowFlake>),
     >,
     mut q_snow: Query<
         (&SnowFlake, &mut Transform),
-        (Without<RainDrop>, Without<HalloweenBat>, Without<HalloweenGhost>),
+        (Without<RainDrop>, Without<HalloweenBat>, Without<BatWing>, Without<HalloweenGhost>),
     >,
 ) {
     let dt = time.delta_secs().clamp(0.0, 0.25);
@@ -840,6 +1092,10 @@ pub fn update_seasons_and_weather_system(
         let yaw = (-a.sin() * bat.radius * bat.speed).atan2(a.cos() * bat.radius * 0.7 * bat.speed);
         tf.translation = Vec3::new(x, y, z);
         tf.rotation = Quat::from_rotation_y(yaw);
+    }
+    for (wing, mut tf) in &mut q_wings {
+        let flap = (sim_t * 14.0 + wing.phase).sin() * 0.72 * wing.side;
+        tf.rotation = Quat::from_rotation_z(flap);
     }
     for (ghost, mut tf) in &mut q_ghost {
         tf.translation.y = ghost.base_y + (sim_t * 1.4).sin() * 0.09;

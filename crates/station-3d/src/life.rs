@@ -19,6 +19,9 @@ pub const VN_WEATHER_CITIES: [(&str, &str, f64, f64); 8] = [
 /// so startup prefs, `SetWeatherCity`, and Settings UI highlights stay 100% consistent.
 pub fn weather_city_display(raw: &str) -> (String, String) {
     let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("off") {
+        return (String::new(), "Off".to_owned());
+    }
     if trimmed.eq_ignore_ascii_case("hcmc") || trimmed.eq_ignore_ascii_case("saigon") {
         return ("hcm".to_owned(), "TP. Hồ Chí Minh".to_owned());
     }
@@ -30,8 +33,7 @@ pub fn weather_city_display(raw: &str) -> (String, String) {
             return (code.to_owned(), name.to_owned());
         }
     }
-    let clean = if trimmed.is_empty() { "hcm" } else { trimmed };
-    (clean.to_ascii_lowercase(), clean.to_owned())
+    (trimmed.to_ascii_lowercase(), trimmed.to_owned())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -115,7 +117,7 @@ pub struct OfficeLifeState {
 impl Default for OfficeLifeState {
     fn default() -> Self {
         Self {
-            weather_city: "hcm".to_owned(),
+            weather_city: String::new(),
             weather_code: Some(1),
             temp_c: Some(31.0),
             cloud: 0.0,
@@ -198,6 +200,33 @@ pub fn spawn_life_elements(
     life: &OfficeLifeState,
 ) {
     life_systems::spawn_all_life_systems(commands, pal, materials, images, fonts, spec, life);
+}
+
+/// Spawns all 15 `life/` world elements with access to `Assets<Mesh>` and `ChibiMeshCache`
+/// so recursive 3D Tết peach branches, Lathe ghosts, and `ChibiRig` LiftTech/Postman spawn cleanly.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_life_elements_with_assets(
+    commands: &mut Commands,
+    pal: &mut WorldPalette,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    fonts: &mut FontEngine,
+    spec: &LayoutSpec,
+    life: &OfficeLifeState,
+    chibi_cache: &crate::chibi_meshes::ChibiMeshCache,
+) {
+    life_systems::spawn_all_life_systems_with_assets(
+        commands,
+        pal,
+        Some(meshes),
+        materials,
+        images,
+        fonts,
+        spec,
+        life,
+        Some(chibi_cache),
+    );
 }
 
 #[cfg(test)]
