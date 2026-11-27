@@ -5599,7 +5599,6 @@ struct LiveSync3dParams<'w, 's> {
             Option<&'static mut station_3d::NavWalker>,
             Option<&'static mut station_3d::WorkerLifecycle>,
             Option<&'static station_3d::ActivePropEntity>,
-            Option<&'static Children>,
             Option<&'static station_3d::ActiveRoutine>,
             Option<&'static station_3d::DrillEvacuating>,
         ),
@@ -5615,15 +5614,6 @@ struct LiveSync3dParams<'w, 's> {
         Without<station_3d::people::LiveSessionWorker>,
     >,
     dashes_q: Query<'w, 's, (Entity, &'static station_3d::TeamLineDash)>,
-    halo_q: Query<
-        'w,
-        's,
-        &'static mut MeshMaterial3d<StandardMaterial>,
-        (
-            With<station_3d::chibi::StatusHalo>,
-            Without<station_3d::desks::DeskScreen>,
-        ),
-    >,
     screens_q: Query<
         'w,
         's,
@@ -5631,7 +5621,6 @@ struct LiveSync3dParams<'w, 's> {
             &'static station_3d::desks::DeskScreen,
             &'static mut MeshMaterial3d<StandardMaterial>,
         ),
-        Without<station_3d::chibi::StatusHalo>,
     >,
 }
 
@@ -5780,7 +5769,6 @@ fn sync_live_sessions_to_3d(
         &mut sync3d.workers_q,
         &mut sync3d.subagents_q,
         &sync3d.dashes_q,
-        &mut sync3d.halo_q,
         &mut sync3d.screens_q,
     );
 }

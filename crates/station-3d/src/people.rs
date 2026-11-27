@@ -1,6 +1,6 @@
 use crate::chibi::{
-    ChibiConfig, ChibiDims, ChibiLook, ChibiRig, ChibiWorker, OutfitKind, StatusHalo, WorkerAnim,
-    compute_chibi_pose, halo_material_for_anim, spawn_chibi,
+    ChibiConfig, ChibiDims, ChibiLook, ChibiRig, ChibiWorker, OutfitKind, WorkerAnim,
+    compute_chibi_pose, spawn_chibi,
 };
 use crate::chibi_meshes::{ChibiMeshCache, HairStyle};
 use crate::chibi_props::{ActivePropEntity, PropKind, set_active_prop};
@@ -459,7 +459,6 @@ pub fn sync_live_workers_and_screens(
         Option<&mut NavWalker>,
         Option<&mut WorkerLifecycle>,
         Option<&ActivePropEntity>,
-        Option<&Children>,
         Option<&crate::cast::ActiveRoutine>,
         Option<&crate::life_systems::DrillEvacuating>,
     )>,
@@ -468,8 +467,7 @@ pub fn sync_live_workers_and_screens(
         Without<LiveSessionWorker>,
     >,
     dashes_q: &Query<(Entity, &TeamLineDash)>,
-    halo_q: &mut Query<&mut MeshMaterial3d<StandardMaterial>, (With<StatusHalo>, Without<DeskScreen>)>,
-    screens_q: &mut Query<(&DeskScreen, &mut MeshMaterial3d<StandardMaterial>), Without<StatusHalo>>,
+    screens_q: &mut Query<(&DeskScreen, &mut MeshMaterial3d<StandardMaterial>)>,
 ) {
     // 1. Remove any static preview seated workers once live sync takes ownership.
     for ent in preview_q.iter() {
@@ -528,7 +526,7 @@ pub fn sync_live_workers_and_screens(
     }
 
     // 3. Reconcile existing LiveSessionWorker entities: update in-place or despawn ended ones.
-    for (ent, mut live, mut chibi, walker, lifecycle, active_prop, children, routine_opt, evac_opt) in
+    for (ent, mut live, mut chibi, walker, lifecycle, active_prop, routine_opt, evac_opt) in
         workers_q.iter_mut()
     {
         let Some(&(spec_idx, target_desk)) = scratch.desired_indices.get(live.session_id.as_str()) else {
@@ -605,18 +603,6 @@ pub fn sync_live_workers_and_screens(
             }
         }
 
-        // Update halo color only if needed.
-        if let Some(kids) = children {
-            let halo_mat = halo_material_for_anim(palette, materials, next_anim);
-            for child in kids.iter() {
-                if let Ok(mut m) = halo_q.get_mut(child)
-                    && m.0 != halo_mat
-                {
-                    m.0 = halo_mat.clone();
-                }
-            }
-        }
-
         // Lazy prop attachment: ONLY call set_active_prop when desired prop actually changed
         // and no cultural routine or fire drill currently owns this worker.
         if !busy_override {
@@ -662,6 +648,8 @@ pub fn sync_live_workers_and_screens(
         let seed = stable_seed(&spec.session_id);
         let mut cfg = ChibiConfig::for_agent(&spec.agent, &spec.name, seed);
         cfg.look = look;
+        cfg.has_outerwear = true;
+        cfg.has_coat = true;
         let anim = anim_for_status(&spec.status);
         let root = spawn_chibi(
             commands,
@@ -862,14 +850,12 @@ pub fn sync_live_workers_in_world(world: &mut World, specs: &[LiveWorkerSpec], l
             Option<&mut NavWalker>,
             Option<&mut WorkerLifecycle>,
             Option<&ActivePropEntity>,
-            Option<&Children>,
             Option<&crate::cast::ActiveRoutine>,
             Option<&crate::life_systems::DrillEvacuating>,
         )>,
         Query<(Entity, &mut SubagentWorker, &ChibiWorker), Without<LiveSessionWorker>>,
         Query<(Entity, &TeamLineDash)>,
-        Query<&mut MeshMaterial3d<StandardMaterial>, (With<StatusHalo>, Without<DeskScreen>)>,
-        Query<(&DeskScreen, &mut MeshMaterial3d<StandardMaterial>), Without<StatusHalo>>,
+        Query<(&DeskScreen, &mut MeshMaterial3d<StandardMaterial>)>,
     )> = SystemState::new(world);
 
     let mut scratch = LiveSyncScratch::default();
@@ -886,7 +872,6 @@ pub fn sync_live_workers_in_world(world: &mut World, specs: &[LiveWorkerSpec], l
             mut workers_q,
             mut subagents_q,
             dashes_q,
-            mut halo_q,
             mut screens_q,
         ) = state.get_mut(world);
         if let (Some(cache), Some(mut pal), Some(scr_mats)) = (chibi_cache, pal, scr_mats) {
@@ -914,7 +899,6 @@ pub fn sync_live_workers_in_world(world: &mut World, specs: &[LiveWorkerSpec], l
                 &mut workers_q,
                 &mut subagents_q,
                 &dashes_q,
-                &mut halo_q,
                 &mut screens_q,
             );
         }
@@ -1018,10 +1002,11 @@ pub fn update_team_lines_system(
     }
 }
 
-/// Spawns and animates lightweight floating `"z"` bars above napping workers (`workers.js:56-69`).
+/// Spawns and animates crisp glyph `"z"` sprites above napping workers (`workers.js:56-69`).
 pub fn animate_sleep_z_system(
     time: Res<Time>,
     mut commands: Commands,
+    chibi_cache: Option<Res<ChibiMeshCache>>,
     mut palette: Option<ResMut<WorldPalette>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     workers: Query<(Entity, &ChibiWorker)>,
@@ -1042,8 +1027,8 @@ pub fn animate_sleep_z_system(
         tf.translation.y = 1.95 + z.age * 0.35;
         tf.translation.x = z.base_x + 0.25 + (life_left * 3.0).sin() * 0.08;
         tf.translation.z = z.base_z + 0.15;
-        let s = (0.09 + z.age * 0.03) * (life_left / 0.6).min(1.0);
-        tf.scale = Vec3::new(s, s * 0.35, s * 0.35);
+        let s = (0.14 + z.age * 0.05) * (life_left / 0.6).min(1.0);
+        tf.scale = Vec3::new(s, s, 1.0);
     }
 
     *spawn_accum += dt;
@@ -1055,7 +1040,10 @@ pub fn animate_sleep_z_system(
     let (Some(pal), Some(mats)) = (palette.as_deref_mut(), materials.as_deref_mut()) else {
         return;
     };
-    let z_mat = pal.emissive(mats, "#DCE8FF", 1.15);
+    let (z_mesh, z_mat) = match chibi_cache.as_deref() {
+        Some(cc) => (cc.plane.clone(), cc.sleep_z_mat.clone()),
+        None => (pal.unit_box.clone(), pal.emissive(mats, "#DCE8FF", 1.15)),
+    };
     for (ent, w) in &workers {
         if active_count >= 16 {
             break;
@@ -1073,10 +1061,11 @@ pub fn animate_sleep_z_system(
                 age: 0.0,
                 max_age: 2.2,
             },
-            Mesh3d(pal.unit_box.clone()),
+            Mesh3d(z_mesh.clone()),
             MeshMaterial3d(z_mat.clone()),
             Transform::from_xyz(w.base_pos.x + 0.25, 1.95, w.base_pos.z + 0.15)
-                .with_scale(Vec3::new(0.09, 0.03, 0.03)),
+                .with_scale(Vec3::new(0.14, 0.14, 1.0)),
+            bevy::pbr::NotShadowCaster,
         ));
     }
 }

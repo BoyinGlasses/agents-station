@@ -43,9 +43,15 @@ pub use cast::{
     OfficeStaffNpc, OutingShopKind, PhotoboothFlashLight, PhotoboothStage, RoutineCoordinator,
     RoutineKind, SongMood, StaffCastState, StaffRole, StreetOutingsState, karaoke_score,
 };
-pub use chibi::{ChibiLook, ChibiRig, OutfitKind, solve_two_bone_ik};
+pub use chibi::{
+    ChibiLook, ChibiRig, HeadphoneRig, OutfitKind, OuterwearRig, SantaHatRig, SweatDropSprite,
+    solve_two_bone_ik,
+};
 pub use chibi_meshes::{ChibiMeshCache, HairStyle};
-pub use chibi_props::{ActivePropEntity, HeldPropRoot, PropKind, set_active_prop};
+pub use chibi_props::{
+    ActivePropColors, ActivePropEntity, HeldPropRoot, PropColorOverrides, PropKind,
+    set_active_prop, set_active_prop_colored,
+};
 pub use demo::{DemoEmittedEvent, DemoSimState, LiveDemoSession, demo_battery};
 pub use desks::{DeskBedding, DeskKit, DeskMess, DeskScreen, LaptopLid};
 pub use entrance::{ElevatorDoors, EntranceDoor, Stairwell};

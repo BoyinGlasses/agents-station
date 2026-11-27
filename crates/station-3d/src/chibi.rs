@@ -1,5 +1,6 @@
 use crate::chibi_meshes::{ChibiMeshCache, HairStyle};
-use crate::palette::{WorldEntity, WorldPalette, parse_hex_rgb};
+use crate::palette::{MaterialFinish, WorldEntity, WorldPalette, parse_hex_rgb};
+use bevy::pbr::NotShadowCaster;
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -196,7 +197,9 @@ pub struct ChibiConfig {
     pub has_lanyard: bool,
     pub lanyard_color: &'static str,
     pub has_coat: bool,
+    pub has_outerwear: bool,
     pub coat_color: &'static str,
+    pub bag_color: &'static str,
     pub has_santa_hat: bool,
     pub has_visor: bool,
     pub seed: usize,
@@ -210,6 +213,7 @@ impl ChibiConfig {
             "#1E1E24", "#3B2618", "#5A3A2A", "#2C2228", "#6B4A33", "#232836",
         ];
         const PANTS: [&str; 4] = ["#33415C", "#3A3A44", "#2E3B4E", "#4A4458"];
+        const BAGS: [&str; 4] = ["#2B2F36", "#3A4B63", "#4E3D42", "#2F483E"];
         let shirt = match agent {
             "claude" => "#D97757",
             "codex" => "#3E9B74",
@@ -247,7 +251,9 @@ impl ChibiConfig {
             has_lanyard: false,
             lanyard_color: "#2F6FB5",
             has_coat: false,
+            has_outerwear: false,
             coat_color: "#2F3B52",
+            bag_color: BAGS[seed % BAGS.len()],
             has_santa_hat: false,
             has_visor: false,
             seed,
@@ -291,23 +297,23 @@ pub struct ChibiRig {
     pub mouth_smile: Entity,
     pub mouth_o: Entity,
     pub shadow: Entity,
+    pub sweat_drop: Entity,
+}
+
+#[derive(Component, Debug, Clone)]
+pub struct OuterwearRig {
+    pub parts: Vec<Entity>,
+    pub visible: bool,
 }
 
 #[derive(Component, Debug, Clone, Copy)]
-pub struct StatusHalo;
+pub struct HeadphoneRig;
 
-pub fn halo_material_for_anim(
-    palette: &mut WorldPalette,
-    materials: &mut Assets<StandardMaterial>,
-    anim: WorkerAnim,
-) -> Handle<StandardMaterial> {
-    match anim {
-        WorkerAnim::Work => palette.emissive(materials, "#3DDC84", 1.4),
-        WorkerAnim::Wait => palette.emissive(materials, "#FFB23F", 1.6),
-        WorkerAnim::Sleep => palette.emissive(materials, "#A08BD8", 1.0),
-        _ => palette.emissive(materials, "#6AAEFF", 0.8),
-    }
-}
+#[derive(Component, Debug, Clone, Copy)]
+pub struct SantaHatRig;
+
+#[derive(Component, Debug, Clone, Copy)]
+pub struct SweatDropSprite;
 
 fn darken_rgb(hex: &str, k: f32) -> (u8, u8, u8) {
     let (r, g, b) = parse_hex_rgb(hex);
@@ -599,6 +605,26 @@ fn spawn_mesh(
     e
 }
 
+fn spawn_mesh_no_shadow(
+    commands: &mut Commands,
+    parent: Entity,
+    mesh: Handle<Mesh>,
+    mat: Handle<StandardMaterial>,
+    tf: Transform,
+) -> Entity {
+    let e = commands
+        .spawn((
+            WorldEntity,
+            Mesh3d(mesh),
+            MeshMaterial3d(mat),
+            tf,
+            NotShadowCaster,
+        ))
+        .id();
+    commands.entity(parent).add_child(e);
+    e
+}
+
 fn spawn_group(commands: &mut Commands, parent: Entity, tf: Transform) -> Entity {
     let e = commands
         .spawn((WorldEntity, tf, Visibility::Visible))
@@ -626,31 +652,90 @@ pub fn spawn_chibi(
     let toy = cfg.look == ChibiLook::Toy;
     let r = d.r;
 
-    let skin_m = palette.mat(materials, cfg.skin, if toy { 0.55 } else { 0.50 }, 0.0);
+    let skin_m = palette.mat_finish(
+        materials,
+        cfg.skin,
+        if toy { 0.55 } else { 0.50 },
+        0.0,
+        false,
+        MaterialFinish::Skin { toy },
+    );
     let (er, eg, eb) = darken_rgb(cfg.skin, 0.94);
-    let ear_m = palette.mat_rgb(materials, er, eg, eb, 0.55, 0.0, false);
+    let ear_m = palette.mat_rgb_finish(
+        materials,
+        er,
+        eg,
+        eb,
+        0.55,
+        0.0,
+        false,
+        MaterialFinish::Skin { toy },
+    );
     let (nr, ng, nb) = darken_rgb(cfg.skin, 0.95);
-    let nose_m = palette.mat_rgb(materials, nr, ng, nb, 0.50, 0.0, false);
+    let nose_m = palette.mat_rgb_finish(
+        materials,
+        nr,
+        ng,
+        nb,
+        0.50,
+        0.0,
+        false,
+        MaterialFinish::Skin { toy },
+    );
     let (cr, cg, cb) = darken_rgb(cfg.skin, 0.86);
     let crease_m = palette.mat_rgb(materials, cr, cg, cb, 0.60, 0.0, false);
 
     let fabric_rough = if toy { 0.70 } else { 0.85 };
-    let top_m = palette.mat(materials, cfg.shirt, fabric_rough, 0.0);
+    let top_m = palette.mat_finish(
+        materials,
+        cfg.shirt,
+        fabric_rough,
+        0.0,
+        false,
+        MaterialFinish::Cloth,
+    );
     let (tdr, tdg, tdb) = darken_rgb(cfg.shirt, 0.74);
-    let top_dark_m = palette.mat_rgb(materials, tdr, tdg, tdb, fabric_rough, 0.0, false);
-    let pants_m = palette.mat(materials, cfg.pants, fabric_rough, 0.0);
+    let top_dark_m = palette.mat_rgb_finish(
+        materials,
+        tdr,
+        tdg,
+        tdb,
+        fabric_rough,
+        0.0,
+        false,
+        MaterialFinish::Cloth,
+    );
+    let pants_m = palette.mat_finish(
+        materials,
+        cfg.pants,
+        fabric_rough,
+        0.0,
+        false,
+        MaterialFinish::Cloth,
+    );
     let (pdr, pdg, pdb) = darken_rgb(cfg.pants, 0.85);
     let cuff_pants_m = if toy {
-        palette.mat_rgb(materials, pdr, pdg, pdb, fabric_rough, 0.0, false)
+        palette.mat_rgb_finish(
+            materials,
+            pdr,
+            pdg,
+            pdb,
+            fabric_rough,
+            0.0,
+            false,
+            MaterialFinish::Cloth,
+        )
     } else {
         pants_m.clone()
     };
 
-    let hair_m = palette.mat_double_sided(
+    let hair_m = palette.mat_finish(
         materials,
         cfg.hair,
         if toy { 0.50 } else { 0.42 },
-        0.04,
+        0.0,
+        true,
+        MaterialFinish::Hair { toy },
     );
     let (br, bg, bb) = darken_rgb(cfg.hair, 0.80);
     let brow_m = palette.mat_rgb(materials, br, bg, bb, 0.60, 0.0, false);
@@ -664,7 +749,7 @@ pub fn spawn_chibi(
     let lip_m = palette.mat(materials, if toy { "#A9483F" } else { "#B9544B" }, 0.45, 0.0);
     let mouth_o_m = palette.mat(materials, "#6E2B26", 0.55, 0.0);
     let blush_m = palette.mat_blend(materials, "#FF8E8E", if toy { 0.42 } else { 0.30 }, true);
-    let badge_m = halo_material_for_anim(palette, materials, anim);
+    let drop_m = palette.mat_blend(materials, "#7EC8F0", 0.85, true);
 
     let initial_pose = compute_chibi_pose(cfg.look, anim, sitting, phase, 0.0);
 
@@ -1004,7 +1089,7 @@ pub fn spawn_chibi(
         );
     }
 
-    // Optional ID lanyard (interns / farewell)
+    // Optional ID lanyard (interns / farewell / HR) with textured "THỰC TẬP SINH" front face
     if cfg.has_lanyard {
         let strap_m = palette.mat(materials, cfg.lanyard_color, 0.80, 0.0);
         let card_m = palette.mat(materials, "#FFFFFF", 0.50, 0.0);
@@ -1016,7 +1101,7 @@ pub fn spawn_chibi(
             let b = Vec3::new(sx * 0.012, cy + 0.06, zc);
             let diff = b - a;
             let len = diff.length();
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 spine,
                 cache.cyl.clone(),
@@ -1026,12 +1111,19 @@ pub fn spawn_chibi(
                     .with_scale(Vec3::new(0.009, len, 0.009)),
             );
         }
-        spawn_mesh(
+        spawn_mesh_no_shadow(
             commands,
             spine,
             cache.box_mesh.clone(),
             card_m,
             Transform::from_xyz(0.0, cy, zc + 0.003).with_scale(Vec3::new(0.085, 0.11, 0.006)),
+        );
+        spawn_mesh_no_shadow(
+            commands,
+            spine,
+            cache.plane.clone(),
+            cache.lanyard_intern_mat.clone(),
+            Transform::from_xyz(0.0, cy, zc + 0.0068).with_scale(Vec3::new(0.079, 0.103, 1.0)),
         );
     }
 
@@ -1128,6 +1220,197 @@ pub fn spawn_chibi(
     let (shoulder_r, elbow_r, hand_r) =
         build_arm(commands, 1.0, initial_pose.upper_r, initial_pose.fore_r);
 
+    // Full wear_outer rig (open coat, lapels, stand collar, pocket flaps, arm sleeves + cuffs, and 9-part backpack)
+    if cfg.has_coat || cfg.has_outerwear {
+        let coat_m = palette.mat_finish(
+            materials,
+            cfg.coat_color,
+            0.82,
+            0.0,
+            true,
+            MaterialFinish::Cloth,
+        );
+        let (cdr, cdg, cdb) = darken_rgb(cfg.coat_color, 0.72);
+        let coat_dark = palette.mat_rgb_finish(
+            materials,
+            cdr,
+            cdg,
+            cdb,
+            0.85,
+            0.0,
+            false,
+            MaterialFinish::Cloth,
+        );
+        let bag_m = palette.mat_finish(
+            materials,
+            cfg.bag_color,
+            0.70,
+            0.0,
+            false,
+            MaterialFinish::Cloth,
+        );
+        let (bdr, bdg, bdb) = darken_rgb(cfg.bag_color, 0.65);
+        let bag_dark = palette.mat_rgb(materials, bdr, bdg, bdb, 0.60, 0.0, false);
+        let buckle_m = palette.mat(materials, "#C9CED6", 0.30, 0.60);
+
+        let outer_vis = if cfg.has_coat {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        let mut outer_parts = Vec::with_capacity(28);
+        let mut spawn_outer = |parent: Entity, mesh: Handle<Mesh>, mat: Handle<StandardMaterial>, tf: Transform| {
+            let e = commands
+                .spawn((
+                    WorldEntity,
+                    Mesh3d(mesh),
+                    MeshMaterial3d(mat),
+                    tf,
+                    outer_vis,
+                    NotShadowCaster,
+                ))
+                .id();
+            commands.entity(parent).add_child(e);
+            outer_parts.push(e);
+        };
+
+        // 1. Coat body, lapels, stand-up collar & pocket flaps
+        spawn_outer(torso, cache.coat_handle(cfg.look), coat_m.clone(), Transform::IDENTITY);
+        spawn_outer(
+            torso,
+            cache.arc_collar.clone(),
+            coat_dark.clone(),
+            Transform::from_xyz(0.0, h * 0.93, -0.01)
+                .with_rotation(Quat::from_euler(
+                    EulerRot::XYZ,
+                    FRAC_PI_2 - 0.30,
+                    0.0,
+                    PI * 0.725,
+                ))
+                .with_scale(Vec3::splat(h * 0.20)),
+        );
+        let gap = 0.36_f32;
+        let r0 = d.torso_mid_r * 1.09 + 0.008;
+        for sx in [-1.0_f32, 1.0] {
+            spawn_outer(
+                torso,
+                cache.box_mesh.clone(),
+                coat_dark.clone(),
+                Transform::from_xyz(sx * gap.sin() * r0, h * 0.50, gap.cos() * r0)
+                    .with_rotation(Quat::from_euler(EulerRot::XYZ, -0.06, sx * gap, sx * 0.12))
+                    .with_scale(Vec3::new(0.04, h * 0.62, 0.014)),
+            );
+            spawn_outer(
+                torso,
+                cache.box_mesh.clone(),
+                coat_dark.clone(),
+                Transform::from_xyz(sx * r0 * 0.62, h * 0.20, r0 * 0.80)
+                    .with_rotation(Quat::from_rotation_y(sx * 0.62))
+                    .with_scale(Vec3::new(0.09, 0.022, 0.03)),
+            );
+        }
+
+        // 2. Coat sleeves over both arms
+        for (sh, el) in [(shoulder_l, elbow_l), (shoulder_r, elbow_r)] {
+            spawn_outer(
+                sh,
+                cache.sphere.clone(),
+                coat_m.clone(),
+                Transform::from_scale(Vec3::splat(d.arm_r * 1.20)),
+            );
+            spawn_outer(
+                sh,
+                cache.cyl.clone(),
+                coat_m.clone(),
+                Transform::from_xyz(0.0, -d.upper * 0.5, 0.0)
+                    .with_scale(Vec3::new(d.arm_r * 1.22, d.upper, d.arm_r * 1.22)),
+            );
+            spawn_outer(
+                el,
+                cache.sphere.clone(),
+                coat_m.clone(),
+                Transform::from_scale(Vec3::splat(d.arm_r * 1.12)),
+            );
+            spawn_outer(
+                el,
+                cache.cyl.clone(),
+                coat_m.clone(),
+                Transform::from_xyz(0.0, -d.fore * 0.45, 0.0)
+                    .with_scale(Vec3::new(d.arm_r * 1.16, d.fore * 0.90, d.arm_r * 1.16)),
+            );
+            spawn_outer(
+                el,
+                cache.cyl.clone(),
+                coat_dark.clone(),
+                Transform::from_xyz(0.0, -d.fore + 0.05, 0.0)
+                    .with_scale(Vec3::new(d.arm_r * 1.24, 0.05, d.arm_r * 1.24)),
+            );
+        }
+
+        // 3. 9-part 3D backpack mounted on spine (`chibi-rig.js:598-608`)
+        let back = -(d.torso_mid_r * 0.82 * 1.09 + 0.01);
+        let bw = tr * 1.25;
+        let bh = h * 0.62;
+        let bd = 0.13;
+        spawn_outer(
+            spine,
+            cache.box_mesh.clone(),
+            bag_m.clone(),
+            Transform::from_xyz(0.0, h * 0.50, back - bd * 0.5).with_scale(Vec3::new(bw, bh, bd)),
+        );
+        spawn_outer(
+            spine,
+            cache.box_mesh.clone(),
+            bag_m,
+            Transform::from_xyz(0.0, h * 0.36, back - bd - 0.02)
+                .with_scale(Vec3::new(bw * 0.72, bh * 0.38, 0.05)),
+        );
+        spawn_outer(
+            spine,
+            cache.box_mesh.clone(),
+            bag_dark.clone(),
+            Transform::from_xyz(0.0, h * 0.46, back - bd - 0.046)
+                .with_scale(Vec3::new(bw * 0.74, 0.012, 0.012)),
+        );
+        spawn_outer(
+            spine,
+            cache.box_mesh.clone(),
+            bag_dark.clone(),
+            Transform::from_xyz(0.0, h * 0.50 + bh * 0.44, back - bd * 0.5 - 0.008)
+                .with_scale(Vec3::new(bw * 0.82, 0.016, bd * 0.86)),
+        );
+        spawn_outer(
+            spine,
+            cache.arc_pi_med.clone(),
+            bag_dark.clone(),
+            Transform::from_xyz(0.0, h * 0.50 + bh * 0.5, back - bd * 0.5)
+                .with_scale(Vec3::splat(0.035)),
+        );
+        for sx in [-1.0_f32, 1.0] {
+            spawn_outer(
+                spine,
+                cache.arc_pi_med.clone(),
+                bag_dark.clone(),
+                Transform::from_xyz(sx * tr * 0.42, h * 0.60, back * 0.35)
+                    .with_rotation(Quat::from_rotation_y(FRAC_PI_2))
+                    .with_scale(Vec3::new(h * 0.30, h * 0.30, h * 0.30 * 1.15)),
+            );
+            spawn_outer(
+                spine,
+                cache.cyl.clone(),
+                buckle_m.clone(),
+                Transform::from_xyz(sx * tr * 0.42, h * 0.36, -back * 0.82)
+                    .with_rotation(Quat::from_rotation_x(FRAC_PI_2))
+                    .with_scale(Vec3::new(0.024, 0.01, 0.024)),
+            );
+        }
+
+        commands.entity(root).insert(OuterwearRig {
+            parts: outer_parts,
+            visible: cfg.has_coat,
+        });
+    }
+
     // Head + sculpted skull + ears + layered eyes + brows + nose + mouth + blush + hair + accessories
     let head = spawn_group(
         commands,
@@ -1150,7 +1433,7 @@ pub fn spawn_chibi(
         );
         if !toy {
             let ir = r * 0.12;
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 head,
                 cache.sphere.clone(),
@@ -1161,7 +1444,7 @@ pub fn spawn_chibi(
         }
     }
 
-    // Layered Eyes & Brows
+    // Layered Eyes & Brows (all micro-meshes tagged NotShadowCaster so only skull/hair cast shadows)
     let sclera_m = palette.mat(materials, "#FBFAF7", 0.30, 0.0);
     let limbal_m = palette.mat(materials, "#1E1612", 0.30, 0.0);
     let pupil_m = palette.mat(materials, "#14100E", 0.20, 0.0);
@@ -1182,7 +1465,7 @@ pub fn spawn_chibi(
                 eye,
                 Transform::from_scale(Vec3::new(1.0, 1.0 - 0.9 * initial_pose.lid, 1.0)),
             );
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 ball,
                 cache.sphere.clone(),
@@ -1193,7 +1476,7 @@ pub fn spawn_chibi(
                     r * 0.12 * 0.42,
                 )),
             );
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 ball,
                 cache.sphere.clone(),
@@ -1201,7 +1484,7 @@ pub fn spawn_chibi(
                 Transform::from_xyz(-r * 0.03, r * 0.05, r * 0.04)
                     .with_scale(Vec3::new(r * 0.042, r * 0.042, r * 0.042 * 0.40)),
             );
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 ball,
                 cache.sphere.clone(),
@@ -1211,7 +1494,7 @@ pub fn spawn_chibi(
             );
             let bx = sx * r * 0.37;
             let by = r * 0.11;
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 head,
                 cache.arc_brow.clone(),
@@ -1237,16 +1520,14 @@ pub fn spawn_chibi(
                 eye,
                 Transform::from_scale(Vec3::new(1.0, 1.0 - 0.9 * initial_pose.lid, 1.0)),
             );
-            // Sclera
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 ball,
                 cache.sphere.clone(),
                 sclera_m.clone(),
                 Transform::from_scale(Vec3::new(e, e * 1.06, e * 0.55)),
             );
-            // Dark limbal ring
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 ball,
                 cache.sphere.clone(),
@@ -1257,8 +1538,7 @@ pub fn spawn_chibi(
                     0.052 * k * 0.30,
                 )),
             );
-            // Colored iris
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 ball,
                 cache.sphere.clone(),
@@ -1269,8 +1549,7 @@ pub fn spawn_chibi(
                     0.048 * k * 0.30,
                 )),
             );
-            // Lower iris specular crescent
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 ball,
                 cache.sphere.clone(),
@@ -1281,8 +1560,7 @@ pub fn spawn_chibi(
                     0.03 * k * 0.25,
                 )),
             );
-            // Deep black pupil
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 ball,
                 cache.sphere.clone(),
@@ -1293,8 +1571,7 @@ pub fn spawn_chibi(
                     0.025 * k * 0.30,
                 )),
             );
-            // Twin white specular catchlights
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 ball,
                 cache.sphere.clone(),
@@ -1305,7 +1582,7 @@ pub fn spawn_chibi(
                     0.014 * k * 0.40,
                 )),
             );
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 ball,
                 cache.sphere.clone(),
@@ -1316,8 +1593,8 @@ pub fn spawn_chibi(
                     0.007 * k * 0.40,
                 )),
             );
-            // Upper lash line + outer wing flick
-            let lash = spawn_mesh(
+            // Upper lash line + upward-sheared outer wing flick (`chibi-rig.js:236-237`)
+            let lash = spawn_mesh_no_shadow(
                 commands,
                 eye,
                 cache.arc_pi_thin.clone(),
@@ -1330,17 +1607,16 @@ pub fn spawn_chibi(
                     ),
                 ),
             );
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 lash,
                 cache.capsule.clone(),
                 lash_m.clone(),
-                Transform::from_xyz(sx * 1.07, 0.17, 0.0)
-                    .with_rotation(Quat::from_rotation_z(sx * -1.0))
-                    .with_scale(Vec3::new(0.22, 0.32, 0.22)),
+                Transform::from_xyz(sx * 1.07, 0.20, 0.0)
+                    .with_rotation(Quat::from_rotation_z(sx * -0.78))
+                    .with_scale(Vec3::new(0.20, 0.34, 0.20)),
             );
-            // Upper eyelid crease
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 eye,
                 cache.arc_crease.clone(),
@@ -1349,10 +1625,9 @@ pub fn spawn_chibi(
                     .with_rotation(Quat::from_rotation_z(PI * 0.15))
                     .with_scale(Vec3::new(0.068 * k, 0.068 * k * 1.06, 0.068 * k * 0.70)),
             );
-            // Thick arched eyebrow
             let bx = sx * r * 0.35;
             let by = r * 0.21;
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 head,
                 cache.arc_brow.clone(),
@@ -1370,7 +1645,7 @@ pub fn spawn_chibi(
     // Nose
     let nose_y = if toy { -r * 0.25 } else { -r * 0.24 };
     let nr_rad = r * if toy { 0.055 } else { 0.08 };
-    spawn_mesh(
+    spawn_mesh_no_shadow(
         commands,
         head,
         cache.sphere.clone(),
@@ -1390,6 +1665,7 @@ pub fn spawn_chibi(
             Transform::from_xyz(0.0, m_y + r * 0.04, d.surf(0.0, m_y) - r * 0.005)
                 .with_rotation(Quat::from_rotation_z(PI))
                 .with_scale(Vec3::splat(smile_r)),
+            NotShadowCaster,
             if initial_pose.mouth_o {
                 Visibility::Hidden
             } else {
@@ -1409,6 +1685,7 @@ pub fn spawn_chibi(
                 r * 0.07 * 1.1,
                 r * 0.07 * 0.4,
             )),
+            NotShadowCaster,
             if initial_pose.mouth_o {
                 Visibility::Visible
             } else {
@@ -1423,7 +1700,7 @@ pub fn spawn_chibi(
         let bx = sx * r * 0.52;
         let by = -r * 0.27;
         let br_rad = r * 0.14;
-        spawn_mesh(
+        spawn_mesh_no_shadow(
             commands,
             head,
             cache.sphere.clone(),
@@ -1526,13 +1803,16 @@ pub fn spawn_chibi(
     match cfg.accessory {
         Some("headphones") => {
             let hp_m = palette.mat(materials, "#2B2F36", 0.35, 0.30);
-            spawn_mesh(
-                commands,
-                head,
-                cache.arc_pi_thin.clone(),
-                hp_m.clone(),
-                Transform::from_xyz(0.0, r * 0.05, 0.0).with_scale(Vec3::splat(hr * 1.08)),
-            );
+            let band = commands
+                .spawn((
+                    WorldEntity,
+                    HeadphoneRig,
+                    Mesh3d(cache.arc_headphone.clone()),
+                    MeshMaterial3d(hp_m.clone()),
+                    Transform::from_xyz(0.0, r * 0.05, 0.0).with_scale(Vec3::splat(hr * 1.08)),
+                ))
+                .id();
+            commands.entity(head).add_child(band);
             for sx in [-1.0_f32, 1.0] {
                 spawn_mesh(
                     commands,
@@ -1560,7 +1840,7 @@ pub fn spawn_chibi(
             let gy = if toy { -r * 0.10 } else { -r * 0.06 };
             let gr = r * if toy { 0.20 } else { 0.24 };
             for sx in [-1.0_f32, 1.0] {
-                spawn_mesh(
+                spawn_mesh_no_shadow(
                     commands,
                     head,
                     cache.torus_thin.clone(),
@@ -1569,7 +1849,7 @@ pub fn spawn_chibi(
                         .with_rotation(Quat::from_rotation_y(sx * 0.25))
                         .with_scale(Vec3::splat(gr)),
                 );
-                spawn_mesh(
+                spawn_mesh_no_shadow(
                     commands,
                     head,
                     cache.box_mesh.clone(),
@@ -1579,7 +1859,7 @@ pub fn spawn_chibi(
                         .with_scale(Vec3::new(r * 0.03, r * 0.03, r * 0.75)),
                 );
             }
-            spawn_mesh(
+            spawn_mesh_no_shadow(
                 commands,
                 head,
                 cache.arc_pi_thick.clone(),
@@ -1692,52 +1972,70 @@ pub fn spawn_chibi(
         );
     }
 
-    // Optional Santa hat (Christmas season)
+    // 2-part bent Santa hat (Christmas season, `chibi-rig.js:635-647`)
     if cfg.has_santa_hat {
-        let red_m = palette.mat(materials, "#C8283A", 0.85, 0.0);
+        let red_m = palette.mat_double_sided(materials, "#C8283A", 0.85, 0.0);
         let fur_m = palette.mat(materials, "#F7F4EE", 0.95, 0.0);
-        let hat_g = spawn_group(
-            commands,
-            head,
-            Transform::from_xyz(0.0, r * 0.62, -r * 0.06)
-                .with_rotation(Quat::from_euler(EulerRot::XYZ, -0.22, 0.0, 0.12)),
-        );
+        let hat_g = commands
+            .spawn((
+                WorldEntity,
+                SantaHatRig,
+                Transform::from_xyz(0.0, r * 0.62, -r * 0.06)
+                    .with_rotation(Quat::from_euler(EulerRot::XYZ, -0.22, 0.0, 0.12)),
+                Visibility::Visible,
+            ))
+            .id();
+        commands.entity(head).add_child(hat_g);
         spawn_mesh(
             commands,
             hat_g,
-            cache.cone.clone(),
+            cache.santa_cone_base.clone(),
+            red_m.clone(),
+            Transform::from_xyz(0.0, r * 0.27, 0.0).with_scale(Vec3::splat(r)),
+        );
+        let tip_g = spawn_group(
+            commands,
+            hat_g,
+            Transform::from_xyz(0.0, r * 0.54, 0.0).with_rotation(Quat::from_rotation_z(-0.9)),
+        );
+        spawn_mesh(
+            commands,
+            tip_g,
+            cache.santa_cone_tip.clone(),
             red_m,
-            Transform::from_xyz(0.0, r * 0.45, 0.0).with_scale(Vec3::new(r * 1.65, r * 0.95, r * 1.65)),
+            Transform::from_xyz(0.0, r * 0.30, 0.0).with_scale(Vec3::splat(r)),
+        );
+        spawn_mesh(
+            commands,
+            tip_g,
+            cache.sphere.clone(),
+            fur_m.clone(),
+            Transform::from_xyz(0.0, r * 0.62, 0.0).with_scale(Vec3::splat(r * 0.15)),
         );
         spawn_mesh(
             commands,
             hat_g,
             cache.torus_med.clone(),
-            fur_m.clone(),
+            fur_m,
             Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2))
                 .with_scale(Vec3::splat(r * 0.86)),
         );
-        spawn_mesh(
-            commands,
-            hat_g,
-            cache.sphere.clone(),
-            fur_m,
-            Transform::from_xyz(r * 0.35, r * 0.88, -r * 0.10).with_scale(Vec3::splat(r * 0.15)),
-        );
     }
 
-    // Subtle glowing status halo dot above head (kept as direct child of root for live sync)
-    let halo_y = d.hip_y + d.head_y + r * 1.48;
-    let halo = commands
+    // Sweat teardrop sprite (`P.drop`, `chibi-rig.js:468-469`)
+    let sweat_drop = commands
         .spawn((
             WorldEntity,
-            StatusHalo,
+            SweatDropSprite,
             Mesh3d(cache.sphere.clone()),
-            MeshMaterial3d(badge_m),
-            Transform::from_xyz(0.0, halo_y, 0.0).with_scale(Vec3::splat(0.055)),
+            MeshMaterial3d(drop_m),
+            Transform::from_xyz(r, d.hip_y + d.head_y + r * 0.50, 0.20)
+                .with_scale(Vec3::new(0.04, 0.065, 0.04)),
+            NotShadowCaster,
+            Visibility::Hidden,
         ))
         .id();
-    commands.entity(root).add_child(halo);
+    commands.entity(root).add_child(sweat_drop);
 
     commands.entity(root).insert(ChibiRig {
         look: cfg.look,
@@ -1761,6 +2059,7 @@ pub fn spawn_chibi(
         mouth_smile,
         mouth_o,
         shadow,
+        sweat_drop,
     });
 
     root
