@@ -2,7 +2,7 @@
 
 Generated from Golden Oracle d:\\mystation\\my-station (477 source files + 106 HTTP/SSE/OTLP endpoints + 4 bootstrap items).
 
-Status: 440 verified `[x]` | 147 partial/stubbed `[~]` | 0 unported `[ ]` | 587 total
+Status: 452 verified `[x]` | 135 partial/stubbed `[~]` | 0 unported `[ ]` | 587 total
 
 > Honest Audit Status: `[x]` = verified real parity, `[~]` = partial/stubbed/security-pending, `[ ]` = unported or dummy endpoint.
 
@@ -116,21 +116,21 @@ Status: 440 verified `[x]` | 147 partial/stubbed `[~]` | 0 unported `[ ]` | 587 
 ## P3 — 3D World Core, Layouts, Furniture & Props (55 files)
 
 - [x] src/office/core/env.js -> `crates/station-3d/src/layout.rs::OfficeLayout` (tested + visual)
-- [~] src/office/core/loop.js -> `crates/station-3d/src/lib.rs::OfficeWorldPlugin` (all cast, life, street, FP, lighting & animation systems wired & verified)
-- [~] src/office/core/optimize.js -> `crates/station-3d/src/{palette,backdrops,chibi_meshes,street/mod}.rs` (`RENDER_WORLD` textures/meshes, shared `ChibiMeshCache` 689 KB, 1-cascade shadows, 293 MB Pro / 338 MB HQ)
+- [x] src/office/core/loop.js -> `crates/station-3d/src/lib.rs::OfficeWorldPlugin` + `station-3d/src/camera.rs` + `station-app/src/fps.rs` (60/30/20/8/2/0 motion governor, 1-exp(-dt*4) glide, 0.95^(dt*60) inertia, keepNear, holdAboveGround, autoCam verified)
+- [x] src/office/core/optimize.js -> `crates/station-3d/src/{quality,palette,backdrops,chibi_meshes,street/mod}.rs` (`QualityTier` Default=Medium + Auto/High/Low, >42ms EMA stepdown, CPU mipmaps & 8x anisotropy, 0-leak purge verified)
 - [x] src/office/core/state.js -> `crates/station-3d/src/{lights,interact,life,cast/mod}.rs` (full runtime state & 0-leak unload reset verified)
 - [x] src/office/core/world-boot.js -> `crates/station-3d/src/lib.rs::OfficeWorldPlugin` + `spawn_full_office_world_with_life` (verified Cozy/Pro/HQ + all 10 Web↔Native PNG pairs)
-- [~] src/office/interact/first-person.js -> `crates/station-3d/src/camera.rs::FirstPersonController` (10cm `ObstacleGrid`, `"Bạn"` avatar, lift-to-street `fp-fade`, walk-in shop/pool/tv-games verified)
-- [~] src/office/interact/place-cards.js -> `crates/station-3d/src/interact.rs::PlaceCardState` + `station-ui/src/shell/stage_overlays.rs` (live picking + place card verified)
-- [~] src/office/interact/place-chips.js -> `crates/station-3d/src/interact.rs::InteractiveProp` + `station-ui/src/labels3d.rs` (live hover & click chips verified)
-- [~] src/office/interact/props.js -> `crates/station-3d/src/interact.rs::PropActivated` (cat/arcade/printer/shredder/billiards/aquarium/karaoke/microwave/vacuum/switches wired & tested)
-- [~] src/office/interact/rings.js -> `crates/station-3d/src/interact.rs::HoverRing` (live `bevy_picking` hover ring verified)
-- [~] src/office/main.js -> `crates/station-app/src/{main,bridge,tray,fps}.rs` + `crates/station-3d/src/lib.rs` (`TrayDaemon` + `--gui-worker` + `--lite`/`--panel` + 3D certified)
+- [x] src/office/interact/first-person.js -> `crates/station-3d/src/camera.rs::FirstPersonController` (10cm outer/railing/booth `ObstacleGrid`, 2.0 m/s, 1.529m/1.288m eyes, view-cone `KeyE` dispatch, `"Bạn"` avatar, live `TvGames` input & Billiards 3D aim verified)
+- [x] src/office/interact/place-cards.js -> `crates/station-3d/src/interact.rs::PlaceCardState` + `station-ui/src/shell/stage_overlays.rs` + `station-app/src/bridge.rs` (3D projected ±22px PlaceCard, empty-stage close, window/door/printer/wc builders verified)
+- [x] src/office/interact/place-chips.js -> `crates/station-3d/src/interact.rs::InteractiveProp` + `station-app/src/bridge.rs` (projected worker tags & zone chips incl. door/wc/window/deploy y=0.16 verified)
+- [x] src/office/interact/props.js -> `crates/station-3d/src/interact.rs::PropActivated` + `stage_overlays.rs` (transient back-face `HoverOutlineShell`, `#FFB347` boost, `.ptip` prop tooltip, multi-mesh restore verified)
+- [x] src/office/interact/rings.js -> `crates/station-3d/src/interact.rs::{HoverRing,SelectionRing}` (flat people-only `annulus_ring_mesh` hover/selection rings verified)
+- [~] src/office/main.js -> `crates/station-app/src/{main,bridge,tray,fps}.rs` + `crates/station-3d/src/lib.rs` (`TrayDaemon` + `--gui-worker` + `--lite`/`--panel` + 3D certified; Settings/Audio finalized Phases 4/6)
 - [x] src/office/net/live.js -> `crates/station-core/src/http/sse.rs` + `crates/station-app/src/bridge.rs` (live SSE/HTTP + InProcess dual-server Oracle certified)
-- [~] src/office/scene/blocks.js -> `crates/station-3d/src/palette.rs` (unit primitives, material dedupe, `RENDER_WORLD` repeating tiles & dynamic pixel screens verified)
-- [~] src/office/scene/lights.js -> `crates/station-3d/src/lights.rs` + `crates/station-3d/src/ibl.rs` (4-cubemap procedural IBL, per-layout shadows, sun+bounce+room lamps, day/night verified)
-- [~] src/office/scene/quality.js -> `crates/station-app/src/{gpu,main}.rs` + `crates/station-3d/src/camera.rs` (`Msaa::Sample4` 3D / `Msaa::Off` Lite 2D, `1024px` dir / `128px` point shadows tuned for ≤300 MB Pro / ≤380 MB HQ, `MemoryHints`, 0-leak unload verified)
-- [~] src/office/scene/renderer.js -> `crates/station-3d/src/camera.rs` + `crates/station-app/src/main.rs` (AgX tonemapping, Bloom, MSAA4, IBL, 4 Gate V2 PNGs verified)
+- [x] src/office/scene/blocks.js -> `crates/station-3d/src/palette.rs` + `crates/station-3d/src/shaders/` (`rounded_box_mesh`, `rug_mesh`, `cup_steam`, `shop_interior`, `hover_outline` WGSL shaders & mipmaps verified)
+- [x] src/office/scene/lights.js -> `crates/station-3d/src/lights.rs` + `crates/station-3d/src/ibl.rs` (7-mip GGX + diffuse cubemap IBL, 0.25s `ROOM_LAMPS`, `#FFE6C7` day sun shadow bias `0.45`, lightning+thunder, 16% nap dimming, day-off bollards/booths, `CityShadowCaster` verified)
+- [x] src/office/scene/quality.js -> `crates/station-3d/src/quality.rs` + `station-app/src/{gpu,fps,main}.rs` (`QualityTier` Default=Medium + Auto/High/Low, Win32 RAM/SPI_GETCLIENTAREAANIMATION, `60/30/20/8/2/0` FPS governor verified)
+- [x] src/office/scene/renderer.js -> `crates/station-3d/src/{camera,sky}.rs` + `crates/station-app/src/main.rs` (3-stop sky dome, dynamic `DistanceFog`, `ortho_frustum_height`, HQ `[19,23,19]`, `zoomToCursor`, `far=320`, Photo 360° unlock verified)
 - [~] src/office/world/cozy-room.js -> `crates/station-3d/src/rooms.rs::spawn_office_shell` (parquet floor, wainscot slats, posters, rugs verified `v2-gate-cozy.png`)
 - [~] src/office/world/desks.js -> `crates/station-3d/src/desks.rs::spawn_desks` (9/12/44 desks, tilted laptops, coats/backpacks, nap bedding, 4-stage git mess verified)
 - [~] src/office/world/entrance.js -> `crates/station-3d/src/entrance.rs::spawn_entrance` (Cozy door/mat/shelf + Pro/HQ elevator, stairwell, exit sign verified)
@@ -322,7 +322,7 @@ Status: 440 verified `[x]` | 147 partial/stubbed `[~]` | 0 unported `[ ]` | 587 
 - [~] src/components/office/MacDrawer.tsx -> `crates/station-ui/src/drawers/mac_sys.rs` (unit tested + bridge wired)
 - [~] src/components/office/PhoneModal.tsx -> `crates/station-ui/src/drawers/modals.rs::draw_phone_modal` (real QR + PIN/LAN/tunnel/push tested)
 - [~] src/components/office/PhotoBar.tsx -> `crates/station-ui/src/shell/stage_overlays.rs` (unit tested + bridge wired)
-- [~] src/components/office/PlaceCard.tsx -> `crates/station-ui/src/shell/stage_overlays.rs` (unit tested)
+- [x] src/components/office/PlaceCard.tsx -> `crates/station-ui/src/shell/stage_overlays.rs` + `crates/station-app/src/bridge.rs` (3D-projected ±22px anchoring, empty-stage close, all place cards verified)
 - [~] src/components/office/ReplayBar.tsx -> `crates/station-ui/src/shell/stage_overlays.rs` (unit tested + bridge wired)
 - [~] src/components/office/SessionDrawer.tsx -> `crates/station-ui/src/drawers/session.rs` (unit tested + bridge wired)
 - [~] src/components/office/SessionRail.tsx -> `crates/station-ui/src/shell/session_rail.rs` (V1 6-PNG en/vi/th verified)
