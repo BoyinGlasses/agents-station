@@ -474,7 +474,7 @@ mod tests {
             assert_eq!(d.current_floor, 12);
             assert_eq!(d.shown_text, "12");
         }
-        pro.world_mut().resource_mut::<crate::life_systems::FireDrillState>().trigger();
+        pro.world_mut().resource_mut::<crate::life_systems::FireDrillState>().trigger(0.0);
         for _ in 0..18 {
             pro.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(250));
             pro.update();

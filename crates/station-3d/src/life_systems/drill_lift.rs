@@ -29,7 +29,7 @@ const WRAP_SECS: f32 = 3.0;
 pub enum DrillPhase {
     #[default]
     Idle,
-    Alarm,
+    AlarmEvacuate,
     Muster,
     Demo,
     Back,
@@ -41,6 +41,8 @@ pub struct FireDrillState {
     pub phase: DrillPhase,
     pub phase_elapsed: f32,
     pub sim_secs: f32,
+    pub last_triggered_at_secs: Option<f32>,
+    pub quarterly_drill_day: Option<u32>,
     pub strobe_on: bool,
     pub fire_level: f32,
     pub powder_visible: bool,
@@ -58,6 +60,8 @@ impl Default for FireDrillState {
             phase: DrillPhase::Idle,
             phase_elapsed: 0.0,
             sim_secs: 0.0,
+            last_triggered_at_secs: None,
+            quarterly_drill_day: None,
             strobe_on: false,
             fire_level: 0.0,
             powder_visible: false,
@@ -71,11 +75,12 @@ impl Default for FireDrillState {
 }
 
 impl FireDrillState {
-    pub fn trigger(&mut self) {
+    pub fn trigger(&mut self, sim_secs: f32) {
         if !self.enabled || self.phase != DrillPhase::Idle {
             return;
         }
-        self.phase = DrillPhase::Alarm;
+        self.phase = DrillPhase::AlarmEvacuate;
+        self.last_triggered_at_secs = Some(sim_secs);
         self.phase_elapsed = 0.0;
         self.fire_level = 0.0;
         self.powder_visible = false;
@@ -84,6 +89,11 @@ impl FireDrillState {
         self.evacuated_paths_wall_free = true;
         self.evac_dispatched = false;
         self.return_dispatched = false;
+    }
+
+    /// Outdoor sidewalk assembly muster point (`"ĐIỂM TẬP KẾT"`, `z > 9.0` strictly outside).
+    pub fn muster_point_world(&self) -> Vec3 {
+        Vec3::new(-7.8, crate::street::PAVE_Y, 12.2)
     }
 
     pub fn abort(&mut self) {
@@ -351,6 +361,20 @@ pub fn spawn_drill_and_lift_service(
     fonts: &mut FontEngine,
     spec: &LayoutSpec,
 ) {
+    spawn_drill_and_lift_service_with_chibi(commands, pal, materials, images, fonts, spec, None);
+}
+
+/// Spawns PCCC drill props and lift maintenance kit, using a full articulated `ChibiRig`
+/// for the lift technician whenever `ChibiMeshCache` is supplied.
+pub fn spawn_drill_and_lift_service_with_chibi(
+    commands: &mut Commands,
+    pal: &mut WorldPalette,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    fonts: &mut FontEngine,
+    spec: &LayoutSpec,
+    chibi_cache: Option<&crate::chibi_meshes::ChibiMeshCache>,
+) {
     let is_pro = spec.layout.is_pro();
 
     // 1. Wall-mounted fire alarm horn-strobes (`drill.js:53-65`)
@@ -496,54 +520,78 @@ pub fn spawn_drill_and_lift_service(
         commands.entity(*e).insert((LiftBarrierPart, Visibility::Hidden));
     }
 
-    // Blue-uniform lift technician at the call panel (visible during Work/Wrap)
+    // Blue-uniform lift technician at the call panel (full ChibiRig when cache available; visible during Work/Wrap)
     let tech_pos = Vec3::new(LIFT_FRONT + 0.38, 0.0, dz + 0.88);
-    let tech_shirt = pal.mat(materials, "#1F5FA8", 0.65, 0.0);
-    let tech_pants = pal.matte(materials, "#1E3A66");
-    let tech_skin = pal.mat(materials, "#EBC3A0", 0.55, 0.0);
-    let tech_cap = pal.matte(materials, "#1E3A66");
-    let meter_y = pal.mat(materials, "#F2C200", 0.4, 0.1);
-    let tech_root = commands
-        .spawn((
-            WorldEntity,
+    if let Some(cache) = chibi_cache {
+        let mut cfg = crate::chibi::ChibiConfig::for_agent("npc", "Kỹ thuật thang máy", 25);
+        cfg.shirt = "#1F5FA8";
+        cfg.pants = "#1E3A66";
+        cfg.outfit = crate::chibi::OutfitKind::Shirt;
+        cfg.accessory = Some("cap");
+        cfg.look = crate::chibi::ChibiLook::Pixar;
+        let tech_ent = crate::chibi::spawn_chibi(
+            commands,
+            cache,
+            pal,
+            materials,
+            &cfg,
+            tech_pos,
+            -FRAC_PI_2,
+            WorkerAnim::Work,
+            1.2,
+            false,
+        );
+        commands.entity(tech_ent).insert((
             LiftTechPart { base_pos: tech_pos },
-            Transform::from_translation(tech_pos).with_rotation(Quat::from_rotation_y(-FRAC_PI_2)),
+            crate::people::ChibiScale(1.0),
             Visibility::Hidden,
-        ))
-        .with_children(|p| {
-            p.spawn((
+        ));
+    } else {
+        let tech_shirt = pal.mat(materials, "#1F5FA8", 0.65, 0.0);
+        let tech_pants = pal.matte(materials, "#1E3A66");
+        let tech_skin = pal.mat(materials, "#EBC3A0", 0.55, 0.0);
+        let tech_cap = pal.matte(materials, "#1E3A66");
+        let meter_y = pal.mat(materials, "#F2C200", 0.4, 0.1);
+        commands
+            .spawn((
                 WorldEntity,
-                Mesh3d(pal.unit_cyl.clone()),
-                MeshMaterial3d(tech_pants),
-                Transform::from_xyz(0.0, 0.28, 0.0).with_scale(Vec3::new(0.24, 0.56, 0.24)),
-            ));
-            p.spawn((
-                WorldEntity,
-                Mesh3d(pal.unit_cyl.clone()),
-                MeshMaterial3d(tech_shirt),
-                Transform::from_xyz(0.0, 0.78, 0.0).with_scale(Vec3::new(0.32, 0.46, 0.26)),
-            ));
-            p.spawn((
-                WorldEntity,
-                Mesh3d(pal.unit_sphere.clone()),
-                MeshMaterial3d(tech_skin),
-                Transform::from_xyz(0.0, 1.18, 0.0).with_scale(Vec3::splat(0.32)),
-            ));
-            p.spawn((
-                WorldEntity,
-                Mesh3d(pal.unit_cyl.clone()),
-                MeshMaterial3d(tech_cap),
-                Transform::from_xyz(0.0, 1.32, 0.0).with_scale(Vec3::new(0.34, 0.08, 0.36)),
-            ));
-            p.spawn((
-                WorldEntity,
-                Mesh3d(pal.unit_box.clone()),
-                MeshMaterial3d(meter_y),
-                Transform::from_xyz(0.18, 0.86, 0.18).with_scale(Vec3::new(0.08, 0.14, 0.04)),
-            ));
-        })
-        .id();
-    let _ = tech_root;
+                LiftTechPart { base_pos: tech_pos },
+                Transform::from_translation(tech_pos).with_rotation(Quat::from_rotation_y(-FRAC_PI_2)),
+                Visibility::Hidden,
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    WorldEntity,
+                    Mesh3d(pal.unit_cyl.clone()),
+                    MeshMaterial3d(tech_pants),
+                    Transform::from_xyz(0.0, 0.28, 0.0).with_scale(Vec3::new(0.24, 0.56, 0.24)),
+                ));
+                p.spawn((
+                    WorldEntity,
+                    Mesh3d(pal.unit_cyl.clone()),
+                    MeshMaterial3d(tech_shirt),
+                    Transform::from_xyz(0.0, 0.78, 0.0).with_scale(Vec3::new(0.32, 0.46, 0.26)),
+                ));
+                p.spawn((
+                    WorldEntity,
+                    Mesh3d(pal.unit_sphere.clone()),
+                    MeshMaterial3d(tech_skin),
+                    Transform::from_xyz(0.0, 1.18, 0.0).with_scale(Vec3::splat(0.32)),
+                ));
+                p.spawn((
+                    WorldEntity,
+                    Mesh3d(pal.unit_cyl.clone()),
+                    MeshMaterial3d(tech_cap),
+                    Transform::from_xyz(0.0, 1.32, 0.0).with_scale(Vec3::new(0.34, 0.08, 0.36)),
+                ));
+                p.spawn((
+                    WorldEntity,
+                    Mesh3d(pal.unit_box.clone()),
+                    MeshMaterial3d(meter_y),
+                    Transform::from_xyz(0.18, 0.86, 0.18).with_scale(Vec3::new(0.08, 0.14, 0.04)),
+                ));
+            });
+    }
 
     // Inspection sticker inside elevator car back wall (`lift-service.js:93-95`)
     let sticker_m = pal.textured_lit(images, materials, draw_inspection_sticker(fonts), 0.45);
@@ -661,6 +709,8 @@ pub fn update_drill_and_lift_system(
     mut drill: Option<ResMut<FireDrillState>>,
     mut lift_svc: Option<ResMut<LiftServiceState>>,
     mut life: Option<ResMut<OfficeLifeState>>,
+    clock: Option<Res<crate::cast::CastClock>>,
+    altar: Option<Res<super::altar::AltarState>>,
     replay: Option<Res<ReplayState>>,
     nav: Option<Res<NavGraph>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
@@ -675,11 +725,26 @@ pub fn update_drill_and_lift_system(
             d.abort();
         }
         d.sim_secs += dt;
+        // Automatic 15:00 quarterly first-workday schedule trigger (`drill.js`)
+        if !in_replay
+            && d.phase == DrillPhase::Idle
+            && let (Some(clk), Some(alt)) = (clock.as_deref(), altar.as_deref())
+        {
+            let (y, mo, day) = alt.date_ymd;
+            if super::is_quarter_first_workday(y, mo, day)
+                && (900..=910).contains(&clk.minutes)
+                && d.quarterly_drill_day != Some(clk.day_index)
+            {
+                d.quarterly_drill_day = Some(clk.day_index);
+                let now = d.sim_secs;
+                d.trigger(now);
+            }
+        }
         if d.phase != DrillPhase::Idle {
             d.phase_elapsed += dt;
             match d.phase {
                 DrillPhase::Idle => {}
-                DrillPhase::Alarm => {
+                DrillPhase::AlarmEvacuate => {
                     // One-shot evacuation dispatch (zero per-frame Dijkstra allocations)
                     if !d.evac_dispatched {
                         d.evac_dispatched = true;
@@ -1026,8 +1091,8 @@ mod tests {
         app.world_mut().flush();
 
         assert!(app.world_mut().query::<&DrillStrobeLens>().iter(app.world()).count() >= 5);
-        app.world_mut().resource_mut::<FireDrillState>().trigger();
-        assert_eq!(app.world().resource::<FireDrillState>().phase, DrillPhase::Alarm);
+        app.world_mut().resource_mut::<FireDrillState>().trigger(0.0);
+        assert_eq!(app.world().resource::<FireDrillState>().phase, DrillPhase::AlarmEvacuate);
 
         let mut saw_muster_co = false;
         let mut saw_demo_spray = false;
@@ -1262,7 +1327,7 @@ mod tests {
         };
 
         // Trigger fire drill -> 1 tick dispatches evacuation one-shot
-        app.world_mut().resource_mut::<FireDrillState>().trigger();
+        app.world_mut().resource_mut::<FireDrillState>().trigger(0.0);
         app.world_mut()
             .resource_mut::<Time<()>>()
             .advance_by(std::time::Duration::from_millis(100));
@@ -1270,7 +1335,7 @@ mod tests {
 
         assert!(
             app.world().resource::<FireDrillState>().evac_dispatched,
-            "evac_dispatched must be set one-shot on entering Alarm"
+            "evac_dispatched must be set one-shot on entering AlarmEvacuate"
         );
         assert!(
             app.world().get::<DrillEvacuating>(worker_ent).is_some(),
@@ -1351,7 +1416,7 @@ mod tests {
         );
 
         // Abort mid-Alarm -> must also return home and clear DrillEvacuating
-        app.world_mut().resource_mut::<FireDrillState>().trigger();
+        app.world_mut().resource_mut::<FireDrillState>().trigger(0.0);
         app.world_mut()
             .resource_mut::<Time<()>>()
             .advance_by(std::time::Duration::from_millis(200));
@@ -1367,6 +1432,22 @@ mod tests {
         assert!(
             app.world().get::<DrillEvacuating>(worker_ent).is_none(),
             "aborted drill must return worker and remove DrillEvacuating"
+        );
+    }
+
+    #[test]
+    fn fire_drill_evacuates_to_outdoor_muster_and_weather_defaults_to_off() {
+        let mut drill = FireDrillState::default();
+        drill.trigger(0.0);
+        assert_eq!(drill.phase, DrillPhase::AlarmEvacuate);
+        assert!(drill.muster_point_world().z > 9.0);
+        assert_eq!(
+            crate::life_systems::seasons_weather::WeatherVisualState::default_city_pref(),
+            ""
+        );
+        assert!(
+            crate::life_systems::seasons_weather::build_tet_peach_branch_mesh(3).count_vertices()
+                > 120
         );
     }
 }
