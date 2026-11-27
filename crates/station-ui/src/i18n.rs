@@ -113,7 +113,7 @@ impl I18nStore {
     pub fn tr(&self, key: &str) -> String {
         let raw = self
             .lookup_value(key)
-            .and_then(|v| resolve_template(v, None))
+            .and_then(|v| resolve_template(v, None, &self.lang))
             .unwrap_or(key);
         self.fill_template(raw, &[])
     }
@@ -126,7 +126,7 @@ impl I18nStore {
             .and_then(|(_, v)| v.trim().parse::<usize>().ok());
         let raw = self
             .lookup_value(key)
-            .and_then(|v| resolve_template(v, count))
+            .and_then(|v| resolve_template(v, count, &self.lang))
             .unwrap_or(key);
         self.fill_template(raw, vars)
     }
@@ -135,7 +135,7 @@ impl I18nStore {
         let n_str = count.to_string();
         let raw = self
             .lookup_value(key)
-            .and_then(|v| resolve_template(v, Some(count)))
+            .and_then(|v| resolve_template(v, Some(count), &self.lang))
             .unwrap_or(key);
         self.fill_template(raw, &[("n", n_str.as_str())])
     }
@@ -145,7 +145,7 @@ impl I18nStore {
             Some(Value::Array(arr)) if !arr.is_empty() => {
                 arr[seed % arr.len()].as_str().unwrap_or(key)
             }
-            Some(v) => resolve_template(v, None).unwrap_or(key),
+            Some(v) => resolve_template(v, None, &self.lang).unwrap_or(key),
             None => key,
         };
         self.fill_template(raw, &[])
@@ -153,6 +153,45 @@ impl I18nStore {
 
     pub fn loaded_langs(&self) -> usize {
         self.bundles.len()
+    }
+
+    /// Returns all sorted dot-separated keys present in `base_lang` that are missing in `target_lang`.
+    pub fn missing_keys_compared_to(&self, base_lang: &str, target_lang: &str) -> Vec<String> {
+        fn collect_leaves(val: &Value, prefix: &str, out: &mut Vec<String>) {
+            if let Value::Object(map) = val {
+                // Skip plural sub-objects `{one, other}` when base leaf itself is a plural map;
+                // Wait: treat every leaf (or plural object) consistently by recursing object keys.
+                let is_plural_map =
+                    !map.is_empty() && map.keys().all(|k| matches!(k.as_str(), "one" | "other"));
+                if is_plural_map {
+                    if !prefix.is_empty() {
+                        out.push(prefix.to_owned());
+                    }
+                    return;
+                }
+                for (k, v) in map {
+                    let next = if prefix.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{prefix}.{k}")
+                    };
+                    collect_leaves(v, &next, out);
+                }
+            } else if !prefix.is_empty() {
+                out.push(prefix.to_owned());
+            }
+        }
+        let Some(base_root) = self.bundles.get(base_lang) else {
+            return Vec::new();
+        };
+        let mut base_keys = Vec::new();
+        collect_leaves(base_root, "", &mut base_keys);
+        let mut missing: Vec<String> = base_keys
+            .into_iter()
+            .filter(|k| lookup_value_in(self.bundles.get(target_lang), k).is_none())
+            .collect();
+        missing.sort();
+        missing
     }
 }
 
@@ -174,15 +213,21 @@ fn lookup_value_in<'a>(root: Option<&'a Value>, key: &str) -> Option<&'a Value> 
     Some(cur)
 }
 
-fn resolve_template(val: &Value, count: Option<usize>) -> Option<&str> {
+fn resolve_template<'a>(val: &'a Value, count: Option<usize>, lang: &str) -> Option<&'a str> {
     match val {
         Value::String(s) => Some(s.as_str()),
         Value::Object(map) => {
-            let preferred = if count == Some(1) { "one" } else { "other" };
-            map.get(preferred)
-                .or_else(|| map.get("other"))
-                .or_else(|| map.get("one"))
-                .and_then(Value::as_str)
+            if matches!(lang, "vi" | "th") {
+                map.get("other")
+                    .or_else(|| map.get("one"))
+                    .and_then(Value::as_str)
+            } else {
+                let preferred = if count == Some(1) { "one" } else { "other" };
+                map.get(preferred)
+                    .or_else(|| map.get("other"))
+                    .or_else(|| map.get("one"))
+                    .and_then(Value::as_str)
+            }
         }
         Value::Array(arr) => arr.first().and_then(Value::as_str),
         _ => None,
@@ -231,6 +276,16 @@ mod tests {
         assert_eq!(store.tr_vars("time.day", &[("n", "1")]), "1 day");
         assert_eq!(store.tr_vars("time.day", &[("n", "5")]), "5 days");
         assert_eq!(store.tr_vars("time.min", &[("n", "5")]), "5 min");
+        assert!(store.missing_keys_compared_to("en", "th").is_empty());
+
+        for lang in ["vi", "th"] {
+            let lstore = I18nStore::load_from_assets(&assets, lang);
+            let s1 = lstore.tr_count("activity.sessions", 1);
+            assert!(
+                s1.contains('1') && !s1.contains("{n}") && s1 != "activity.sessions",
+                "{lang} count=1 failed: {s1}"
+            );
+        }
     }
 
     #[test]
