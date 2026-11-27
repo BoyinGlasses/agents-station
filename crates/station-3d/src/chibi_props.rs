@@ -1,11 +1,13 @@
 use crate::chibi::{ChibiDims, ChibiRig};
 use crate::chibi_meshes::ChibiMeshCache;
 use crate::palette::{WorldEntity, WorldPalette};
+use bevy::pbr::NotShadowCaster;
 use bevy::prelude::*;
+use std::borrow::Cow;
 use std::f32::consts::{FRAC_PI_2, PI};
 
-/// All 15+ held & carried props ported 1:1 from `chibi-rig.js`.
-/// Spawned lazily on demand via `set_active_prop` — never pre-spawned hidden on every character.
+/// All held, carried & worn props ported 1:1 from `chibi-rig.js` + `staff.js` + `photobooth.js`.
+/// Spawned lazily on demand via `set_active_prop` / `set_active_prop_colored` — never pre-spawned hidden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PropKind {
     Mug,
@@ -37,6 +39,17 @@ pub enum PropKind {
     LunchBag,
     CarrierBag,
     GroceryBag,
+    WateringCan,
+    IncenseSticks,
+    Mop,
+    CleaningCloth,
+    TrashBag,
+    FarewellBox,
+    HrClipboard,
+    HeadbandBunny,
+    HeadbandCat,
+    HeadbandCrown,
+    HeadbandStar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,18 +59,36 @@ pub enum PropMount {
     SpineBook,
     SpineGamepad,
     SpineParcel,
+    HeadTop,
 }
 
 impl PropKind {
     pub fn mount(self) -> PropMount {
         match self {
-            PropKind::LunchBag | PropKind::CarrierBag | PropKind::GroceryBag => PropMount::LeftHand,
+            PropKind::LunchBag | PropKind::CarrierBag | PropKind::GroceryBag | PropKind::TrashBag => {
+                PropMount::LeftHand
+            }
             PropKind::Book => PropMount::SpineBook,
             PropKind::Gamepad => PropMount::SpineGamepad,
-            PropKind::ParcelBox => PropMount::SpineParcel,
+            PropKind::ParcelBox | PropKind::FarewellBox => PropMount::SpineParcel,
+            PropKind::HeadbandBunny
+            | PropKind::HeadbandCat
+            | PropKind::HeadbandCrown
+            | PropKind::HeadbandStar => PropMount::HeadTop,
             _ => PropMount::RightHand,
         }
     }
+}
+
+/// Optional per-shop / per-worker dynamic color overrides (`cup_band`, `paddle_face`,
+/// `home_lid`, `lunchbag`, `grocery_band`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PropColorOverrides {
+    pub cup_band: Option<Cow<'static, str>>,
+    pub paddle_face: Option<Cow<'static, str>>,
+    pub home_lid: Option<Cow<'static, str>>,
+    pub lunchbag: Option<Cow<'static, str>>,
+    pub grocery_band: Option<Cow<'static, str>>,
 }
 
 /// Stored on a chibi root entity to track its single lazily spawned active prop subtree.
@@ -66,6 +97,9 @@ pub struct ActivePropEntity {
     pub kind: PropKind,
     pub entity: Entity,
 }
+
+#[derive(Component, Debug, Clone, PartialEq, Eq, Default)]
+pub struct ActivePropColors(pub PropColorOverrides);
 
 /// Marker placed on the root entity of a lazily spawned held prop subtree.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,8 +136,9 @@ fn build_prop_parts(
     palette: &mut WorldPalette,
     materials: &mut Assets<StandardMaterial>,
     kind: PropKind,
+    colors: &PropColorOverrides,
 ) -> Vec<PropPart> {
-    let mut parts = Vec::with_capacity(8);
+    let mut parts = Vec::with_capacity(10);
     let mut m = |hex: &str, rough: f32, metal: f32| palette.mat(materials, hex, rough, metal);
 
     match kind {
@@ -141,7 +176,7 @@ fn build_prop_parts(
             let ice = m("#E6EEF2", 0.2, 0.0);
             let lid = m("#F2F6F8", 0.2, 0.0);
             let straw = m("#2E8B57", 0.6, 0.0);
-            let band = m("#E21F26", 0.85, 0.0);
+            let band = m(colors.cup_band.as_deref().unwrap_or("#E21F26"), 0.85, 0.0);
             parts.push(part(
                 cache.cyl.clone(),
                 drink,
@@ -426,7 +461,7 @@ fn build_prop_parts(
             ));
         }
         PropKind::Paddle => {
-            let face = m("#F2C230", 0.45, 0.0);
+            let face = m(colors.paddle_face.as_deref().unwrap_or("#F2C230"), 0.45, 0.0);
             let edge = m("#1E2125", 0.5, 0.0);
             parts.push(part(
                 cache.cyl.clone(),
@@ -574,7 +609,7 @@ fn build_prop_parts(
         PropKind::HomeBox => {
             let tub = m("#EEF1F2", 0.4, 0.0);
             let rice = m("#F4EFE2", 0.8, 0.0);
-            let lid = m("#2F7FD0", 0.45, 0.0);
+            let lid = m(colors.home_lid.as_deref().unwrap_or("#2F7FD0"), 0.45, 0.0);
             parts.push(part(
                 cache.box_mesh.clone(),
                 tub,
@@ -842,7 +877,7 @@ fn build_prop_parts(
             ));
         }
         PropKind::LunchBag => {
-            let bag = m("#2D4A73", 0.85, 0.0);
+            let bag = m(colors.lunchbag.as_deref().unwrap_or("#2D4A73"), 0.85, 0.0);
             let zip = m("#C9CED6", 0.35, 0.4);
             parts.push(part(
                 cache.box_mesh.clone(),
@@ -898,7 +933,7 @@ fn build_prop_parts(
             let greens_a = m("#5BAA3A", 0.8, 0.0);
             let greens_b = m("#3E8A2C", 0.8, 0.0);
             let carrot = m("#E8742A", 0.6, 0.0);
-            let band = m("#E21B2A", 0.8, 0.0);
+            let band = m(colors.grocery_band.as_deref().unwrap_or("#E21B2A"), 0.8, 0.0);
             parts.push(part(
                 cache.box_mesh.clone(),
                 plastic.clone(),
@@ -944,6 +979,265 @@ fn build_prop_parts(
                 Vec3::new(0.222, 0.035, 0.132),
             ));
         }
+        PropKind::WateringCan => {
+            let can = m("#3B8E6C", 0.45, 0.15);
+            let rose = m("#D8A657", 0.40, 0.55);
+            parts.push(part(
+                cache.cyl.clone(),
+                can.clone(),
+                Vec3::new(0.0, 0.01, 0.0),
+                Quat::IDENTITY,
+                Vec3::new(0.085, 0.14, 0.085),
+            ));
+            parts.push(part(
+                cache.arc_pi_med.clone(),
+                can.clone(),
+                Vec3::new(0.0, 0.08, 0.0),
+                Quat::from_rotation_y(FRAC_PI_2),
+                Vec3::splat(0.065),
+            ));
+            parts.push(part(
+                cache.cyl.clone(),
+                can,
+                Vec3::new(0.0, 0.04, 0.11),
+                Quat::from_rotation_x(0.85),
+                Vec3::new(0.016, 0.16, 0.016),
+            ));
+            parts.push(part(
+                cache.cone.clone(),
+                rose,
+                Vec3::new(0.0, 0.10, 0.175),
+                Quat::from_rotation_x(-2.25),
+                Vec3::new(0.044, 0.03, 0.044),
+            ));
+        }
+        PropKind::IncenseSticks => {
+            let red = m("#B82B24", 0.65, 0.0);
+            let stick = m("#A37846", 0.8, 0.0);
+            let ember = palette.emissive(materials, "#FF7A2F", 1.8);
+            for sx in [-0.011_f32, 0.0, 0.011] {
+                parts.push(part(
+                    cache.cyl.clone(),
+                    red.clone(),
+                    Vec3::new(sx, 0.02, 0.0),
+                    Quat::from_rotation_z(-sx * 2.0),
+                    Vec3::new(0.003, 0.05, 0.003),
+                ));
+                parts.push(part(
+                    cache.cyl.clone(),
+                    stick.clone(),
+                    Vec3::new(sx * 1.1, 0.115, 0.0),
+                    Quat::from_rotation_z(-sx * 2.0),
+                    Vec3::new(0.0035, 0.14, 0.0035),
+                ));
+                parts.push(part(
+                    cache.sphere.clone(),
+                    ember.clone(),
+                    Vec3::new(sx * 1.2, 0.185, 0.0),
+                    Quat::IDENTITY,
+                    Vec3::splat(0.0045),
+                ));
+            }
+        }
+        PropKind::Mop => {
+            let pole = m("#C6CDD6", 0.35, 0.65);
+            let head = m("#3B82C4", 0.75, 0.0);
+            let cotton = m("#F2F4F7", 0.9, 0.0);
+            parts.push(part(
+                cache.cyl.clone(),
+                pole,
+                Vec3::new(0.0, 0.12, 0.0),
+                Quat::IDENTITY,
+                Vec3::new(0.014, 0.96, 0.014),
+            ));
+            parts.push(part(
+                cache.box_mesh.clone(),
+                head,
+                Vec3::new(0.0, -0.36, 0.0),
+                Quat::IDENTITY,
+                Vec3::new(0.24, 0.03, 0.08),
+            ));
+            parts.push(part(
+                cache.box_mesh.clone(),
+                cotton,
+                Vec3::new(0.0, -0.39, 0.0),
+                Quat::IDENTITY,
+                Vec3::new(0.28, 0.04, 0.11),
+            ));
+        }
+        PropKind::CleaningCloth => {
+            let cloth = m("#F4CF47", 0.9, 0.0);
+            parts.push(part(
+                cache.box_mesh.clone(),
+                cloth,
+                Vec3::new(0.0, 0.01, 0.0),
+                Quat::from_rotation_x(0.25),
+                Vec3::new(0.11, 0.018, 0.09),
+            ));
+        }
+        PropKind::TrashBag => {
+            let sack = m("#262930", 0.45, 0.0);
+            let tie = m("#D94A4A", 0.7, 0.0);
+            parts.push(part(
+                cache.sphere.clone(),
+                sack.clone(),
+                Vec3::new(0.0, -0.22, 0.0),
+                Quat::IDENTITY,
+                Vec3::new(0.16, 0.19, 0.15),
+            ));
+            parts.push(part(
+                cache.cone.clone(),
+                sack,
+                Vec3::new(0.0, -0.04, 0.0),
+                Quat::IDENTITY,
+                Vec3::new(0.07, 0.08, 0.07),
+            ));
+            parts.push(part(
+                cache.torus_thin.clone(),
+                tie,
+                Vec3::new(0.0, -0.07, 0.0),
+                Quat::from_rotation_x(FRAC_PI_2),
+                Vec3::splat(0.032),
+            ));
+        }
+        PropKind::FarewellBox => {
+            let card = m("#C99A6B", 0.85, 0.0);
+            let pot = m("#D47A53", 0.75, 0.0);
+            let leaf = m("#4B9C59", 0.8, 0.0);
+            let frame = m("#F4EFE6", 0.65, 0.0);
+            parts.push(part(
+                cache.box_mesh.clone(),
+                card,
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Vec3::new(0.32, 0.22, 0.25),
+            ));
+            parts.push(part(
+                cache.cyl.clone(),
+                pot,
+                Vec3::new(-0.08, 0.14, 0.02),
+                Quat::IDENTITY,
+                Vec3::new(0.06, 0.09, 0.06),
+            ));
+            parts.push(part(
+                cache.sphere.clone(),
+                leaf,
+                Vec3::new(-0.08, 0.21, 0.02),
+                Quat::IDENTITY,
+                Vec3::new(0.07, 0.06, 0.07),
+            ));
+            parts.push(part(
+                cache.box_mesh.clone(),
+                frame,
+                Vec3::new(0.07, 0.15, -0.03),
+                Quat::from_rotation_z(-0.18),
+                Vec3::new(0.11, 0.13, 0.015),
+            ));
+        }
+        PropKind::HrClipboard => {
+            let board = m("#5C4030", 0.65, 0.0);
+            let paper = m("#FCFBF7", 0.85, 0.0);
+            let clip = m("#C6CDD6", 0.3, 0.6);
+            parts.push(part(
+                cache.box_mesh.clone(),
+                board,
+                Vec3::new(0.0, 0.05, 0.0),
+                Quat::IDENTITY,
+                Vec3::new(0.18, 0.24, 0.012),
+            ));
+            parts.push(part(
+                cache.box_mesh.clone(),
+                paper,
+                Vec3::new(0.0, 0.04, 0.008),
+                Quat::IDENTITY,
+                Vec3::new(0.155, 0.205, 0.006),
+            ));
+            parts.push(part(
+                cache.box_mesh.clone(),
+                clip,
+                Vec3::new(0.0, 0.16, 0.010),
+                Quat::IDENTITY,
+                Vec3::new(0.07, 0.025, 0.014),
+            ));
+        }
+        PropKind::HeadbandBunny | PropKind::HeadbandCat | PropKind::HeadbandCrown | PropKind::HeadbandStar => {
+            let band_hex = match kind {
+                PropKind::HeadbandBunny => "#F78FB3",
+                PropKind::HeadbandCat => "#2E3138",
+                PropKind::HeadbandCrown => "#F5B942",
+                _ => "#5FA8FF",
+            };
+            let band_m = m(band_hex, 0.5, 0.15);
+            parts.push(part(
+                cache.arc_headphone.clone(),
+                band_m.clone(),
+                Vec3::new(0.0, -0.05, 0.0),
+                Quat::IDENTITY,
+                Vec3::splat(0.36),
+            ));
+            match kind {
+                PropKind::HeadbandBunny => {
+                    let inner = m("#FFD1DC", 0.75, 0.0);
+                    for sx in [-1.0_f32, 1.0] {
+                        parts.push(part(
+                            cache.capsule.clone(),
+                            band_m.clone(),
+                            Vec3::new(sx * 0.11, 0.42, 0.0),
+                            Quat::from_rotation_z(sx * -0.18),
+                            Vec3::new(0.075, 0.22, 0.038),
+                        ));
+                        parts.push(part(
+                            cache.capsule.clone(),
+                            inner.clone(),
+                            Vec3::new(sx * 0.11, 0.42, 0.012),
+                            Quat::from_rotation_z(sx * -0.18),
+                            Vec3::new(0.045, 0.16, 0.022),
+                        ));
+                    }
+                }
+                PropKind::HeadbandCat => {
+                    for sx in [-1.0_f32, 1.0] {
+                        parts.push(part(
+                            cache.cone.clone(),
+                            band_m.clone(),
+                            Vec3::new(sx * 0.17, 0.28, 0.0),
+                            Quat::from_rotation_z(sx * -0.35),
+                            Vec3::new(0.11, 0.13, 0.06),
+                        ));
+                    }
+                }
+                PropKind::HeadbandCrown => {
+                    for (px, py, s) in [(-0.08, 0.34, 0.07), (0.0, 0.37, 0.09), (0.08, 0.34, 0.07)] {
+                        parts.push(part(
+                            cache.cone.clone(),
+                            band_m.clone(),
+                            Vec3::new(px, py, 0.0),
+                            Quat::IDENTITY,
+                            Vec3::new(s, s * 1.4, s),
+                        ));
+                    }
+                }
+                _ => {
+                    let star = palette.emissive(materials, "#FFD94A", 1.25);
+                    for sx in [-1.0_f32, 1.0] {
+                        parts.push(part(
+                            cache.cyl.clone(),
+                            band_m.clone(),
+                            Vec3::new(sx * 0.11, 0.35, 0.0),
+                            Quat::from_rotation_z(sx * -0.2),
+                            Vec3::new(0.012, 0.14, 0.012),
+                        ));
+                        parts.push(part(
+                            cache.sphere.clone(),
+                            star.clone(),
+                            Vec3::new(sx * 0.125, 0.43, 0.0),
+                            Quat::IDENTITY,
+                            Vec3::splat(0.042),
+                        ));
+                    }
+                }
+            }
+        }
     }
 
     parts
@@ -959,14 +1253,39 @@ pub fn set_active_prop(
     chibi: Entity,
     prop: Option<PropKind>,
 ) {
-    let built_parts = prop.map(|k| build_prop_parts(cache, palette, materials, k));
+    set_active_prop_colored(
+        commands,
+        cache,
+        palette,
+        materials,
+        chibi,
+        prop,
+        PropColorOverrides::default(),
+    );
+}
+
+/// Lazy prop spawner with dynamic per-shop / per-worker color overrides.
+pub fn set_active_prop_colored(
+    commands: &mut Commands,
+    cache: &ChibiMeshCache,
+    palette: &mut WorldPalette,
+    materials: &mut Assets<StandardMaterial>,
+    chibi: Entity,
+    prop: Option<PropKind>,
+    overrides: PropColorOverrides,
+) {
+    let built_parts = prop.map(|k| build_prop_parts(cache, palette, materials, k, &overrides));
 
     commands.queue(move |world: &mut World| {
         if world.get_entity(chibi).is_err() {
             return;
         }
         if let Some(active) = world.get::<ActivePropEntity>(chibi).copied() {
-            if Some(active.kind) == prop && world.get_entity(active.entity).is_ok() {
+            let same_colors = world
+                .get::<ActivePropColors>(chibi)
+                .map(|c| c.0 == overrides)
+                .unwrap_or_else(|| overrides == PropColorOverrides::default());
+            if Some(active.kind) == prop && same_colors && world.get_entity(active.entity).is_ok() {
                 return;
             }
             if world.get_entity(active.entity).is_ok() {
@@ -974,6 +1293,7 @@ pub fn set_active_prop(
             }
             if let Ok(mut e) = world.get_entity_mut(chibi) {
                 e.remove::<ActivePropEntity>();
+                e.remove::<ActivePropColors>();
             }
         }
 
@@ -1003,6 +1323,7 @@ pub fn set_active_prop(
                     rig.spine,
                     Transform::from_xyz(0.0, d.sh_y - 0.34, 0.30),
                 ),
+                PropMount::HeadTop => (rig.head, Transform::from_xyz(0.0, d.r * 0.15, 0.0)),
             }
         } else {
             (chibi, Transform::IDENTITY)
@@ -1024,6 +1345,7 @@ pub fn set_active_prop(
                     Mesh3d(p.mesh),
                     MeshMaterial3d(p.mat),
                     p.transform,
+                    NotShadowCaster,
                 ))
                 .id();
             world.entity_mut(prop_root).add_child(child);
@@ -1033,10 +1355,13 @@ pub fn set_active_prop(
             world.entity_mut(mount_entity).add_child(prop_root);
         }
         if let Ok(mut e) = world.get_entity_mut(chibi) {
-            e.insert(ActivePropEntity {
-                kind,
-                entity: prop_root,
-            });
+            e.insert((
+                ActivePropEntity {
+                    kind,
+                    entity: prop_root,
+                },
+                ActivePropColors(overrides),
+            ));
         }
     });
 }
@@ -1136,6 +1461,50 @@ mod tests {
                 .count(),
             baseline_entities,
             "clearing prop to None must leave 0 orphan entities"
+        );
+
+        // 4. Verify color overrides and staff/photobooth props spawn cleanly and despawn to baseline
+        world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+            let mut cmds = world.commands();
+            set_active_prop_colored(
+                &mut cmds,
+                &cache,
+                &mut palette,
+                &mut mats,
+                chibi,
+                Some(PropKind::HomeBox),
+                PropColorOverrides {
+                    home_lid: Some("#FF6B6B".into()),
+                    ..Default::default()
+                },
+            );
+        });
+        world.flush();
+        assert_eq!(
+            world.get::<ActivePropColors>(chibi).unwrap().0.home_lid.as_deref(),
+            Some("#FF6B6B")
+        );
+        for kind in [
+            PropKind::FarewellBox,
+            PropKind::HrClipboard,
+            PropKind::HeadbandBunny,
+            PropKind::IncenseSticks,
+        ] {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                let mut cmds = world.commands();
+                set_active_prop(&mut cmds, &cache, &mut palette, &mut mats, chibi, Some(kind));
+            });
+            world.flush();
+            assert_eq!(world.get::<ActivePropEntity>(chibi).map(|a| a.kind), Some(kind));
+        }
+        world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+            let mut cmds = world.commands();
+            set_active_prop(&mut cmds, &cache, &mut palette, &mut mats, chibi, None);
+        });
+        world.flush();
+        assert_eq!(
+            world.query_filtered::<Entity, With<WorldEntity>>().iter(&world).count(),
+            baseline_entities
         );
     }
 }
