@@ -425,4 +425,13 @@ mod tests {
         assert!(peak > 20_000, "normalized lo-fi audio must be audible, got peak {peak}");
         assert!(peak <= 30_000, "normalized peak (~0.89) must leave headroom, got {peak}");
     }
+
+    #[test]
+    fn generates_valid_48khz_stereo_lofi_wav() {
+        let wav = generate_lofi_wav(1.0, 48_000);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 48_000);
+        assert_eq!(wav.len(), 44 + 48_000 * 4);
+    }
 }

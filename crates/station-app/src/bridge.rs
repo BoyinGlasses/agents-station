@@ -6709,7 +6709,7 @@ fn timelapse_dimensions(shape: ClipShape) -> (u32, u32) {
 }
 
 fn write_timelapse_wav_if_enabled(path: &std::path::Path) -> bool {
-    let wav = crate::clip_music::generate_lofi_wav(15.0, 22_050);
+    let wav = crate::clip_music::generate_lofi_wav(15.0, station_3d::audio::SAMPLE_RATE);
     let ok = std::fs::write(path, &wav).is_ok();
     drop(wav);
     ok
