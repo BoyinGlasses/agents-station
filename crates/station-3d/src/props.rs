@@ -1,5 +1,5 @@
 use crate::interact::{InteractiveProp, PropActivated};
-use crate::layout::{DeskCoord, LayoutSpec};
+use crate::layout::{DeskCoord, LayoutSpec, OfficeLayout};
 use crate::life::{OfficeLifeState, SeasonTheme};
 use crate::lights::LightingState;
 use crate::palette::{WorldEntity, WorldPalette, spawn_cyl};
@@ -1190,7 +1190,9 @@ pub fn animate_props_system(
     mut commands: Commands,
     time: Res<Time>,
     mut prop_ev: EventReader<PropActivated>,
+    layout: Option<Res<OfficeLayout>>,
     mut lighting: Option<ResMut<LightingState>>,
+    mut occ: Option<ResMut<crate::lights::RoomLampOccupancyState>>,
     life: Option<Res<OfficeLifeState>>,
     telemetry: Option<Res<PropsLiveTelemetry>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
@@ -1215,10 +1217,11 @@ pub fn animate_props_system(
     }
 
     let is_night = lighting.as_deref().is_some_and(LightingState::is_night);
+    let is_pro = layout.as_deref().is_some_and(|l| l.is_pro());
     let season = life.as_deref().map(|l| l.season).unwrap_or(SeasonTheme::Normal);
 
-    // 1. Wall switches (`switches.js`): flip lever & toggle `LightingState.room_lights_off`,
-    //    or reconcile lever state when `LightingState.room_lights_off` is reset externally (e.g. ToggleNight).
+    // 1. Wall switches (`switches.js`): on Pro/HQ toggle ONLY `ROOM_LAMP_ZONES[0]` ("desks"),
+    //    never global rooms; on Cozy toggle `LightingState.room_lights_off`.
     if toggle_switch {
         let mut next_off = None;
         for mut sw in &mut dev.switches {
@@ -1228,8 +1231,39 @@ pub fn animate_props_system(
                 ltf.rotation = Quat::from_rotation_x(if sw.off { 0.45 } else { -0.45 });
             }
         }
-        if let (Some(off), Some(ref mut lstate)) = (next_off, lighting.as_mut()) {
-            lstate.room_lights_off = off;
+        if let Some(off) = next_off {
+            if is_pro {
+                if let Some(ref mut occ_res) = occ {
+                    occ_res.manual_off[0] = off;
+                }
+            } else if let Some(ref mut lstate) = lighting {
+                lstate.room_lights_off = off;
+            }
+        }
+    } else if is_pro {
+        if let Some(ref lstate) = lighting
+            && lstate.is_changed()
+            && lstate.is_night()
+        {
+            if let Some(ref mut occ_res) = occ {
+                occ_res.manual_off[0] = false;
+            }
+            for mut sw in &mut dev.switches {
+                sw.off = false;
+                if let Ok(mut ltf) = dev.levers.get_mut(sw.lever) {
+                    ltf.rotation = Quat::from_rotation_x(-0.45);
+                }
+            }
+        } else if let Some(ref occ_res) = occ {
+            let zone_off = occ_res.manual_off[0];
+            for mut sw in &mut dev.switches {
+                if sw.off != zone_off {
+                    sw.off = zone_off;
+                    if let Ok(mut ltf) = dev.levers.get_mut(sw.lever) {
+                        ltf.rotation = Quat::from_rotation_x(if zone_off { 0.45 } else { -0.45 });
+                    }
+                }
+            }
         }
     } else if let Some(ref lstate) = lighting {
         for mut sw in &mut dev.switches {
@@ -1577,6 +1611,7 @@ mod tests {
             .insert_resource(Assets::<Image>::default())
             .insert_resource(SharedFontEngine::new(assets_dir.clone()))
             .insert_resource(PropsLiveTelemetry::default())
+            .insert_resource(crate::lights::RoomLampOccupancyState::default())
             .insert_resource(crate::life::OfficeLifeState::default())
             .add_event::<PropActivated>()
             .add_systems(
@@ -1588,6 +1623,7 @@ mod tests {
                     animate_microwaves_system,
                     animate_shredder_bins_and_cups_system,
                     sync_lighting_system.in_set(LightingSyncSet),
+                    crate::lights::update_room_lamps_system.after(LightingSyncSet),
                 ),
             );
 
@@ -2031,27 +2067,42 @@ mod tests {
         }
         assert!(checked > 0);
 
-        // Toggle wall switch at night -> flips WallSwitch.off & dims RoomLamps on the SAME tick
+        // Toggle Pro wall switch at night -> flips WallSwitch.off & masks ONLY ROOM_LAMP_ZONES[0] ("desks"),
+        // keeping other Pro room zones illuminated while flipping lever to +0.45 rad.
         assert!(!app.world().resource::<LightingState>().room_lights_off);
         app.world_mut().send_event(PropActivated {
             id: "switches",
             place: "office",
             label: "Light Switch",
         });
-        step_app(&mut app, 0.05);
+        for _ in 0..35 {
+            step_app(&mut app, 0.1);
+        }
         assert!(
-            app.world().resource::<LightingState>().room_lights_off,
-            "clicking wall switch must toggle LightingState.room_lights_off"
+            !app.world().resource::<LightingState>().room_lights_off,
+            "Pro wall switch must NOT set global LightingState.room_lights_off"
         );
-        let all_lamps_off = app
+        {
+            let occ = app.world().resource::<crate::lights::RoomLampOccupancyState>();
+            assert!(occ.manual_off[0], "Pro wall switch must mask ROOM_LAMP_ZONES[0] ('desks')");
+            assert!(
+                occ.manual_off[1..].iter().all(|&off| !off),
+                "Pro wall switch must keep non-desk zones illuminated"
+            );
+        }
+        let desk_zone_dimmed = app
             .world_mut()
-            .query_filtered::<&PointLight, With<RoomLamp>>()
+            .query::<(&crate::lights::RoomLampZoneIndex, &PointLight)>()
             .iter(app.world())
-            .all(|l| l.intensity == 0.0);
-        assert!(
-            all_lamps_off,
-            "flipping wall switch off must extinguish RoomLamps on the same tick"
-        );
+            .any(|(z, l)| z.0 == 0 && l.intensity < 1_000.0);
+        let non_desk_lit = app
+            .world_mut()
+            .query::<(&crate::lights::RoomLampZoneIndex, &PointLight)>()
+            .iter(app.world())
+            .any(|(z, l)| z.0 != 0 && l.intensity > 5_000.0);
+        assert!(desk_zone_dimmed, "desks zone RoomLamp must fade off when wall switch is off");
+        assert!(non_desk_lit, "non-desk RoomLamps must remain lit when Pro wall switch toggles desks");
+
         let (sw_off_after, lever_ent) = app
             .world_mut()
             .query::<&WallSwitch>()
@@ -2064,16 +2115,22 @@ mod tests {
             "SwitchLever must tilt to +0.45 rad when switched off"
         );
 
-        // External day/night reset (`room_lights_off = false`) reconciles WallSwitch, lever, and restores RoomLamps
-        app.world_mut().resource_mut::<LightingState>().room_lights_off = false;
-        step_app(&mut app, 0.05);
+        // Toggle switch back on -> restores ROOM_LAMP_ZONES[0], reconciles WallSwitch, lever, and RoomLamps
+        app.world_mut().send_event(PropActivated {
+            id: "switches",
+            place: "office",
+            label: "Light Switch",
+        });
+        for _ in 0..20 {
+            step_app(&mut app, 0.1);
+        }
         assert!(
             !app.world_mut().query::<&WallSwitch>().single(app.world()).unwrap().off,
-            "WallSwitch.off must reconcile with LightingState.room_lights_off"
+            "WallSwitch.off must reconcile back to false"
         );
         assert!(
             (app.world().get::<Transform>(lever_ent).unwrap().rotation.to_euler(EulerRot::XYZ).0 + 0.45).abs() < 1e-3,
-            "SwitchLever must return to -0.45 rad after external reset"
+            "SwitchLever must return to -0.45 rad after toggling back on"
         );
         let all_lamps_restored = app
             .world_mut()
@@ -2082,7 +2139,7 @@ mod tests {
             .all(|l| l.intensity > 0.0);
         assert!(
             all_lamps_restored,
-            "resetting room_lights_off at night must restore RoomLamps"
+            "toggling switch back on at night must restore all RoomLamps"
         );
     }
 
