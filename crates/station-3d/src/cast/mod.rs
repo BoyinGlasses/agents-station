@@ -10,6 +10,7 @@ use crate::palette::WorldPalette;
 use crate::people::{LiveSessionWorker, WorkerLifecycle};
 use bevy::prelude::*;
 
+pub use crate::nav::{OutdoorDest, OutingShopKind};
 pub use meals_breaks::{
     BREAK_COFFEE_DIALOGUE, COM_NHA_WAIT_SPOTS, COM_TRUA_FRIDAY_DIALOGUE,
     COM_TRUA_WEEKDAY_DIALOGUE, DutyChore, ErrandKind, MealsBreaksState, TEATIME_DIALOGUE,
@@ -27,47 +28,6 @@ pub use street_outings::{
     NHAU_CHEERS_LINE, NHAU_NO_DRIVE_LINE, PhotoboothFlashLight, PhotoboothStage,
     StreetOutingsState, step_street_outings_system,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum OutingShopKind {
-    CircleK,
-    Gs25,
-    Mixue,
-    SevenEleven,
-    Highlands,
-    Cong,
-    PhucLong,
-    Katinat,
-    WinMart,
-}
-
-impl OutingShopKind {
-    pub fn prop_kind(self) -> PropKind {
-        match self {
-            Self::CircleK => PropKind::Noodle,
-            Self::Gs25 => PropKind::Tokbokki,
-            Self::Mixue => PropKind::IceCream,
-            Self::SevenEleven => PropKind::Onigiri,
-            Self::Highlands | Self::Cong => PropKind::Coffee,
-            Self::PhucLong | Self::Katinat => PropKind::Boba,
-            Self::WinMart => PropKind::CarrierBag,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::CircleK => "Circle K",
-            Self::Gs25 => "GS25",
-            Self::Mixue => "Mixue",
-            Self::SevenEleven => "7-Eleven",
-            Self::Highlands => "Highlands Coffee",
-            Self::Cong => "Cộng Cà Phê",
-            Self::PhucLong => "Phúc Long",
-            Self::Katinat => "Katinat",
-            Self::WinMart => "WinMart+",
-        }
-    }
-}
 
 /// Shared deterministic office wall-clock for scheduled cultural & leisure routines.
 #[derive(Resource, Debug, Clone)]

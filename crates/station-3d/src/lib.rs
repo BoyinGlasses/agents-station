@@ -71,7 +71,7 @@ pub use life_systems::{
 };
 pub use lights::LightingSyncSet;
 pub use replay::{ReplayEvent, ReplaySessionSnap, ReplayState, ReplayWorldSnapshot, TimelineSpan};
-pub use nav::{NavGraph, NavSpot, StationKind};
+pub use nav::{NavGraph, NavSpot, OutdoorDest, StationKind};
 pub use palette::{WorldEntity, WorldPalette};
 pub use people::{
     ChibiScale, LiveSessionWorker, LiveSyncScratch, LiveWorkerSpec, NavWalker, SUBAGENT_SCALE,

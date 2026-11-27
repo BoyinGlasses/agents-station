@@ -1,8 +1,64 @@
+use crate::chibi_props::PropKind;
 use crate::layout::{LayoutSpec, OfficeLayout};
+use crate::street::{GY, PAVE_Y};
 use bevy::prelude::*;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+
+/// Nearby Vietnamese/Asian street chains visited during `Outings`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutingShopKind {
+    CircleK,
+    Gs25,
+    Mixue,
+    SevenEleven,
+    Highlands,
+    Cong,
+    PhucLong,
+    Katinat,
+    WinMart,
+}
+
+impl OutingShopKind {
+    pub fn prop_kind(self) -> PropKind {
+        match self {
+            Self::CircleK => PropKind::Noodle,
+            Self::Gs25 => PropKind::Tokbokki,
+            Self::Mixue => PropKind::IceCream,
+            Self::SevenEleven => PropKind::Onigiri,
+            Self::Highlands | Self::Cong => PropKind::Coffee,
+            Self::PhucLong | Self::Katinat => PropKind::Boba,
+            Self::WinMart => PropKind::CarrierBag,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CircleK => "Circle K",
+            Self::Gs25 => "GS25",
+            Self::Mixue => "Mixue",
+            Self::SevenEleven => "7-Eleven",
+            Self::Highlands => "Highlands Coffee",
+            Self::Cong => "Cộng Cà Phê",
+            Self::PhucLong => "Phúc Long",
+            Self::Katinat => "Katinat",
+            Self::WinMart => "WinMart+",
+        }
+    }
+}
+
+/// Real outdoor street destinations reached by walking outside `door_out` across sidewalks & crosswalks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutdoorDest {
+    Shop(OutingShopKind),
+    ComBinhDan,
+    QuanNhau,
+    AtmQueue,
+    KoreanPhotobooth,
+    PickleballCourt,
+    VGreenCabinet,
+}
 
 /// A solid 2D wall segment in the office XZ plane (`a -> b`) that walking paths must never cross.
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +87,7 @@ pub enum StationKind {
     Wc,
     Sink,
     Dining,
+    PantryChair,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -39,6 +96,7 @@ pub struct NavSpot {
     pub face: f32,
     pub node_idx: usize,
     pub sit: bool,
+    pub occupied_by: Option<Entity>,
 }
 
 #[derive(Debug, Clone)]
@@ -259,12 +317,14 @@ impl NavGraph {
                 face: 0.0,
                 node_idx: 0,
                 sit: false,
+                occupied_by: None,
             },
             door_out: NavSpot {
                 pos: Vec3::ZERO,
                 face: 0.0,
                 node_idx: 0,
                 sit: false,
+                occupied_by: None,
             },
         };
 
@@ -317,6 +377,7 @@ impl NavGraph {
             face,
             node_idx,
             sit,
+            occupied_by: None,
         }
     }
 
@@ -433,14 +494,13 @@ impl NavGraph {
                 self.spot(5.55, -4.15, PI, "E", false),
             ],
         );
-        self.stations.insert(
-            StationKind::Coffee,
-            vec![
-                self.spot(-6.5, 4.4, 0.0, "J", false),
-                self.spot(-4.5, 4.4, 0.0, "J", false),
-                self.spot(-5.5, 4.45, 0.0, "J", false),
-            ],
-        );
+        let cozy_coffee = vec![
+            self.spot(-6.5, 4.4, 0.0, "J", false),
+            self.spot(-4.5, 4.4, 0.0, "J", false),
+            self.spot(-5.5, 4.45, 0.0, "J", false),
+        ];
+        self.stations.insert(StationKind::PantryChair, cozy_coffee.clone());
+        self.stations.insert(StationKind::Coffee, cozy_coffee);
         let mx = spec.meet[0];
         let mz = spec.meet[1];
         let mut meet = Vec::new();
@@ -777,6 +837,7 @@ impl NavGraph {
             self.spot(11.5, 3.8, PI, "LGr", true),
         ];
         coffee.extend_from_slice(&dining);
+        self.stations.insert(StationKind::PantryChair, dining.clone());
         self.stations.insert(StationKind::Dining, dining);
         self.stations.insert(StationKind::Coffee, coffee);
         self.stations.insert(
@@ -1033,11 +1094,122 @@ impl NavGraph {
                         face: face_to(cand.x, cand.z, boss_pos.x, boss_pos.z),
                         node_idx,
                         sit: false,
+                        occupied_by: None,
                     };
                 }
             }
         }
         self.station_spot_for(StationKind::Meeting, sub_idx)
+    }
+
+    /// Atomically claims an unoccupied station seat/spot for `claimant`, trying `preferred` first
+    /// so no two actors ever double-book a chair (`spot.by` parity). Releases any prior claim held by `claimant`.
+    pub fn claim_spot(
+        &mut self,
+        kind: StationKind,
+        preferred: Option<usize>,
+        claimant: Entity,
+    ) -> Option<usize> {
+        self.release_entity(claimant);
+        let list = self.stations.get_mut(&kind)?;
+        if list.is_empty() {
+            return None;
+        }
+        if let Some(p) = preferred
+            && p < list.len()
+            && list[p].occupied_by.is_none()
+        {
+            list[p].occupied_by = Some(claimant);
+            return Some(p);
+        }
+        if let Some((idx, spot)) = list
+            .iter_mut()
+            .enumerate()
+            .find(|(_, s)| s.occupied_by.is_none())
+        {
+            spot.occupied_by = Some(claimant);
+            return Some(idx);
+        }
+        None
+    }
+
+    /// Convenience wrapper around `claim_spot` returning the claimed `NavSpot` directly.
+    pub fn claim_spot_pos(
+        &mut self,
+        kind: StationKind,
+        preferred: Option<usize>,
+        claimant: Entity,
+    ) -> Option<NavSpot> {
+        let idx = self.claim_spot(kind, preferred, claimant)?;
+        self.stations.get(&kind).and_then(|v| v.get(idx).copied())
+    }
+
+    /// Releases every seat/station reservation held by `claimant`.
+    pub fn release_entity(&mut self, claimant: Entity) {
+        for list in self.stations.values_mut() {
+            for spot in list {
+                if spot.occupied_by == Some(claimant) {
+                    spot.occupied_by = None;
+                }
+            }
+        }
+    }
+
+    /// World-space destination on the exterior sidewalk/park edge (`y = PAVE_Y`) for `OutdoorDest`.
+    pub fn outdoor_dest_pos(&self, dest: OutdoorDest) -> Vec3 {
+        let z_base = if self.layout.is_hq() { 13.5 } else { 11.4 };
+        match dest {
+            OutdoorDest::Shop(OutingShopKind::CircleK) => Vec3::new(-12.5, PAVE_Y, z_base),
+            OutdoorDest::Shop(OutingShopKind::Gs25) => Vec3::new(-15.0, PAVE_Y, z_base + 0.4),
+            OutdoorDest::Shop(OutingShopKind::Mixue) => Vec3::new(-13.8, PAVE_Y, z_base + 0.8),
+            OutdoorDest::Shop(OutingShopKind::SevenEleven) => Vec3::new(-16.2, PAVE_Y, z_base + 0.2),
+            OutdoorDest::Shop(OutingShopKind::Highlands) => Vec3::new(-17.4, PAVE_Y, z_base + 1.0),
+            OutdoorDest::Shop(OutingShopKind::Cong) => Vec3::new(-18.6, PAVE_Y, z_base + 1.4),
+            OutdoorDest::Shop(OutingShopKind::PhucLong) => Vec3::new(-19.8, PAVE_Y, z_base + 1.2),
+            OutdoorDest::Shop(OutingShopKind::Katinat) => Vec3::new(-21.0, PAVE_Y, z_base + 1.6),
+            OutdoorDest::Shop(OutingShopKind::WinMart) => Vec3::new(-15.5, PAVE_Y, z_base - 0.5),
+            OutdoorDest::ComBinhDan => Vec3::new(-12.2, PAVE_Y, z_base + 2.1),
+            OutdoorDest::QuanNhau => Vec3::new(-14.2, PAVE_Y, z_base + 3.4),
+            OutdoorDest::AtmQueue => Vec3::new(-11.4, PAVE_Y, z_base + 1.2),
+            OutdoorDest::KoreanPhotobooth => Vec3::new(-13.2, PAVE_Y, z_base + 3.8),
+            OutdoorDest::PickleballCourt => Vec3::new(-16.8, PAVE_Y, z_base + 5.0),
+            OutdoorDest::VGreenCabinet => Vec3::new(-10.8, PAVE_Y, z_base - 0.2),
+        }
+    }
+
+    /// Builds an exterior waypoint route exiting `door_out` onto the sidewalk and over the
+    /// front zebra crosswalk (`z > 9.0` & `|x| > 8.5`) to `dest`.
+    pub fn find_outdoor_route(&self, dest: OutdoorDest) -> Vec<Vec3> {
+        let end = self.outdoor_dest_pos(dest);
+        let door = self.door_out.pos;
+        let kerb_y = PAVE_Y;
+        let crosswalk_z = 10.6_f32.min(end.z);
+        vec![
+            door,
+            Vec3::new(-9.6, kerb_y, door.z),
+            Vec3::new(-9.6, kerb_y, crosswalk_z),
+            Vec3::new(-9.6, GY, (crosswalk_z + end.z) * 0.5),
+            end,
+        ]
+    }
+
+    /// Routes from an indoor worker position `from` through doorway nodes to `door_out` and outside to `dest`.
+    pub fn find_outdoor_route_from(&self, from: Vec3, dest: OutdoorDest) -> Vec<Vec3> {
+        let mut path = self.shortest_path(from, self.door_out.pos);
+        let outside = self.find_outdoor_route(dest);
+        path.extend(outside.into_iter().skip(1));
+        path
+    }
+
+    /// Routes cleanly back inside from an outdoor position through `door_out -> door_in -> target`.
+    pub fn find_return_from_outdoor(&self, from: Vec3, to: Vec3) -> Vec<Vec3> {
+        let mut path = vec![
+            Vec3::new(-9.6, PAVE_Y, from.z.clamp(0.0, 14.0)),
+            Vec3::new(-9.6, PAVE_Y, self.door_out.pos.z),
+            self.door_out.pos,
+        ];
+        path.extend(self.shortest_path(self.door_out.pos, to).into_iter().skip(1));
+        path
     }
 
     pub fn door_in(&self) -> NavSpot {
@@ -1242,6 +1414,21 @@ mod tests {
         assert!(
             !detour_path.iter().any(|p| p.distance(t1) < 0.1),
             "wet strip on T aisle should force detour off T1; got {detour_path:?}"
+        );
+    }
+
+    #[test]
+    fn nav_spot_never_double_books_and_street_outing_walks_outdoors_staying_visible() {
+        let mut nav = NavGraph::for_layout(OfficeLayout::Pro);
+        let e1 = Entity::from_raw(10);
+        let e2 = Entity::from_raw(11);
+        let s1 = nav.claim_spot(StationKind::PantryChair, Some(0), e1).unwrap();
+        let s2 = nav.claim_spot(StationKind::PantryChair, Some(0), e2).unwrap();
+        assert_ne!(s1, s2, "second actor must receive a different free chair");
+        let path = nav.find_outdoor_route(OutdoorDest::QuanNhau);
+        assert!(
+            path.iter().any(|p| p.z > 9.0 || p.x.abs() > 8.5),
+            "outing route must exit building onto street"
         );
     }
 }
