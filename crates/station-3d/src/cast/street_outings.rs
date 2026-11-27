@@ -14,10 +14,11 @@ use crate::cast::{
 use crate::chibi::{ChibiWorker, WorkerAnim};
 use crate::chibi_meshes::ChibiMeshCache;
 use crate::chibi_props::{ActivePropEntity, PropKind};
-use crate::nav::NavGraph;
+use crate::nav::{NavGraph, OutdoorDest};
 use crate::palette::{WorldEntity, WorldPalette};
 use crate::people::{LiveSessionWorker, NavWalker, SubagentWorker, WorkerLifecycle};
 use bevy::prelude::*;
+use std::f32::consts::PI;
 
 pub const NHAU_CHEERS_LINE: &str = "1, 2, 3 dô!";
 pub const NHAU_NO_DRIVE_LINE: &str = "Đã uống rượu bia thì không lái xe — gọi Grab về!";
@@ -48,6 +49,7 @@ pub struct StreetOutingsState {
     pub nhau_toast_timer: f32,
     pub nhau_grab_home_dispatched: bool,
     pub nhau_last_chant: &'static str,
+    pub nhau_grab_line: &'static str,
     pub payday_active: bool,
     pub payday_day: Option<u32>,
     pub payday_trips_today: u8,
@@ -95,14 +97,35 @@ fn send_home(
     *vis = Visibility::Visible;
     let anim = return_arrive_anim(live, recalled);
     sync_home_lifecycle(lifecycle, anim);
-    walker.set_destination(
-        nav,
-        chibi.base_pos,
-        routine.home_pos,
-        routine.home_yaw,
-        routine.home_sit,
-        anim,
-    );
+    if chibi.base_pos.z > 8.5 || chibi.base_pos.x.abs() > 8.0 {
+        let path = nav.find_return_from_outdoor(chibi.base_pos, routine.home_pos);
+        walker.set_path(path, routine.home_yaw, routine.home_sit, anim);
+        walker.speed = 3.2;
+    } else {
+        walker.set_destination(
+            nav,
+            chibi.base_pos,
+            routine.home_pos,
+            routine.home_yaw,
+            routine.home_sit,
+            anim,
+        );
+    }
+}
+
+fn dispatch_outdoor_route(
+    nav: &NavGraph,
+    walker: &mut NavWalker,
+    from: Vec3,
+    dest: OutdoorDest,
+    slot_offset_x: f32,
+) {
+    let mut path = nav.find_outdoor_route_from(from, dest);
+    if let Some(last) = path.last_mut() {
+        last.x += slot_offset_x;
+    }
+    walker.set_path(path, PI, false, WorkerAnim::Rest);
+    walker.speed = 3.2;
 }
 
 /// Steps `Outings`, `Nhau`, `Payday`, `Photobooth`, `Pickleball`, and `EvSwap` over `NavGraph`
@@ -286,9 +309,9 @@ pub fn step_street_outings_system(
         match routine.kind {
             RoutineKind::Outings => {
                 outing_active = true;
+                *vis = Visibility::Visible;
                 if !walker.is_walking() && routine.dwell_secs <= 0.0 {
                     if routine.stage == 0 {
-                        *vis = Visibility::Hidden;
                         routine.stage = 1;
                         routine.dwell_secs = 4.0;
                     } else {
@@ -308,9 +331,9 @@ pub fn step_street_outings_system(
             }
             RoutineKind::Nhau => {
                 nhau_total += 1;
+                *vis = Visibility::Visible;
                 if !walker.is_walking() {
                     if routine.stage == 0 {
-                        *vis = Visibility::Hidden;
                         routine.stage = 1;
                         routine.dwell_secs = 6.0;
                     } else if routine.stage == 1 {
@@ -323,9 +346,9 @@ pub fn step_street_outings_system(
             }
             RoutineKind::Payday => {
                 payday_active = true;
+                *vis = Visibility::Visible;
                 if !walker.is_walking() && routine.dwell_secs <= 0.0 {
                     if routine.stage == 0 {
-                        *vis = Visibility::Hidden;
                         routine.stage = 1;
                         routine.dwell_secs = 4.5;
                     } else {
@@ -349,13 +372,15 @@ pub fn step_street_outings_system(
                     if state.photobooth_stage == PhotoboothStage::Shooting {
                         *vis = Visibility::Hidden;
                     }
+                } else {
+                    *vis = Visibility::Visible;
                 }
             }
             RoutineKind::Pickleball => {
                 pickle_total += 1;
+                *vis = Visibility::Visible;
                 if !walker.is_walking() {
                     if routine.stage == 0 {
-                        *vis = Visibility::Hidden;
                         routine.stage = 1;
                         routine.dwell_secs = 7.0;
                     } else if routine.stage == 1 {
@@ -377,9 +402,9 @@ pub fn step_street_outings_system(
             }
             RoutineKind::EvSwap => {
                 evswap_active = true;
+                *vis = Visibility::Visible;
                 if !walker.is_walking() && routine.dwell_secs <= 0.0 {
                     if routine.stage == 0 {
-                        *vis = Visibility::Hidden;
                         routine.stage = 1;
                         routine.dwell_secs = 4.0;
                     } else {
@@ -427,6 +452,7 @@ pub fn step_street_outings_system(
                 state.nhau_last_chant = NHAU_CHEERS_LINE;
             }
             state.nhau_grab_home_dispatched = true;
+            state.nhau_grab_line = NHAU_NO_DRIVE_LINE;
             state.nhau_active = false;
             for (ent, live, chibi, mut walker, lifecycle, mut vis, routine_opt, active_prop) in
                 &mut workers_q
@@ -482,6 +508,7 @@ pub fn step_street_outings_system(
                 state.photobooth_flashes_fired = 0;
                 state.photobooth_frame_timer = 0.0;
                 if flash_q.is_empty() {
+                    let fp = nav.outdoor_dest_pos(OutdoorDest::KoreanPhotobooth) + Vec3::Y * 2.0;
                     commands.spawn((
                         WorldEntity,
                         PhotoboothFlashLight,
@@ -492,7 +519,7 @@ pub fn step_street_outings_system(
                             shadows_enabled: false,
                             ..default()
                         },
-                        Transform::from_xyz(-9.5, 2.0, 3.3),
+                        Transform::from_translation(fp),
                     ));
                 }
             }
@@ -577,10 +604,10 @@ pub fn step_street_outings_system(
         }
     }
     let mut next_free = 0usize;
-    let door = nav.door_in();
 
     // 1. Korean Photobooth on release_tag event (`photobooth.js`)
     if state.photobooth_stage == PhotoboothStage::Idle
+        && events.city_street_available
         && events.release_tag.is_some()
         && free_len.saturating_sub(next_free) >= 1
     {
@@ -600,13 +627,12 @@ pub fn step_street_outings_system(
                     continue;
                 }
                 if let Ok((_, _, chibi, mut walker, _, _, _, _)) = workers_q.get_mut(ent) {
-                    walker.set_destination(
+                    dispatch_outdoor_route(
                         nav,
+                        &mut walker,
                         chibi.base_pos,
-                        door.pos,
-                        door.face,
-                        false,
-                        WorkerAnim::Rest,
+                        OutdoorDest::KoreanPhotobooth,
+                        (slot as f32 - 1.5) * 0.45,
                     );
                     commands.entity(ent).insert(ActiveRoutine::new(
                         RoutineKind::Photobooth,
@@ -623,7 +649,9 @@ pub fn step_street_outings_system(
     }
 
     // 2. Green-CI after-hours (`>= 17:30`) Pickleball rally holding `PropKind::Paddle` (`pickle.js`)
-    let pickle_window = events.ci_green
+    let pickle_window = clock.is_workday
+        && events.city_street_available
+        && events.ci_green
         && !events.ci_red_today
         && (17 * 60 + 30..20 * 60).contains(&m)
         && state.pickle_day != Some(clock.day_index);
@@ -648,13 +676,12 @@ pub fn step_street_outings_system(
                 PropKind::Phone
             };
             if let Ok((_, _, chibi, mut walker, _, _, _, active_prop)) = workers_q.get_mut(ent) {
-                walker.set_destination(
+                dispatch_outdoor_route(
                     nav,
+                    &mut walker,
                     chibi.base_pos,
-                    door.pos,
-                    door.face,
-                    false,
-                    WorkerAnim::Rest,
+                    OutdoorDest::PickleballCourt,
+                    (slot as f32 - 2.0) * 0.5,
                 );
                 commands.entity(ent).insert(ActiveRoutine::new(
                     RoutineKind::Pickleball,
@@ -679,7 +706,10 @@ pub fn step_street_outings_system(
     }
 
     // 3. `< 20%` battery scooter battery swap holding `PropKind::BatteryPack` (`evswap.js`)
-    let ev_due = events.battery_pct < 20
+    let ev_due = events.battery_present
+        && events.city_street_available
+        && clock.is_workday
+        && events.battery_pct < 20
         && !events.battery_charging
         && state.evswap_day != Some(clock.day_index);
     let want_ev = events.force_evswap || ev_due;
@@ -691,13 +721,12 @@ pub fn step_street_outings_system(
             if coord.claim(ent) {
                 if let Ok((_, _, chibi, mut walker, _, _, _, active_prop)) = workers_q.get_mut(ent)
                 {
-                    walker.set_destination(
+                    dispatch_outdoor_route(
                         nav,
+                        &mut walker,
                         chibi.base_pos,
-                        door.pos,
-                        door.face,
-                        false,
-                        WorkerAnim::Rest,
+                        OutdoorDest::VGreenCabinet,
+                        0.0,
                     );
                     commands.entity(ent).insert(ActiveRoutine::new(
                         RoutineKind::EvSwap,
@@ -726,8 +755,8 @@ pub fn step_street_outings_system(
     // 4. Convenience-store snack run (`outings.js`: consume `force_outing` ONLY on dispatch; cooldown auto runs)
     let shop_candidate = if let Some(shop) = events.force_outing {
         Some((shop, true))
-    } else if clock.sim_secs >= state.next_auto_outing_secs {
-        if events.ambient_temp_c >= 32.0 && (750..1050).contains(&m) {
+    } else if events.city_street_available && clock.sim_secs >= state.next_auto_outing_secs {
+        if clock.is_workday && events.ambient_temp_c >= 32.0 && (750..1050).contains(&m) {
             Some((OutingShopKind::Mixue, false))
         } else if m >= 1320 || m < 120 {
             Some((OutingShopKind::CircleK, false))
@@ -752,13 +781,12 @@ pub fn step_street_outings_system(
                 let prop = shop.prop_kind();
                 if let Ok((_, _, chibi, mut walker, _, _, _, active_prop)) = workers_q.get_mut(ent)
                 {
-                    walker.set_destination(
+                    dispatch_outdoor_route(
                         nav,
+                        &mut walker,
                         chibi.base_pos,
-                        door.pos,
-                        door.face,
-                        false,
-                        WorkerAnim::Rest,
+                        OutdoorDest::Shop(shop),
+                        0.0,
                     );
                     commands.entity(ent).insert(ActiveRoutine::new(
                         RoutineKind::Outings,
@@ -786,7 +814,9 @@ pub fn step_street_outings_system(
     }
 
     // 5. Payday ATM queue (5th, 10th, 25th, or last weekday of month; `payday.js`)
-    let payday_window = clock.is_payday()
+    let payday_window = clock.is_workday
+        && events.city_street_available
+        && clock.is_payday()
         && ((705..=780).contains(&m) || (1005..=1110).contains(&m))
         && state.payday_trips_today < 2;
     let want_payday = events.force_payday || payday_window;
@@ -797,13 +827,12 @@ pub fn step_street_outings_system(
             if coord.claim(ent) {
                 if let Ok((_, _, chibi, mut walker, _, _, _, active_prop)) = workers_q.get_mut(ent)
                 {
-                    walker.set_destination(
+                    dispatch_outdoor_route(
                         nav,
+                        &mut walker,
                         chibi.base_pos,
-                        door.pos,
-                        door.face,
-                        false,
-                        WorkerAnim::Rest,
+                        OutdoorDest::AtmQueue,
+                        0.0,
                     );
                     commands.entity(ent).insert(ActiveRoutine::new(
                         RoutineKind::Payday,
@@ -832,6 +861,7 @@ pub fn step_street_outings_system(
 
     // 6. Evening quán nhậu (`nhau.js`: "1, 2, 3 dô!" with Beer + Grab home)
     let nhau_window = clock.is_workday
+        && events.city_street_available
         && state.nhau_day != Some(clock.day_index)
         && ((clock.is_friday() && (1110..=1170).contains(&m))
             || (!clock.is_friday() && clock.day_index % 4 == 0 && (1080..=1200).contains(&m)));
@@ -844,6 +874,7 @@ pub fn step_street_outings_system(
         state.nhau_toast_timer = 0.0;
         state.nhau_grab_home_dispatched = false;
         state.nhau_last_chant = "";
+        state.nhau_grab_line = "";
         let count = free_len.saturating_sub(next_free).min(4);
         for slot in 0..count {
             let Some((ent, home_pos, home_yaw, home_sit)) = free_buf[next_free] else {
@@ -854,13 +885,12 @@ pub fn step_street_outings_system(
                 continue;
             }
             if let Ok((_, _, chibi, mut walker, _, _, _, active_prop)) = workers_q.get_mut(ent) {
-                walker.set_destination(
+                dispatch_outdoor_route(
                     nav,
+                    &mut walker,
                     chibi.base_pos,
-                    door.pos,
-                    door.face,
-                    false,
-                    WorkerAnim::Rest,
+                    OutdoorDest::QuanNhau,
+                    (slot as f32 - 1.5) * 0.55,
                 );
                 commands.entity(ent).insert(ActiveRoutine::new(
                     RoutineKind::Nhau,
@@ -1228,8 +1258,23 @@ mod tests {
         assert!(saw_tokbokki, "GS25 outing must hold lazy PropKind::Tokbokki");
         assert!(saw_beer, "Quán nhậu worker must hold lazy PropKind::Beer");
 
+        // Advance midway -> outdoor walkers must remain Visibility::Visible beyond street edge
+        tick(&mut world, &mut sched, 120, 100);
+        let outdoor_visible = world
+            .query::<(&ActiveRoutine, &ChibiWorker, &Visibility)>()
+            .iter(&world)
+            .any(|(r, c, v)| {
+                matches!(r.kind, RoutineKind::Outings | RoutineKind::Nhau | RoutineKind::Payday)
+                    && *v == Visibility::Visible
+                    && (c.base_pos.z > 9.0 || c.base_pos.x.abs() > 8.5)
+            });
+        assert!(
+            outdoor_visible,
+            "Street outing participants must walk physically outdoors while staying Visibility::Visible"
+        );
+
         // Advance so quán nhậu cheers ("1, 2, 3 dô!") and Grab home dispatch fire
-        tick(&mut world, &mut sched, 260, 100);
+        tick(&mut world, &mut sched, 140, 100);
         let st = world.resource::<StreetOutingsState>();
         assert!(st.nhau_toasts >= 1, "Quán nhậu must trigger toast rounds");
         assert_eq!(st.nhau_last_chant, NHAU_CHEERS_LINE);
@@ -1237,6 +1282,7 @@ mod tests {
             st.nhau_grab_home_dispatched,
             "Quán nhậu must dispatch Grab home at wrap-up"
         );
+        assert_eq!(st.nhau_grab_line, NHAU_NO_DRIVE_LINE);
 
         // Full unload must leave 0 WorldEntity and 0 leaked assets
         let world_ents: Vec<Entity> = world

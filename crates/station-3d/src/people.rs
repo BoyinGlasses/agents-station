@@ -138,6 +138,23 @@ impl NavWalker {
     ) {
         self.waypoints = nav.shortest_path(from, to);
         self.cursor = 0;
+        self.speed = 2.7;
+        self.arrive_yaw = arrive_yaw;
+        self.arrive_sit = arrive_sit;
+        self.arrive_anim = arrive_anim;
+        self.despawn_on_arrive = false;
+    }
+
+    /// Sets an explicit world-space waypoint sequence (e.g. outdoor street paths) and resets cursor.
+    pub fn set_path(
+        &mut self,
+        waypoints: Vec<Vec3>,
+        arrive_yaw: f32,
+        arrive_sit: bool,
+        arrive_anim: WorkerAnim,
+    ) {
+        self.waypoints = waypoints;
+        self.cursor = 0;
         self.arrive_yaw = arrive_yaw;
         self.arrive_sit = arrive_sit;
         self.arrive_anim = arrive_anim;
@@ -751,6 +768,16 @@ pub fn sync_live_workers_and_screens(
         cfg.look = look;
         cfg.has_outerwear = true;
         cfg.has_coat = true;
+        let name_lower = spec.name.to_ascii_lowercase();
+        if spec.git_dirty == 0
+            && spec.tool_kind.is_none()
+            && (name_lower.contains("intern")
+                || name_lower.contains("thực tập")
+                || (seed % 5 == 0))
+        {
+            cfg.has_lanyard = true;
+            cfg.lanyard_color = "#F28C28";
+        }
         let anim = anim_for_status(&spec.status);
         let root = spawn_chibi(
             commands,
@@ -1039,6 +1066,7 @@ pub fn step_nav_walkers_system(
 
         if dist <= step {
             chibi.base_pos.x = target.x;
+            chibi.base_pos.y = target.y;
             chibi.base_pos.z = target.z;
             walker.cursor += 1;
             if !walker.is_walking() {
@@ -1062,7 +1090,9 @@ pub fn step_nav_walkers_system(
                 }
             }
         } else {
+            let t = (step / dist).clamp(0.0, 1.0);
             chibi.base_pos.x += (dx / dist) * step;
+            chibi.base_pos.y += (target.y - chibi.base_pos.y) * t;
             chibi.base_pos.z += (dz / dist) * step;
             chibi.base_yaw = dx.atan2(dz);
         }
@@ -1071,9 +1101,15 @@ pub fn step_nav_walkers_system(
 
 /// Updates dashed `TeamLineDash` transforms to track live parent worker & subagent positions
 /// (`team-lines.js`: `y = 1.1` on parent -> `y = 0.8` on subagent).
+/// Visible only when the parent or subagent is hovered/selected (`PlaceCardState` present),
+/// remaining visible in standalone unit tests when `PlaceCardState` is absent.
+#[allow(clippy::too_many_arguments)]
 pub fn update_team_lines_system(
     mut commands: Commands,
+    place_card: Option<Res<crate::interact::PlaceCardState>>,
     workers_q: Query<&ChibiWorker>,
+    live_q: Query<&LiveSessionWorker>,
+    sub_q: Query<&SubagentWorker>,
     mut dashes_q: Query<(Entity, &TeamLineDash, &mut Transform, &mut Visibility)>,
 ) {
     for (ent, dash, mut tf, mut vis) in &mut dashes_q {
@@ -1084,6 +1120,21 @@ pub fn update_team_lines_system(
             commands.entity(ent).try_despawn();
             continue;
         };
+        if let Some(pc) = place_card.as_deref() {
+            let parent_sid = live_q.get(dash.parent_entity).ok().map(|w| w.session_id.as_str());
+            let sub_sid = sub_q.get(dash.subagent_entity).ok().map(|s| s.subagent_id.as_str());
+            let is_focused = |sid: Option<&str>| -> bool {
+                let Some(s) = sid else {
+                    return false;
+                };
+                pc.selected_session_id.as_deref() == Some(s)
+                    || pc.hovered_session_id.as_deref() == Some(s)
+            };
+            if !is_focused(parent_sid) && !is_focused(sub_sid) {
+                *vis = Visibility::Hidden;
+                continue;
+            }
+        }
         let a = parent.base_pos + Vec3::Y * 1.1;
         let b = sub.base_pos + Vec3::Y * 0.8;
         let delta = b - a;
