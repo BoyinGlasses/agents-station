@@ -841,6 +841,10 @@ impl NavGraph {
         Some(Vec3::new(p.x, 0.0, p.y))
     }
 
+    pub fn neighbors(&self, idx: usize) -> &[usize] {
+        self.adj.get(idx).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
     pub fn doorway_nodes(&self) -> Vec<(&str, Vec3)> {
         self.nodes
             .iter()

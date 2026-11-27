@@ -34,6 +34,9 @@ pub struct WorldPalette {
     pub bag_handle_mesh: Handle<Mesh>,
     pub lamp_shade_mesh: Handle<Mesh>,
     pub globe_meridian_mesh: Handle<Mesh>,
+    pub cat_stripe_mesh: Handle<Mesh>,
+    pub bil_pocket_arc_mesh: Handle<Mesh>,
+    pub waste_bin_mesh: Handle<Mesh>,
     pub trophy_meshes: [Handle<Mesh>; 5],
     materials: HashMap<MaterialKey, Handle<StandardMaterial>>,
     owned_meshes: Vec<Handle<Mesh>>,
@@ -158,6 +161,15 @@ impl WorldPalette {
                 40,
                 std::f32::consts::PI * 1.15,
             )),
+            cat_stripe_mesh: meshes.add(partial_torus_mesh(0.15, 0.018, std::f32::consts::PI, 16, 6)),
+            bil_pocket_arc_mesh: meshes.add(partial_torus_mesh(
+                0.060,
+                0.008,
+                std::f32::consts::PI * 1.15,
+                20,
+                6,
+            )),
+            waste_bin_mesh: meshes.add(open_tapered_cylinder_mesh(0.12, 0.15, 0.34, 18)),
             trophy_meshes: {
                 use crate::life_systems::workflow_life::{TrophyShape, build_trophy_mesh};
                 [
@@ -831,6 +843,9 @@ impl WorldPalette {
             &self.bag_handle_mesh,
             &self.lamp_shade_mesh,
             &self.globe_meridian_mesh,
+            &self.cat_stripe_mesh,
+            &self.bil_pocket_arc_mesh,
+            &self.waste_bin_mesh,
             &self.trophy_meshes[0],
             &self.trophy_meshes[1],
             &self.trophy_meshes[2],
@@ -1293,6 +1308,24 @@ pub fn open_tapered_cylinder_mesh(
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_indices(Indices::U32(indices));
     mesh
+}
+
+/// Builds an open partial torus arc mesh spanning `[0..=arc_rad]` radians around the XY plane
+/// (facing `+Z`, e.g. `π` tabby dorsal cat stripes or `1.15π` billiards pocket hoods).
+pub fn partial_torus_mesh(
+    major_r: f32,
+    minor_r: f32,
+    arc_rad: f32,
+    major_segs: usize,
+    minor_segs: usize,
+) -> Mesh {
+    crate::chibi_meshes::torus_arc(
+        major_r,
+        minor_r,
+        minor_segs.max(4),
+        major_segs.max(6),
+        arc_rad,
+    )
 }
 
 #[cfg(test)]
