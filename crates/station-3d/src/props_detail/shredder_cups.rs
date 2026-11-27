@@ -1,7 +1,11 @@
-use crate::interact::{InteractiveProp, PropActivated};
+use crate::interact::{InteractiveProp, PropActivated, WorkerSelected};
 use crate::layout::{DeskCoord, LayoutSpec};
-use crate::palette::{WorldEntity, WorldPalette};
+use crate::palette::{WorldEntity, WorldPalette, srgb_hex};
+use crate::people::LiveSessionWorker;
 use crate::props_detail::PropsLiveTelemetry;
+use crate::shaders::CupSteamMaterial;
+use bevy::ecs::event::EventCursor;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -50,6 +54,8 @@ pub struct CacheCup {
     pub warmth: f32,
     pub cup_root: Entity,
     pub steam_root: Entity,
+    pub steam_mats: [Option<Handle<CupSteamMaterial>>; 2],
+    pub steam_ents: [Entity; 2],
 }
 
 #[derive(Component, Debug, Clone, Copy)]
@@ -248,12 +254,23 @@ fn spawn_desk_stacks_bins_and_cups(
         std::array::from_fn(|k| palette.mat(materials, PAPER_HEXES[k], 0.9, 0.0));
 
     let bin_m = palette.mat(materials, "#7C8794", 0.45, 0.35);
+    let bin_open_m = palette.add_owned_material(
+        materials,
+        StandardMaterial {
+            base_color: srgb_hex("#7C8794"),
+            perceptual_roughness: 0.45,
+            metallic: 0.35,
+            cull_mode: None,
+            double_sided: true,
+            ..default()
+        },
+    );
     let ball_m = palette.mat(materials, "#F4F1EA", 0.95, 0.0);
 
     let terra_m = palette.mat(materials, "#C65B3A", 0.4, 0.0);
     let coffee_m = palette.mat(materials, "#4A2E1C", 0.25, 0.0);
     let saucer_m = palette.mat(materials, "#E2DDD2", 0.35, 0.0);
-    let steam_m = palette.glass(materials, "#FFFFFF", 0.36);
+    let _fallback_steam_m = palette.glass(materials, "#FFFFFF", 0.36);
 
     let is_pro = spec.layout.is_pro();
 
@@ -401,9 +418,9 @@ fn spawn_desk_stacks_bins_and_cups(
             .with_children(|b| {
                 b.spawn((
                     WorldEntity,
-                    Mesh3d(palette.unit_cyl.clone()),
-                    MeshMaterial3d(bin_m.clone()),
-                    Transform::from_xyz(0.0, 0.17, 0.0).with_scale(Vec3::new(0.28, 0.34, 0.28)),
+                    Mesh3d(palette.waste_bin_mesh.clone()),
+                    MeshMaterial3d(bin_open_m.clone()),
+                    Transform::from_xyz(0.0, 0.17, 0.0),
                 ));
                 b.spawn((
                     WorldEntity,
@@ -530,29 +547,32 @@ fn spawn_desk_stacks_bins_and_cups(
             })
             .id();
 
+        let mut steam_ents = [Entity::PLACEHOLDER; 2];
         let steam_root = commands
             .spawn((
                 WorldEntity,
-                Transform::from_xyz(0.0, 0.085, 0.0),
+                Transform::from_xyz(0.0, 0.085 * 1.6, 0.0),
                 steam_vis,
                 ChildOf(cup_anchor),
             ))
             .with_children(|s| {
-                for k in 0..3 {
-                    let bx = (k as f32 - 1.0) * 0.014;
-                    let bz = if k == 1 { 0.01 } else { -0.008 };
-                    s.spawn((
-                        WorldEntity,
-                        CacheSteamWisp {
-                            desk_index: i,
-                            phase: k as f32 / 3.0 + (i as f32 * 0.17).fract(),
-                            base_x: bx,
-                            base_z: bz,
-                        },
-                        Mesh3d(palette.unit_sphere.clone()),
-                        MeshMaterial3d(steam_m.clone()),
-                        Transform::from_xyz(bx, 0.04, bz).with_scale(Vec3::new(0.018, 0.045, 0.018)),
-                    ));
+                for (k, rot_y) in [0.0_f32, FRAC_PI_2].into_iter().enumerate() {
+                    steam_ents[k] = s
+                        .spawn((
+                            WorldEntity,
+                            CacheSteamWisp {
+                                desk_index: i,
+                                phase: k as f32 * FRAC_PI_2 + (i as f32 * 0.17).fract(),
+                                base_x: 0.0,
+                                base_z: 0.0,
+                            },
+                            Mesh3d(palette.unit_plane.clone()),
+                            MeshMaterial3d(_fallback_steam_m.clone()),
+                            Transform::from_xyz(0.0, 0.14, 0.0)
+                                .with_rotation(Quat::from_rotation_y(rot_y))
+                                .with_scale(Vec3::new(0.14, 0.28, 1.0)),
+                        ))
+                        .id();
                 }
             })
             .id();
@@ -562,43 +582,70 @@ fn spawn_desk_stacks_bins_and_cups(
             warmth: init_warmth,
             cup_root,
             steam_root,
+            steam_mats: [None, None],
+            steam_ents,
         });
     }
 }
 
-/// Syncs per-desk context stacks (`>85%` red warning flags), waste bins, terracotta cache cups
-/// with rising steam wisps, and transparent-window shredder animations (zero per-frame heap allocs).
+#[derive(SystemParam)]
+pub struct ShredderAnimParams<'w, 's> {
+    part_tf: Query<
+        'w,
+        's,
+        &'static mut Transform,
+        (Without<ShredderStrip>, Without<CacheSteamWisp>, Without<WasteBin>),
+    >,
+    part_vis: Query<
+        'w,
+        's,
+        &'static mut Visibility,
+        (Without<ShredderStrip>, Without<CacheSteamWisp>, Without<WasteBin>),
+    >,
+    workers_q: Query<'w, 's, &'static LiveSessionWorker>,
+    worker_ev: Option<ResMut<'w, Events<WorkerSelected>>>,
+}
+
+/// Syncs per-desk context stacks (`>85%` red warning flags), waste bins (`DoubleSide` + click squash
+/// & session selection), terracotta cache cups with `CupSteamMaterial` crossed planes, and shredder.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_shredder_bins_and_cups_system(
+    mut commands: Commands,
     time: Res<Time>,
     mut telemetry: Option<ResMut<PropsLiveTelemetry>>,
-    mut prop_ev: EventReader<PropActivated>,
+    prop_ev: Option<Res<Events<PropActivated>>>,
+    mut prop_cursor: bevy::prelude::Local<EventCursor<PropActivated>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut steam_mats: Option<ResMut<Assets<CupSteamMaterial>>>,
     mut shredders: Query<&mut PaperShredder>,
     mut strips: Query<
         (&ShredderStrip, &mut Transform, &mut Visibility),
-        Without<CacheSteamWisp>,
+        (Without<CacheSteamWisp>, Without<WasteBin>),
     >,
     mut stacks: Query<&mut DeskContextStack>,
-    mut bins: Query<&mut WasteBin>,
+    mut bins: Query<
+        (&mut WasteBin, &mut Transform),
+        (Without<ShredderStrip>, Without<CacheSteamWisp>),
+    >,
     mut cups: Query<&mut CacheCup>,
     mut steam_wisps: Query<
         (&CacheSteamWisp, &mut Transform),
-        Without<ShredderStrip>,
+        (Without<ShredderStrip>, Without<WasteBin>),
     >,
-    mut part_tf: Query<
-        &mut Transform,
-        (Without<ShredderStrip>, Without<CacheSteamWisp>),
-    >,
-    mut part_vis: Query<&mut Visibility, Without<ShredderStrip>>,
+    mut aux: ShredderAnimParams,
 ) {
     let dt = time.delta_secs().min(0.1);
     let t = time.elapsed_secs();
 
     let mut trigger_shred = false;
-    for ev in prop_ev.read() {
-        if ev.id == "shredder" {
-            trigger_shred = true;
+    let mut bin_clicked = false;
+    if let Some(ev_res) = prop_ev.as_deref() {
+        for ev in prop_cursor.read(ev_res) {
+            if ev.id == "shredder" {
+                trigger_shred = true;
+            } else if ev.id == "bins" {
+                bin_clicked = true;
+            }
         }
     }
     if let Some(ref mut tel) = telemetry
@@ -619,11 +666,11 @@ pub fn animate_shredder_bins_and_cups_system(
             sh.run_left = (sh.run_left - dt).max(0.0);
             let u = 1.0 - (sh.run_left / sh.run_total.max(0.01));
             running = true;
-            if let Ok(mut ftf) = part_tf.get_mut(sh.feed_ent) {
+            if let Ok(mut ftf) = aux.part_tf.get_mut(sh.feed_ent) {
                 ftf.translation.y = 0.75 - u * 0.11;
                 ftf.scale.y = (0.08 * (1.0 - u)).max(0.004);
             }
-            if let Ok(mut fvis) = part_vis.get_mut(sh.feed_ent) {
+            if let Ok(mut fvis) = aux.part_vis.get_mut(sh.feed_ent) {
                 *fvis = Visibility::Inherited;
             }
             if let Some(mats) = materials.as_deref_mut()
@@ -638,7 +685,7 @@ pub fn animate_shredder_bins_and_cups_system(
             }
             if sh.run_left <= 0.0 {
                 sh.fill = (sh.fill + 0.18).min(1.0);
-                if let Ok(mut fvis) = part_vis.get_mut(sh.feed_ent) {
+                if let Ok(mut fvis) = aux.part_vis.get_mut(sh.feed_ent) {
                     *fvis = Visibility::Hidden;
                 }
                 if let Some(mats) = materials.as_deref_mut()
@@ -650,7 +697,7 @@ pub fn animate_shredder_bins_and_cups_system(
         }
         shred_fill = sh.fill;
         let pile_h = (sh.fill * 0.42).max(0.04);
-        if let Ok(mut ptf) = part_tf.get_mut(sh.pile_ent) {
+        if let Ok(mut ptf) = aux.part_tf.get_mut(sh.pile_ent) {
             ptf.scale.y = pile_h;
             ptf.translation.y = 0.02 + pile_h * 0.5;
         }
@@ -671,6 +718,27 @@ pub fn animate_shredder_bins_and_cups_system(
             top - v * (top - bot),
             0.02 + (k * 3.1).sin() * 0.05,
         );
+    }
+
+    // 1b. Waste bin click squash & owning desk session selection
+    if bin_clicked {
+        for (mut bin, _) in &mut bins {
+            if let Some(w) = aux.workers_q.iter().find(|w| w.desk_index == bin.desk_index) {
+                bin.squash = 1.0;
+                if let Some(ev_w) = aux.worker_ev.as_deref_mut() {
+                    ev_w.send(WorkerSelected {
+                        session_id: w.session_id.clone(),
+                        agent: w.agent.clone(),
+                        name: w.name.clone(),
+                    });
+                }
+                break;
+            }
+        }
+    }
+    for (mut bin, mut btf) in &mut bins {
+        bin.squash = (bin.squash - dt * 4.0).max(0.0);
+        btf.scale.y = (1.0 - bin.squash * 0.35 * (t * 7.0).sin().abs()).clamp(0.45, 1.0);
     }
 
     // 2. Sync per-desk context stacks, waste bins, and terracotta cache cups from live telemetry
@@ -694,7 +762,7 @@ pub fn animate_shredder_bins_and_cups_system(
                 stack.level = n;
                 stack.over_85 = over;
                 for (k, &ent) in stack.reams.iter().enumerate() {
-                    if let Ok(mut v) = part_vis.get_mut(ent) {
+                    if let Ok(mut v) = aux.part_vis.get_mut(ent) {
                         *v = if k < n {
                             Visibility::Inherited
                         } else {
@@ -708,20 +776,20 @@ pub fn animate_shredder_bins_and_cups_system(
                     Visibility::Hidden
                 };
                 for &ent in &stack.sheets {
-                    if let Ok(mut v) = part_vis.get_mut(ent) {
+                    if let Ok(mut v) = aux.part_vis.get_mut(ent) {
                         *v = ov;
                     }
                 }
-                if let Ok(mut v) = part_vis.get_mut(stack.red_flag) {
+                if let Ok(mut v) = aux.part_vis.get_mut(stack.red_flag) {
                     *v = ov;
                 }
-                if let Ok(mut tf) = part_tf.get_mut(stack.red_flag) {
+                if let Ok(mut tf) = aux.part_tf.get_mut(stack.red_flag) {
                     tf.translation.y = 0.804 + n.max(1) as f32 * 0.027 + 0.03;
                 }
             }
         }
 
-        for mut bin in &mut bins {
+        for (bin, _) in &bins {
             let ctx = tel
                 .desks
                 .iter()
@@ -731,7 +799,7 @@ pub fn animate_shredder_bins_and_cups_system(
             let n = ((ctx * bin.balls.len() as f32).round() as usize).min(bin.balls.len());
             let over = ctx > FULL_CTX_THRESHOLD;
             for (k, &ent) in bin.balls.iter().enumerate() {
-                if let Ok(mut v) = part_vis.get_mut(ent) {
+                if let Ok(mut v) = aux.part_vis.get_mut(ent) {
                     *v = if k < n {
                         Visibility::Inherited
                     } else {
@@ -745,11 +813,10 @@ pub fn animate_shredder_bins_and_cups_system(
                 Visibility::Hidden
             };
             for &ent in &bin.spill {
-                if let Ok(mut v) = part_vis.get_mut(ent) {
+                if let Ok(mut v) = aux.part_vis.get_mut(ent) {
                     *v = sv;
                 }
             }
-            bin.squash = (bin.squash - dt * 4.0).max(0.0);
         }
 
         for mut cup in &mut cups {
@@ -761,14 +828,14 @@ pub fn animate_shredder_bins_and_cups_system(
                 .unwrap_or(-1.0);
             if (cup.warmth - next_warmth).abs() > 0.01 {
                 cup.warmth = next_warmth;
-                if let Ok(mut v) = part_vis.get_mut(cup.cup_root) {
+                if let Ok(mut v) = aux.part_vis.get_mut(cup.cup_root) {
                     *v = if next_warmth >= 0.0 {
                         Visibility::Inherited
                     } else {
                         Visibility::Hidden
                     };
                 }
-                if let Ok(mut v) = part_vis.get_mut(cup.steam_root) {
+                if let Ok(mut v) = aux.part_vis.get_mut(cup.steam_root) {
                     *v = if next_warmth > 0.0 {
                         Visibility::Inherited
                     } else {
@@ -779,11 +846,30 @@ pub fn animate_shredder_bins_and_cups_system(
         }
     }
 
-    // 3. Animate rising terracotta prompt-cache steam wisps (stack array, zero allocs)
+    // 3. Drive CupSteamMaterial shader planes & fallback transform fade (`cups.js:69-97`)
     let mut desk_warmth = [-1.0_f32; 64];
-    for cup in &cups {
+    for mut cup in &mut cups {
         if cup.desk_index < desk_warmth.len() {
             desk_warmth[cup.desk_index] = cup.warmth;
+        }
+        if cup.warmth > 0.0
+            && let Some(smats) = steam_mats.as_deref_mut()
+        {
+            let strength = (0.25 + 0.75 * cup.warmth.clamp(0.0, 1.0)).clamp(0.25, 1.0);
+            for k in 0..2 {
+                let phase = k as f32 * FRAC_PI_2;
+                if let Some(ref handle) = cup.steam_mats[k] {
+                    if let Some(m) = smats.get_mut(handle) {
+                        m.params = Vec4::new(t, strength, (strength * 0.65).clamp(0.15, 0.75), phase);
+                    }
+                } else {
+                    let h = smats.add(CupSteamMaterial {
+                        params: Vec4::new(t, strength, (strength * 0.65).clamp(0.15, 0.75), phase),
+                    });
+                    commands.entity(cup.steam_ents[k]).insert(MeshMaterial3d(h.clone()));
+                    cup.steam_mats[k] = Some(h);
+                }
+            }
         }
     }
     for (wisp, mut tf) in &mut steam_wisps {
@@ -796,13 +882,7 @@ pub fn animate_shredder_bins_and_cups_system(
             continue;
         }
         let strength = (0.25 + 0.75 * w.clamp(0.0, 1.0)).clamp(0.25, 1.0);
-        let u = (t * 0.42 + wisp.phase).fract();
-        tf.translation = Vec3::new(
-            wisp.base_x + (u * 6.28 + wisp.phase * 6.28).sin() * 0.016 * u,
-            0.01 + u * 0.16 * strength,
-            wisp.base_z + (u * 4.2 + wisp.phase * 3.1).cos() * 0.012 * u,
-        );
-        let env = (u * PI).sin() * strength;
-        tf.scale = Vec3::new(0.016 + u * 0.012, 0.036 + u * 0.024, 0.016 + u * 0.012) * env.max(0.05);
+        tf.scale = Vec3::new(0.14, 0.28 * strength, 1.0);
+        let _ = (wisp.base_x, wisp.base_z, PI);
     }
 }
