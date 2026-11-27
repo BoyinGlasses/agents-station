@@ -1092,6 +1092,10 @@ mod tests {
                             display_mat: dm,
                             center_z: spec.door_z,
                             open: 0.0,
+                            current_floor: 12,
+                            target_floor: 12,
+                            shown_text: "12".to_owned(),
+                            step_timer: 0.0,
                         },
                     ));
                     world.insert_resource(pal);

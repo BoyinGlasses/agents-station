@@ -1,6 +1,6 @@
 use crate::layout::LayoutSpec;
 use crate::palette::{
-    WorldEntity, WorldPalette, spawn_box, spawn_box_rot, spawn_cyl_rot, spawn_quad, spawn_sphere,
+    WorldEntity, WorldPalette, spawn_box, spawn_box_rot, spawn_cyl_rot, spawn_quad,
 };
 use bevy::prelude::*;
 use station_canvas2d::FontEngine;
@@ -21,6 +21,18 @@ pub struct ElevatorDoors {
     pub right_door: Entity,
     pub display_mat: Handle<StandardMaterial>,
     pub center_z: f32,
+    pub open: f32,
+    pub current_floor: i8,
+    pub target_floor: i8,
+    pub shown_text: String,
+    pub step_timer: f32,
+}
+
+/// Pivoting wooden entrance door for Cozy layout (`entrance.js:15, 232-239`).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct EntranceDoor {
+    pub door_pivot: Entity,
+    pub door_z: f32,
     pub open: f32,
 }
 
@@ -51,10 +63,40 @@ pub fn spawn_entrance(
 
         spawn_box(commands, palette, frame, Vec3::new(-7.96, 1.33, dz), Vec3::new(0.14, 2.66, 1.76));
         spawn_box(commands, palette, recess, Vec3::new(-7.91, 1.21, dz), Vec3::new(0.06, 2.42, 1.46));
-        spawn_box(commands, palette, wood, Vec3::new(-7.845, 1.2, dz - 0.01), Vec3::new(0.07, 2.4, 1.42));
-        spawn_box(commands, palette, panel.clone(), Vec3::new(-7.805, 1.75, dz - 0.01), Vec3::new(0.02, 0.7, 1.1));
-        spawn_box(commands, palette, panel, Vec3::new(-7.805, 0.65, dz - 0.01), Vec3::new(0.02, 0.9, 1.1));
-        spawn_sphere(commands, palette, knob, Vec3::new(-7.77, 1.1, dz + 0.56), Vec3::splat(0.12));
+        let door_pivot = commands
+            .spawn((
+                WorldEntity,
+                Transform::from_xyz(-7.88, 0.0, dz - 0.72),
+                Visibility::default(),
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    WorldEntity,
+                    Mesh3d(palette.unit_box.clone()),
+                    MeshMaterial3d(wood),
+                    Transform::from_xyz(0.035, 1.2, 0.71).with_scale(Vec3::new(0.07, 2.4, 1.42)),
+                ));
+                for (py, ph) in [(1.75_f32, 0.7_f32), (0.65, 0.9)] {
+                    p.spawn((
+                        WorldEntity,
+                        Mesh3d(palette.unit_box.clone()),
+                        MeshMaterial3d(panel.clone()),
+                        Transform::from_xyz(0.075, py, 0.71).with_scale(Vec3::new(0.02, ph, 1.1)),
+                    ));
+                }
+                p.spawn((
+                    WorldEntity,
+                    Mesh3d(palette.unit_sphere.clone()),
+                    MeshMaterial3d(knob),
+                    Transform::from_xyz(0.11, 1.1, 1.28).with_scale(Vec3::splat(0.12)),
+                ));
+            })
+            .id();
+        commands.entity(door_pivot).insert(EntranceDoor {
+            door_pivot,
+            door_z: dz,
+            open: 0.0,
+        });
         return;
     }
 
@@ -139,7 +181,7 @@ pub fn spawn_entrance(
     let right_door = spawn_leaf(commands, 1.0);
 
     // LED floor display (`▼ 12`) over doors + call button panel beside doors
-    let disp_mat = palette.textured_unlit(images, materials, draw_lift_display("▼ 12", fonts));
+    let disp_mat = palette.textured_unlit(images, materials, draw_lift_display("12", fonts));
     let disp_housing = spawn_box(commands, palette, bezel, Vec3::new(xf + 0.02, dh + 0.36, zc), Vec3::new(0.04, 0.24, 0.6));
     spawn_quad(commands, palette, disp_mat.clone(), Vec3::new(xf + 0.045, dh + 0.36, zc), Vec2::new(0.54, 0.2), Quat::from_rotation_y(FRAC_PI_2));
     commands.entity(disp_housing).insert(ElevatorDoors {
@@ -148,6 +190,10 @@ pub fn spawn_entrance(
         display_mat: disp_mat,
         center_z: zc,
         open: 0.0,
+        current_floor: 12,
+        target_floor: 12,
+        shown_text: "12".to_owned(),
+        step_timer: 0.0,
     });
 
     spawn_box(commands, palette, steel, Vec3::new(xf + 0.015, 1.12, zc + dw + 0.26), Vec3::new(0.03, 0.26, 0.12));
@@ -301,18 +347,157 @@ pub fn spawn_entrance(
     });
 }
 
-/// Slides `ElevatorDoors` left/right steel leaves along Z whenever `ElevatorDoors` changes.
-pub fn animate_elevator_doors_system(
-    q_doors: Query<&ElevatorDoors, Changed<ElevatorDoors>>,
+/// Swings Cozy wooden `EntranceDoor` open (`+1.25 rad`) when workers or FP player approach.
+pub fn animate_cozy_entrance_door_system(
+    time: Res<Time>,
+    workers_q: Query<&crate::chibi::ChibiWorker>,
+    fp: Option<Res<crate::camera::FirstPersonController>>,
+    mut doors_q: Query<&mut EntranceDoor>,
     mut q_tf: Query<&mut Transform>,
 ) {
-    for d in &q_doors {
+    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let fp_near = |dz: f32| {
+        fp.as_deref().is_some_and(|c| {
+            c.active && !c.on_street && c.pos.x < -6.0 && (c.pos.y - dz).abs() < 1.4
+        })
+    };
+    for mut door in &mut doors_q {
+        let busy = fp_near(door.door_z)
+            || workers_q.iter().any(|w| {
+                w.base_pos.x < -6.2 && (w.base_pos.z - door.door_z).abs() < 1.3
+            });
+        let target = if busy { 1.0_f32 } else { 0.0_f32 };
+        door.open += (target - door.open) * (dt * 5.0).clamp(0.0, 1.0);
+        if (door.open - target).abs() < 0.002 {
+            door.open = target;
+        }
+        if let Ok(mut tf) = q_tf.get_mut(door.door_pivot) {
+            tf.rotation = Quat::from_rotation_y(door.open * 1.25);
+        }
+    }
+}
+
+/// Slides `ElevatorDoors` left/right steel leaves along Z and keeps the LED floor display live.
+#[allow(clippy::too_many_arguments)]
+pub fn animate_elevator_doors_system(
+    time: Res<Time>,
+    drill: Option<Res<crate::life_systems::FireDrillState>>,
+    mut q_doors: Query<&mut ElevatorDoors>,
+    mut q_tf: Query<&mut Transform>,
+    mut fonts: Option<ResMut<crate::SharedFontEngine>>,
+    mut palette: Option<ResMut<WorldPalette>>,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut images: Option<ResMut<Assets<Image>>>,
+) {
+    let dt = time.delta_secs().clamp(0.0, 0.25);
+    let in_drill = drill
+        .as_deref()
+        .is_some_and(|d| d.phase != crate::life_systems::DrillPhase::Idle);
+
+    for mut d in &mut q_doors {
         let open = d.open.clamp(0.0, 1.0);
-        if let Ok(mut tf) = q_tf.get_mut(d.left_door) {
-            tf.translation.z = d.center_z - (0.25 + open * 0.46);
+        let left_z = d.center_z - (0.25 + open * 0.46);
+        let right_z = d.center_z + (0.25 + open * 0.46);
+        if let Ok(mut tf) = q_tf.get_mut(d.left_door)
+            && (tf.translation.z - left_z).abs() > 1e-4
+        {
+            tf.translation.z = left_z;
         }
-        if let Ok(mut tf) = q_tf.get_mut(d.right_door) {
-            tf.translation.z = d.center_z + (0.25 + open * 0.46);
+        if let Ok(mut tf) = q_tf.get_mut(d.right_door)
+            && (tf.translation.z - right_z).abs() > 1e-4
+        {
+            tf.translation.z = right_z;
         }
+
+        if in_drill {
+            d.target_floor = 1;
+        } else if d.target_floor == 1 && !in_drill {
+            d.target_floor = 12;
+        }
+
+        if d.current_floor != d.target_floor {
+            d.step_timer += dt;
+            if d.step_timer >= 0.34 {
+                d.step_timer -= 0.34;
+                d.current_floor += (d.target_floor - d.current_floor).signum();
+            }
+        } else {
+            d.step_timer = 0.0;
+        }
+
+        let want_text = if in_drill {
+            if d.current_floor > 1 {
+                format!("▼ {}", d.current_floor)
+            } else {
+                "STAIRS".to_owned()
+            }
+        } else if d.current_floor != d.target_floor {
+            let arrow = if d.target_floor > d.current_floor { "▲" } else { "▼" };
+            format!("{arrow} {}", d.current_floor)
+        } else {
+            d.current_floor.to_string()
+        };
+
+        if want_text != d.shown_text {
+            d.shown_text = want_text.clone();
+            if let (Some(fe), Some(pal), Some(mats), Some(imgs)) = (
+                fonts.as_deref_mut(),
+                palette.as_deref_mut(),
+                materials.as_deref_mut(),
+                images.as_deref_mut(),
+            ) && let Some(m) = mats.get_mut(&d.display_mat)
+            {
+                let old = m.base_color_texture.take();
+                let new_img = pal.replace_owned_image(
+                    imgs,
+                    old.as_ref(),
+                    draw_lift_display(&want_text, fe.get_or_init()),
+                );
+                m.base_color_texture = Some(new_img);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::OfficeLayout;
+
+    #[test]
+    fn elevator_floor_display_tracks_fire_drill_descent_and_cozy_door_swings_open() {
+        let mut pro = crate::tests::minimal_3d_test_app(OfficeLayout::Pro);
+        pro.update();
+
+        {
+            let d = pro.world_mut().query::<&ElevatorDoors>().single(pro.world()).unwrap();
+            assert_eq!(d.current_floor, 12);
+            assert_eq!(d.shown_text, "12");
+        }
+        pro.world_mut().resource_mut::<crate::life_systems::FireDrillState>().trigger();
+        for _ in 0..18 {
+            pro.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(250));
+            pro.update();
+        }
+        {
+            let d = pro.world_mut().query::<&ElevatorDoors>().single(pro.world()).unwrap();
+            assert_eq!(d.current_floor, 1);
+            assert_eq!(d.shown_text, "STAIRS");
+        }
+
+        let mut cozy = crate::tests::minimal_3d_test_app(OfficeLayout::Cozy);
+        cozy.update();
+        {
+            let mut fp = cozy.world_mut().resource_mut::<crate::camera::FirstPersonController>();
+            fp.active = true;
+            fp.pos = Vec2::new(-7.0, 1.5);
+        }
+        for _ in 0..30 {
+            cozy.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(50));
+            cozy.update();
+        }
+        let door = cozy.world_mut().query::<&EntranceDoor>().single(cozy.world()).unwrap();
+        let rot = cozy.world().get::<Transform>(door.door_pivot).unwrap().rotation.to_euler(EulerRot::YXZ).0;
+        assert!(rot > 0.9, "Cozy EntranceDoor must swing outward +1.25 rad when approached, got {rot}");
     }
 }

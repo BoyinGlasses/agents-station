@@ -838,7 +838,7 @@ pub fn spawn_furniture(
         let (sofa_col, pillows) = if spec.layout.is_pro() {
             ("#5C6B7F", ["#F2B33D", "#E8742A"])
         } else {
-            ("#EFECE5", ["#4E7D5B", "#E8742A"])
+            ("#E3D6BF", ["#4E7D5B", "#E8742A"])
         };
         spawn_sofa(commands, palette, materials, sx, sz, sw, sry, sofa_col, pillows);
 

@@ -22,9 +22,12 @@ pub struct ReceptionCounter;
 
 #[derive(Component, Debug, Clone)]
 pub struct RestroomStall {
-    pub index: usize,
+    pub index: u8,
     pub door_pivot: Entity,
+    pub led_entity: Entity,
     pub indicator_mat: Handle<StandardMaterial>,
+    pub occupied: bool,
+    pub worker_occupied: bool,
     pub open: f32,
 }
 
@@ -293,7 +296,7 @@ pub fn spawn_pro_floor(
     spawn_floor_zone_tiled(commands, palette, materials, tiles.plank.clone(), 8.6, 14.0, 0.6, 9.0, 0.002, 2.8, "#C79C71", 0.58);
     spawn_floor_zone_tiled(commands, palette, materials, tiles.server_grid.clone(), -8.0, -3.6, -3.0, 0.55, 0.002, 1.2, "#A3ABB6", 0.55);
     spawn_floor_zone_tiled(commands, palette, materials, tiles.server_grid.clone(), -8.0, -3.6, 0.55, 5.4, 0.002, 1.6, "#ECE8E1", 0.50);
-    spawn_floor_zone_tiled(commands, palette, materials, tiles.server_grid.clone(), -8.0, -3.6, 5.4, 9.0, 0.002, 0.6, "#E3EBEF", 0.45);
+    spawn_floor_zone_tiled(commands, palette, materials, tiles.mosaic.clone(), -8.0, -3.6, 5.4, 9.0, 0.002, 1.2, "#FFFFFF", 0.45);
 
     // Carpet tiles under each core pod
     for &[cx, cz] in spec.pods.iter().take(3) {
@@ -666,13 +669,14 @@ pub fn spawn_pro_floor(
         // Toilet bowl + tank
         spawn_cyl(commands, palette, tile_m.clone(), Vec3::new(-7.5, 0.2, zc), 0.3, 0.4);
         spawn_box(commands, palette, tile_m.clone(), Vec3::new(-7.78, 0.55, zc), Vec3::new(0.18, 0.34, 0.36));
-        // Pivoting door (vacant stalls sit slightly ajar inward like Oracle layout-pro.jpg) + distinct indicator
+        // Outward-swinging pivoting door (`+1.25 rad` open -> `0.0 rad` shut, `room-update.js:100-104`) + lock LED
         let ind_m = palette.owned_emissive(materials, "#3DDC84", 0.9);
+        let mut led_entity = Entity::PLACEHOLDER;
         let pivot = commands
             .spawn((
                 WorldEntity,
                 Transform::from_xyz(-6.75, 0.0, zc - 0.36)
-                    .with_rotation(Quat::from_rotation_y(-0.55)),
+                    .with_rotation(Quat::from_rotation_y(1.25)),
                 Visibility::default(),
             ))
             .with_children(|p| {
@@ -682,18 +686,23 @@ pub fn spawn_pro_floor(
                     MeshMaterial3d(stall_door_m.clone()),
                     Transform::from_xyz(0.0, 0.93, 0.355).with_scale(Vec3::new(0.04, 1.62, 0.71)),
                 ));
-                p.spawn((
-                    WorldEntity,
-                    Mesh3d(palette.unit_box.clone()),
-                    MeshMaterial3d(ind_m.clone()),
-                    Transform::from_xyz(0.03, 1.2, 0.62).with_scale(Vec3::new(0.02, 0.05, 0.12)),
-                ));
+                led_entity = p
+                    .spawn((
+                        WorldEntity,
+                        Mesh3d(palette.unit_box.clone()),
+                        MeshMaterial3d(ind_m.clone()),
+                        Transform::from_xyz(0.03, 1.2, 0.62).with_scale(Vec3::new(0.02, 0.05, 0.12)),
+                    ))
+                    .id();
             })
             .id();
         commands.entity(pivot).insert(RestroomStall {
-            index: i,
+            index: i as u8,
             door_pivot: pivot,
+            led_entity,
             indicator_mat: ind_m,
+            occupied: false,
+            worker_occupied: false,
             open: 1.0,
         });
     }
@@ -731,7 +740,8 @@ pub fn spawn_pro_floor(
     if let Some(m) = materials.get_mut(&pb_light) {
         m.emissive = LinearRgba::BLACK;
     }
-    for (idx, pz) in [4.72_f32, 6.0].iter().enumerate() {
+    // Single acoustic green glass phone booth alongside karaoke booth at `z = 6.0`
+    for (idx, pz) in [6.0_f32].iter().enumerate() {
         let bx = -0.75_f32;
         let base_ent = spawn_box(commands, palette, metal.clone(), Vec3::new(bx, 0.04, *pz), Vec3::new(1.0, 0.08, 1.15));
         commands.entity(base_ent).insert(PhoneBooth { index: idx });
@@ -780,4 +790,92 @@ pub fn spawn_pro_floor(
 
     // Corridor water cooler (`pro/floor.js:340-342`)
     spawn_water_cooler(commands, palette, materials, 7.95, -1.95, false);
+}
+
+/// Closes occupied WC stall doors (`+1.25 -> 0.0 rad`) and flips indicator LED (`#3DDC84 -> #FF4D4D`).
+pub fn sync_restroom_stalls_system(
+    time: Res<Time>,
+    workers_q: Query<(&crate::chibi::ChibiWorker, Option<&crate::people::NavWalker>)>,
+    mut stalls_q: Query<&mut RestroomStall>,
+    mut tf_q: Query<&mut Transform>,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+) {
+    let dt = time.delta_secs().clamp(0.0, 0.1);
+    for mut stall in &mut stalls_q {
+        let zc = 5.45 + stall.index as f32 * 1.3 + 0.65;
+        let worker_in_stall = workers_q.iter().any(|(chibi, walker_opt)| {
+            !walker_opt.is_some_and(|w| w.is_walking())
+                && chibi.base_pos.x < -6.75
+                && (chibi.base_pos.z - zc).abs() < 0.52
+        });
+        if worker_in_stall {
+            stall.occupied = true;
+            stall.worker_occupied = true;
+        } else if stall.worker_occupied {
+            stall.occupied = false;
+            stall.worker_occupied = false;
+        }
+
+        let target = if stall.occupied { 0.0_f32 } else { 1.0_f32 };
+        stall.open += (target - stall.open) * (dt * 5.0).clamp(0.0, 1.0);
+        if (stall.open - target).abs() < 0.002 {
+            stall.open = target;
+        }
+        if let Ok(mut tf) = tf_q.get_mut(stall.door_pivot) {
+            tf.rotation = Quat::from_rotation_y(stall.open * 1.25);
+        }
+        if let Some(mats) = materials.as_deref_mut()
+            && let Some(m) = mats.get_mut(&stall.indicator_mat)
+        {
+            let hex_col = if stall.occupied { "#FF4D4D" } else { "#3DDC84" };
+            let c = crate::palette::srgb_hex(hex_col);
+            let lin = c.to_linear();
+            m.base_color = c;
+            m.emissive = LinearRgba::new(lin.red * 0.9, lin.green * 0.9, lin.blue * 0.9, 1.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::OfficeLayout;
+
+    #[test]
+    fn pro_layout_spawns_exactly_one_green_phone_booth_and_outward_wc_stalls() {
+        let mut app = crate::tests::minimal_3d_test_app(OfficeLayout::Pro);
+        app.update();
+
+        let booths: Vec<_> = app.world_mut().query::<&PhoneBooth>().iter(app.world()).collect();
+        assert_eq!(booths.len(), 1, "only 1 green phone booth at z=6.0 alongside karaoke booth");
+        for stall in app.world_mut().query::<&RestroomStall>().iter(app.world()) {
+            let rot = app.world().get::<Transform>(stall.door_pivot).unwrap().rotation.to_euler(EulerRot::YXZ).0;
+            assert!((rot - 1.25).abs() < 0.05, "unoccupied WC door must swing outward +1.25 rad, got {rot}");
+        }
+
+        // Occupying stall 0 closes door toward 0.0 rad and flips LED red while leaving stall 1 green
+        let mut q_stalls = app.world_mut().query::<&mut RestroomStall>();
+        for mut stall in q_stalls.iter_mut(app.world_mut()) {
+            if stall.index == 0 {
+                stall.occupied = true;
+            }
+        }
+        for _ in 0..40 {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(50));
+            app.update();
+        }
+        let red_expected = crate::palette::srgb_hex("#FF4D4D").to_linear();
+        let green_expected = crate::palette::srgb_hex("#3DDC84").to_linear();
+        for stall in app.world_mut().query::<&RestroomStall>().iter(app.world()) {
+            let rot = app.world().get::<Transform>(stall.door_pivot).unwrap().rotation.to_euler(EulerRot::YXZ).0;
+            let led_col = app.world().resource::<Assets<StandardMaterial>>().get(&stall.indicator_mat).unwrap().base_color.to_linear();
+            if stall.index == 0 {
+                assert!(rot.abs() < 0.05, "occupied stall 0 must close to 0 rad, got {rot}");
+                assert!((led_col.red - red_expected.red).abs() < 0.02, "occupied stall LED must flip red");
+            } else {
+                assert!((rot - 1.25).abs() < 0.05);
+                assert!((led_col.green - green_expected.green).abs() < 0.02, "vacant stall LED must stay green");
+            }
+        }
+    }
 }

@@ -48,7 +48,7 @@ pub use chibi_meshes::{ChibiMeshCache, HairStyle};
 pub use chibi_props::{ActivePropEntity, HeldPropRoot, PropKind, set_active_prop};
 pub use demo::{DemoEmittedEvent, DemoSimState, LiveDemoSession, demo_battery};
 pub use desks::{DeskBedding, DeskKit, DeskMess, DeskScreen, LaptopLid};
-pub use entrance::{ElevatorDoors, Stairwell};
+pub use entrance::{ElevatorDoors, EntranceDoor, Stairwell};
 pub use furniture::{DeployRocket, NeonSign, RocketLaunchQueue, ServerRackTelemetry, WallClock};
 pub use hq_wing::{DeptSign, HqWing, SprintBoard};
 pub use ibl::OfficeIbl;
@@ -198,6 +198,9 @@ fn register_office_runtime(
             Update,
             (
                 lights::update_room_lamps_system.after(lights::LightingSyncSet),
+                rooms::sync_window_panes_system.after(lights::LightingSyncSet),
+                pro_floor::sync_restroom_stalls_system,
+                entrance::animate_cozy_entrance_door_system,
                 interact::animate_selection_ring_system.after(people::animate_chibis_system),
             ),
         )
@@ -745,8 +748,31 @@ pub fn world3d_ready() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn minimal_3d_test_app(layout: OfficeLayout) -> App {
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .insert_resource(ButtonInput::<KeyCode>::default())
+            .insert_resource(ButtonInput::<MouseButton>::default())
+            .insert_resource(ClearColor::default())
+            .insert_resource(AmbientLight::default())
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<StandardMaterial>::default())
+            .insert_resource(Assets::<Image>::default())
+            .add_event::<bevy::input::mouse::MouseMotion>()
+            .add_event::<bevy::input::mouse::MouseWheel>()
+            .add_plugins(OfficeWorldPlugin {
+                layout,
+                backdrop: BackdropKind::City,
+                assets_dir,
+                night: false,
+            });
+        app.update();
+        app
+    }
 
     #[test]
     fn layouts_match_oracle_desk_counts_and_bounds() {
@@ -1054,8 +1080,14 @@ mod tests {
                 .query_filtered::<Entity, With<pro_floor::PhoneBooth>>()
                 .iter(&world)
                 .count(),
-            2
+            1
         );
+        let plaque_vis = world
+            .query_filtered::<&Visibility, With<life_systems::workflow_life::TrophyPlaque>>()
+            .single(&world)
+            .copied()
+            .unwrap();
+        assert_eq!(plaque_vis, Visibility::Hidden, "unearned TrophyPlaque must stay Hidden");
         assert_eq!(
             world
                 .query_filtered::<Entity, With<pro_floor::FoosballTable>>()

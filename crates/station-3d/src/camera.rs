@@ -131,9 +131,8 @@ impl ObstacleGrid {
             for (tx, tz) in [(10.4_f32, -4.9_f32), (12.8, -4.9), (10.4, -0.9), (12.8, -0.9)] {
                 grid.mark_rect_center(tx, tz, 0.58, 0.42);
             }
-            // Phone booths (`pro_floor.rs:734`), Foosball (`10.35, 6.85`), Altar (`-6.85, 0.84`),
+            // Single green phone booth at z=6.0 (`pro_floor.rs:734`), Foosball (`10.35, 6.85`), Altar (`-6.85, 0.84`),
             // Filing cabinet (`-3.15, -0.35`), Shredder (`-3.2, 1.45`), Water coolers (`8.92,-6.6` & `7.95,-1.95`)
-            grid.mark_rect_center(-0.75, 4.72, 0.52, 0.58);
             grid.mark_rect_center(-0.75, 6.0, 0.52, 0.58);
             grid.mark_rect_center(10.35, 6.85, 0.62, 0.38);
             grid.mark_rect_center(-6.85, 0.84, 0.36, 0.28);

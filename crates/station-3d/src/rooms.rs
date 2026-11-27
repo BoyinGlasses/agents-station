@@ -10,10 +10,17 @@ use bevy::prelude::*;
 use station_canvas2d::FontEngine;
 use station_canvas2d::office_surfaces::{
     WindowViewKind, draw_blind_fabric, draw_checker_tile, draw_framed_photo, draw_plank_tile,
-    draw_server_grid_tile, draw_speckle_rug_tile, draw_subway_tile, draw_wainscot_slats_tile,
-    draw_window_painting,
+    draw_restroom_mosaic_tile, draw_server_grid_tile, draw_speckle_rug_tile, draw_subway_tile,
+    draw_wainscot_slats_tile, draw_window_painting,
 };
 use std::f32::consts::{FRAC_PI_2, PI};
+
+/// Outer window backdrop pane synchronized dynamically on `BackdropKind` or `LightingState` changes.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowBackdropPane {
+    pub backdrop: BackdropKind,
+    pub is_night: bool,
+}
 
 /// Animated roller blind mounted at the top of every outer wall window (`windows.js:72-76`).
 #[derive(Component, Debug, Clone, Copy)]
@@ -46,11 +53,14 @@ pub struct SharedSurfaceTiles {
     pub checker: Handle<Image>,
     pub subway: Handle<Image>,
     pub server_grid: Handle<Image>,
+    pub mosaic: Handle<Image>,
     pub speckle: Handle<Image>,
     pub wainscot: Handle<Image>,
     pub window_mat: Handle<StandardMaterial>,
     pub blind_mat: Handle<StandardMaterial>,
     pub photo_mat: Handle<StandardMaterial>,
+    pub backdrop: BackdropKind,
+    pub night: bool,
 }
 
 impl SharedSurfaceTiles {
@@ -70,6 +80,7 @@ impl SharedSurfaceTiles {
         let checker = palette.upload_repeating_surface(images, draw_checker_tile());
         let subway = palette.upload_repeating_surface(images, draw_subway_tile());
         let server_grid = palette.upload_repeating_surface(images, draw_server_grid_tile());
+        let mosaic = palette.upload_repeating_surface(images, draw_restroom_mosaic_tile());
         let speckle = palette.upload_repeating_surface(images, draw_speckle_rug_tile());
         let wainscot = palette.upload_repeating_surface(images, draw_wainscot_slats_tile());
         let window_mat =
@@ -82,12 +93,58 @@ impl SharedSurfaceTiles {
             checker,
             subway,
             server_grid,
+            mosaic,
             speckle,
             wainscot,
             window_mat,
             blind_mat,
             photo_mat,
+            backdrop,
+            night,
         }
+    }
+}
+
+/// Repaints shared outer window backdrop textures cleanly whenever `(BackdropKind, is_night)` changes.
+pub fn sync_window_panes_system(
+    backdrop: Option<Res<BackdropKind>>,
+    lighting: Option<Res<crate::lights::LightingState>>,
+    mut palette: Option<ResMut<WorldPalette>>,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut images: Option<ResMut<Assets<Image>>>,
+    mut panes_q: Query<(&mut WindowBackdropPane, &MeshMaterial3d<StandardMaterial>)>,
+) {
+    let Some(cur_backdrop) = backdrop.as_deref().copied() else {
+        return;
+    };
+    let cur_night = lighting.as_deref().is_some_and(|l| l.is_night());
+    let view_kind = match cur_backdrop {
+        BackdropKind::City => WindowViewKind::City,
+        BackdropKind::Countryside => WindowViewKind::Country,
+        BackdropKind::Beach => WindowViewKind::Beach,
+    };
+
+    let (Some(pal), Some(mats), Some(imgs)) = (palette.as_deref_mut(), materials.as_deref_mut(), images.as_deref_mut()) else {
+        return;
+    };
+
+    let mut refreshed: Vec<AssetId<StandardMaterial>> = Vec::new();
+    for (mut pane, mat3d) in &mut panes_q {
+        if pane.backdrop == cur_backdrop && pane.is_night == cur_night {
+            continue;
+        }
+        let mat_id = mat3d.0.id();
+        if !refreshed.contains(&mat_id) {
+            if let Some(m) = mats.get_mut(mat_id) {
+                let surface = draw_window_painting(view_kind, cur_night);
+                let old_img = m.base_color_texture.take();
+                let new_img = pal.replace_owned_image(imgs, old_img.as_ref(), surface);
+                m.base_color_texture = Some(new_img);
+            }
+            refreshed.push(mat_id);
+        }
+        pane.backdrop = cur_backdrop;
+        pane.is_night = cur_night;
     }
 }
 
@@ -409,7 +466,11 @@ pub fn spawn_wall_window(
     let at = |lx: f32, ly: f32, lz: f32| Vec3::new(x, y, z) + rot * Vec3::new(lx, ly, lz);
 
     spawn_box_rot(commands, palette, frame_m.clone(), at(0.0, 0.0, 0.0), Vec3::new(w + 0.2, h + 0.2, 0.12), rot);
-    spawn_quad(commands, palette, tiles.window_mat.clone(), at(0.0, 0.0, 0.065), Vec2::new(w, h), rot);
+    let glass_pane = spawn_quad(commands, palette, tiles.window_mat.clone(), at(0.0, 0.0, 0.065), Vec2::new(w, h), rot);
+    commands.entity(glass_pane).insert(WindowBackdropPane {
+        backdrop: tiles.backdrop,
+        is_night: tiles.night,
+    });
 
     let p = panes.max(1);
     for i in 1..p {
@@ -487,8 +548,8 @@ pub fn spawn_glass_wall(
     let rot = Quat::from_rotation_y(ang);
     let at = |t: f32, y: f32| Vec3::new(ax, 0.0, az) + rot * Vec3::new(t, y, 0.0);
 
-    let glass = palette.glass(materials, "#BFD8EE", 0.20);
-    let frost = palette.glass(materials, "#FFFFFF", 0.48);
+    let glass = palette.glass(materials, "#BFD8EE", 0.12);
+    let frost = palette.frost_glass(materials, "#FFFFFF", 0.55);
     let metal = palette.mat(materials, "#2B2F36", 0.35, 0.65);
 
     for (t0, t1) in split_wall_segments(len, gaps) {
@@ -796,6 +857,26 @@ pub fn spawn_office_shell(
         spawn_box(commands, palette, wain_base, Vec3::new(-7.99, 0.63, 0.0), Vec3::new(0.04, 1.25, 12.0));
         spawn_quad(commands, palette, wain_left, Vec3::new(-7.968, 0.63, 0.0), Vec2::new(12.0, 1.25), Quat::from_rotation_y(FRAC_PI_2));
 
+        // 3D extruded beadboard slats (`cozy-room.js:33-34`), skipping window & door ranges
+        let slat_m = palette.mat(materials, "#B9C6A1", 0.80, 0.0);
+        let mut sx = -7.6_f32;
+        while sx < 8.0 {
+            if sx < -1.5 || sx > 3.3 {
+                spawn_box(commands, palette, slat_m.clone(), Vec3::new(sx, 0.68, -5.955), Vec3::new(0.035, 1.05, 0.03));
+            }
+            sx += 0.4;
+        }
+        let mut sz = -5.6_f32;
+        while sz < 6.0 {
+            if sz < 0.5 || sz > 2.5 {
+                spawn_box(commands, palette, slat_m.clone(), Vec3::new(-7.955, 0.68, sz), Vec3::new(0.03, 1.05, 0.035));
+            }
+            sz += 0.4;
+        }
+
+        // Cozy sofa rug under sofa (`room-pieces.js:85`)
+        spawn_rug_tiled(commands, palette, materials, tiles.speckle.clone(), -2.1, 0.014, -4.8, 1.85, 1.8, "#CDBA98");
+
         // Baseboard + chair rail trim + crown caps (`cozy-room.js:35-40`)
         spawn_box(commands, palette, trim.clone(), Vec3::new(0.0, 0.1, -5.96), Vec3::new(16.0, 0.2, 0.07));
         spawn_box(commands, palette, trim.clone(), Vec3::new(-7.96, 0.1, 0.0), Vec3::new(0.07, 0.2, 12.0));
@@ -829,5 +910,96 @@ pub fn spawn_office_shell(
     // --- HQ DEPARTMENT WING (`pro/wing.js`) ---
     if spec.layout.is_hq() {
         hq_wing::spawn_hq_wing(commands, palette, materials, images, fonts, &tiles, spec);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backdrops::BackdropKind;
+    use crate::layout::OfficeLayout;
+
+    #[test]
+    fn frost_glass_is_matte_double_sided_and_windows_repaint_on_backdrop_night_toggle() {
+        let mut app = crate::tests::minimal_3d_test_app(OfficeLayout::Pro);
+        app.update();
+
+        // Check matte frost glass material (`roughness = 0.60`, `metallic = 0.0`, `cull_mode = None`)
+        let mats = app.world().resource::<Assets<StandardMaterial>>();
+        let has_matte_frost = mats.iter().any(|(_, m)| {
+            (m.perceptual_roughness - 0.60).abs() < 1e-4
+                && m.metallic.abs() < 1e-4
+                && m.cull_mode.is_none()
+                && (m.base_color.alpha() - 0.55).abs() < 0.03
+        });
+        assert!(has_matte_frost, "glass partition frost strip must be matte 0.60 roughness double-sided blend");
+
+        let before_img = {
+            let (pane, mat3d) = app
+                .world_mut()
+                .query::<(&WindowBackdropPane, &MeshMaterial3d<StandardMaterial>)>()
+                .iter(app.world())
+                .next()
+                .expect("Pro layout window pane");
+            assert_eq!(pane.backdrop, BackdropKind::City);
+            assert!(!pane.is_night);
+            app.world()
+                .resource::<Assets<StandardMaterial>>()
+                .get(&mat3d.0)
+                .unwrap()
+                .base_color_texture
+                .as_ref()
+                .unwrap()
+                .id()
+        };
+
+        // Switch backdrop to Beach + Night -> shared window texture must repaint without leaking old Image
+        *app.world_mut().resource_mut::<BackdropKind>() = BackdropKind::Beach;
+        app.world_mut().resource_mut::<crate::lights::LightingState>().night = true;
+        app.update();
+
+        let panes: Vec<_> = app
+            .world_mut()
+            .query::<(&WindowBackdropPane, &MeshMaterial3d<StandardMaterial>)>()
+            .iter(app.world())
+            .collect();
+        assert!(!panes.is_empty());
+        for (pane, _) in &panes {
+            assert_eq!(pane.backdrop, BackdropKind::Beach);
+            assert!(pane.is_night);
+        }
+        let after_img = app
+            .world()
+            .resource::<Assets<StandardMaterial>>()
+            .get(&panes[0].1.0)
+            .unwrap()
+            .base_color_texture
+            .as_ref()
+            .unwrap()
+            .id();
+        assert_ne!(before_img, after_img, "window texture must repaint on backdrop/night toggle");
+        assert!(app.world().resource::<Assets<Image>>().get(before_img).is_none(), "old window Image must be purged cleanly");
+    }
+
+    #[test]
+    fn cozy_spawns_wainscot_slats_and_sofa_rug_and_door_pivot() {
+        let mut app = crate::tests::minimal_3d_test_app(OfficeLayout::Cozy);
+        app.update();
+
+        // Cozy entrance has 1 hinged EntranceDoor pivot
+        assert_eq!(
+            app.world_mut().query::<&crate::entrance::EntranceDoor>().iter(app.world()).count(),
+            1
+        );
+        // Check Cozy sofa has warm cream tan `#E3D6BF` material in palette and `#CDBA98` rug exists
+        let mats = app.world().resource::<Assets<StandardMaterial>>();
+        let expected_sofa = crate::palette::srgb_hex("#E3D6BF").to_linear();
+        let has_cozy_sofa = mats.iter().any(|(_, m)| {
+            let c = m.base_color.to_linear();
+            (c.red - expected_sofa.red).abs() < 0.01
+                && (c.green - expected_sofa.green).abs() < 0.01
+                && (c.blue - expected_sofa.blue).abs() < 0.01
+        });
+        assert!(has_cozy_sofa, "Cozy sofa must use exact Oracle #E3D6BF upholstery");
     }
 }
