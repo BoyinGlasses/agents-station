@@ -38,6 +38,34 @@ pub async fn post_event(
     };
 
     if let Some(ev) = ev_opt {
+        let locale = state
+            .prefs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .lang();
+        if locale == "vi" {
+            let candidate = ev
+                .tool_input
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| ev.prompt.clone());
+            if let Some(raw_text) = candidate {
+                if let Some(vi_hit) = state.translator.lookup_or_enqueue(&raw_text, locale) {
+                    let clean_src = state.translator.prepare_redacted_source(&raw_text);
+                    state
+                        .office
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .emit_translation(&clean_src, &vi_hit);
+                } else if state.translator.pending_len() > 0 {
+                    let st = Arc::clone(&state);
+                    tokio::spawn(async move {
+                        let _ = st.drain_translator_batch().await;
+                    });
+                }
+            }
+        }
         {
             let mut trophies = state.trophies.lock().unwrap_or_else(|e| e.into_inner());
             trophies.session(&ev.session_id, &today, ts);

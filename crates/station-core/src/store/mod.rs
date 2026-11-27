@@ -15,6 +15,7 @@ pub mod push;
 pub mod rewrite;
 pub mod shots;
 pub mod transcripts;
+pub mod translate;
 pub mod trophies;
 pub mod tunnel;
 pub mod usage;

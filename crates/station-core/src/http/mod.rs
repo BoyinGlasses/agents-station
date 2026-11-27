@@ -29,6 +29,7 @@ use crate::store::otel::OtelStore;
 use crate::store::push::PushStore;
 use crate::store::rewrite::Rewriter;
 use crate::store::transcripts::TranscriptScanner;
+use crate::store::translate::ViTranslator;
 use crate::store::trophies::TrophyStore;
 use crate::store::tunnel::TunnelManager;
 use crate::store::usage::UsageScanner;
@@ -82,6 +83,7 @@ pub struct AppState {
     pub ag_accounts: Arc<Mutex<AntigravityAccounts>>,
     pub claude_version: Arc<Mutex<ClaudeVersionWatcher>>,
     pub images: Mutex<ImageStore>,
+    pub translator: ViTranslator,
     pub git: Arc<Mutex<GitTracker>>,
     pub usage: Arc<Mutex<UsageScanner>>,
     pub transcript_scanner: Arc<Mutex<TranscriptScanner>>,
@@ -131,6 +133,7 @@ impl AppState {
         let ag_accounts = Arc::new(Mutex::new(AntigravityAccounts::load(&data_dir)));
         let claude_version = Arc::new(Mutex::new(ClaudeVersionWatcher::load(&data_dir, home_dir())));
         let images = ImageStore::load(&data_dir);
+        let translator = ViTranslator::new(data_dir.clone());
         let git = Arc::new(Mutex::new(GitTracker::new()));
         let usage = Arc::new(Mutex::new(UsageScanner::new()));
         let transcript_scanner = Arc::new(Mutex::new(TranscriptScanner::new()));
@@ -165,6 +168,7 @@ impl AppState {
             ag_accounts,
             claude_version,
             images: Mutex::new(images),
+            translator,
             git,
             usage,
             transcript_scanner,
@@ -303,10 +307,12 @@ impl AppState {
         self.trophies.lock().unwrap_or_else(|e| e.into_inner()).flush()?;
         self.vault.lock().unwrap_or_else(|e| e.into_inner()).flush()?;
         self.tenure.lock().unwrap_or_else(|e| e.into_inner()).save()?;
+        self.translator.flush_if_dirty()?;
         Ok(())
     }
 
     pub fn flush_dirty_otel(&self, now: u64) -> Result<bool> {
+        let _ = self.translator.flush_if_dirty();
         let mut otel = self.otel.lock().unwrap_or_else(|e| e.into_inner());
         if otel.is_dirty() {
             otel.flush(now)?;
@@ -314,6 +320,22 @@ impl AppState {
         } else {
             Ok(false)
         }
+    }
+
+    pub async fn drain_translator_batch(self: &Arc<Self>) -> usize {
+        if self.translator.pending_len() == 0 {
+            return 0;
+        }
+        let client = reqwest::Client::new();
+        let pairs = self.translator.translate_queued_batch(&client).await;
+        let count = pairs.len();
+        if count > 0 {
+            let office = self.office.lock().unwrap_or_else(|e| e.into_inner());
+            for (src, vi) in pairs {
+                office.emit_translation(&src, &vi);
+            }
+        }
+        count
     }
 
     pub fn reap_once(&self, now: u64) -> ReapReport {

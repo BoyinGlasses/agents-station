@@ -815,6 +815,20 @@ impl OfficeState {
         }
     }
 
+    pub fn emit_translation(&self, src: &str, vi: &str) {
+        let clean_src = redact(src.trim());
+        let clean_vi = redact(vi.trim());
+        if clean_src.is_empty() || clean_vi.is_empty() || clean_src == clean_vi {
+            return;
+        }
+        self.broadcast(json!({
+            "k": "vi_tr",
+            "type": "vi_tr",
+            "src": clean_src,
+            "vi": clean_vi,
+        }));
+    }
+
     pub fn apply_transcript_delta(&mut self, delta: &crate::store::transcripts::TranscriptDelta) -> bool {
         let target_key = if self.sessions.contains_key(&delta.session_id) {
             Some(delta.session_id.clone())
