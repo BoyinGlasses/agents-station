@@ -6,6 +6,7 @@ pub mod claude_accounts;
 pub mod cli_command;
 pub mod codex_accounts;
 pub mod codex_history;
+pub mod editors;
 pub mod images;
 pub mod otel;
 pub mod otel_setup;

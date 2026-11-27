@@ -4,6 +4,7 @@ pub mod chat_engine;
 pub mod comnha;
 pub mod danger;
 pub mod duty;
+pub mod mac_verdict;
 pub mod model_name;
 pub mod prompt_coach;
 pub mod quick_choices;
