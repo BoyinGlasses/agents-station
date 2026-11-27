@@ -6,6 +6,7 @@ pub mod commands;
 pub mod fps;
 pub mod gpu;
 pub mod instance;
+pub mod mp4_mux;
 pub mod tray;
 
 use bevy::app::AppExit;

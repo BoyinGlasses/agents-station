@@ -58,6 +58,21 @@ impl Lcg {
 
 /// Synthesizes stereo `(left, right)` samples normalized to peak ~0.89.
 pub fn synthesize_lofi(dur_secs: f32, sample_rate: u32) -> (Vec<f32>, Vec<f32>) {
+    synthesize_lofi_with_seed(dur_secs, sample_rate, 7)
+}
+
+/// Synthesizes interleaved stereo 16-bit PCM (`[L, R, L, R, ...]`) at 48,000 Hz.
+pub fn synthesize_lofi_stereo_48k(dur_secs: f32, seed: u64) -> Vec<i16> {
+    let (left, right) = synthesize_lofi_with_seed(dur_secs, 48_000, seed);
+    let mut pcm = Vec::with_capacity(left.len() * 2);
+    for (l, r) in left.into_iter().zip(right.into_iter()) {
+        pcm.push((l.clamp(-1.0, 1.0) * 32767.0).round() as i16);
+        pcm.push((r.clamp(-1.0, 1.0) * 32767.0).round() as i16);
+    }
+    pcm
+}
+
+fn synthesize_lofi_with_seed(dur_secs: f32, sample_rate: u32, seed: u64) -> (Vec<f32>, Vec<f32>) {
     let sr = sample_rate.max(8_000) as f32;
     let n = (dur_secs.max(0.1) * sr).ceil() as usize;
     let bars = (dur_secs.max(0.1) / BAR).ceil() as usize;
@@ -66,7 +81,7 @@ pub fn synthesize_lofi(dur_secs: f32, sample_rate: u32) -> (Vec<f32>, Vec<f32>) 
     let mut right = vec![0.0_f32; n];
     let mut wet_l = vec![0.0_f32; n];
     let mut wet_r = vec![0.0_f32; n];
-    let mut rng = Lcg(7);
+    let mut rng = Lcg((seed % 2_147_483_646).max(1));
 
     let add = |left: &mut [f32],
                right: &mut [f32],
@@ -189,8 +204,9 @@ pub fn synthesize_lofi(dur_secs: f32, sample_rate: u32) -> (Vec<f32>, Vec<f32>) 
                 &[(0.0, 1.0), (2.5, 0.85)]
             };
             for &(beat, vel) in kicks {
+                let _ = rng.next_f32();
                 let mut ph = 0.0_f32;
-                let mut click_rng = Lcg(rng.0 ^ 0x5A17);
+                let mut click_rng = Lcg((rng.0 ^ 0x5A17).max(1));
                 add(
                     &mut left,
                     &mut right,
@@ -211,10 +227,11 @@ pub fn synthesize_lofi(dur_secs: f32, sample_rate: u32) -> (Vec<f32>, Vec<f32>) 
 
             // Snare on 2 and 4
             for beat in [1.0, 3.0] {
+                let vel = if beat > 2.0 { 0.92 } else { 1.0 } * (0.9 + rng.next_f32() * 0.15);
                 let mut lp = 0.0_f32;
                 let mut hp = 0.0_f32;
                 let mut prev = 0.0_f32;
-                let mut sn_rng = Lcg(rng.0 ^ 0x9E37);
+                let mut sn_rng = Lcg((rng.0 ^ 0x9E37).max(1));
                 add(
                     &mut left,
                     &mut right,
@@ -231,6 +248,7 @@ pub fn synthesize_lofi(dur_secs: f32, sample_rate: u32) -> (Vec<f32>, Vec<f32>) 
                         lp += (hp - lp) * 0.45;
                         (lp * (-t / 0.13).exp() * 0.9
                             + (2.0 * PI * 185.0 * t).sin() * (-t / 0.05).exp() * 0.5)
+                            * vel
                             * 0.22
                     }),
                 );
@@ -242,7 +260,7 @@ pub fn synthesize_lofi(dur_secs: f32, sample_rate: u32) -> (Vec<f32>, Vec<f32>) 
                 let vel = (if e % 2 == 1 { 0.45 } else { 0.8 }) * (0.85 + rng.next_f32() * 0.3);
                 let mut hp = 0.0_f32;
                 let mut prev = 0.0_f32;
-                let mut h_rng = Lcg(rng.0.wrapping_add(e as u64 + 13));
+                let mut h_rng = Lcg((rng.0.wrapping_add(e as u64 + 13)).max(1));
                 add(
                     &mut left,
                     &mut right,
