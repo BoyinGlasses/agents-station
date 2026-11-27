@@ -9,6 +9,7 @@ use crate::interact::{InteractiveProp, PropActivated};
 use crate::layout::LayoutSpec;
 use crate::lights::LightingState;
 use crate::palette::{WorldEntity, WorldPalette};
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use station_canvas2d::office_surfaces::{
     TvStatsInput, draw_arcade_marquee, draw_billiards_ball, draw_billiards_felt, draw_karaoke_band,
@@ -53,7 +54,17 @@ pub struct ArcadeCabinet {
 pub struct BilliardsTable {
     pub active: bool,
     pub rack_cooldown: f32,
+    pub player_turn: bool,
+    pub npc_waiting: bool,
+    pub npc_delay: f32,
+    pub prev_potted: u32,
 }
+
+#[derive(Component, Debug, Clone, Copy)]
+pub struct BilliardsAimGuide;
+
+#[derive(Component, Debug, Clone, Copy)]
+pub struct BilliardsAimGhost;
 
 #[derive(Component, Debug, Clone, Copy)]
 pub struct BilliardsBall {
@@ -693,6 +704,26 @@ fn spawn_billiards(
     let chalk_m = palette.mat(materials, "#3B6FB6", 0.8, 0.0);
     let rug_m = palette.mat(materials, "#7A2E2A", 0.92, 0.0);
     let felt_m = palette.textured_lit(images, materials, draw_billiards_felt(), 0.95);
+    let guide_m = palette.add_owned_material(
+        materials,
+        StandardMaterial {
+            base_color: Color::srgba(1.0, 1.0, 1.0, 0.78),
+            emissive: LinearRgba::new(0.85, 0.85, 0.85, 1.0),
+            unlit: true,
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        },
+    );
+    let ghost_m = palette.add_owned_material(
+        materials,
+        StandardMaterial {
+            base_color: Color::srgba(1.0, 1.0, 1.0, 0.85),
+            emissive: LinearRgba::new(0.95, 0.95, 0.95, 1.0),
+            unlit: true,
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        },
+    );
 
     let tbl = commands
         .spawn((
@@ -700,6 +731,10 @@ fn spawn_billiards(
             BilliardsTable {
                 active: false,
                 rack_cooldown: 0.0,
+                player_turn: true,
+                npc_waiting: false,
+                npc_delay: 0.0,
+                prev_potted: 0,
             },
             InteractiveProp::new("billiards", "lounge", "Pool Table"),
             Transform::from_xyz(bx, 0.0, bz),
@@ -708,6 +743,24 @@ fn spawn_billiards(
         .id();
 
     commands.entity(tbl).with_children(|g| {
+        // White 3D cue aim ray & ghost contact ring (toggled during FP Billiards aiming)
+        g.spawn((
+            WorldEntity,
+            BilliardsAimGuide,
+            Mesh3d(palette.unit_box.clone()),
+            MeshMaterial3d(guide_m),
+            Transform::from_xyz(0.0, BIL_CLOTH_Y + 0.005, 0.0).with_scale(Vec3::new(0.006, 0.003, 0.5)),
+            Visibility::Hidden,
+        ));
+        g.spawn((
+            WorldEntity,
+            BilliardsAimGhost,
+            Mesh3d(palette.thin_ring.clone()),
+            MeshMaterial3d(ghost_m),
+            Transform::from_xyz(0.0, BIL_CLOTH_Y + 0.006, 0.0)
+                .with_scale(Vec3::new(BIL_BALL_R * 2.0, 0.01, BIL_BALL_R * 2.0)),
+            Visibility::Hidden,
+        ));
         // Burgundy rug under pool table (`billiards.js:47`)
         g.spawn((
             WorldEntity,
@@ -1423,6 +1476,43 @@ fn spawn_karaoke_booth(
 
 /* ---------- Live Animation System (zero-allocation in-place buffer updates) ---------- */
 
+#[derive(SystemParam)]
+pub struct BilliardsRunParams<'w, 's> {
+    tbl_q: Query<'w, 's, &'static mut BilliardsTable>,
+    balls_q: Query<
+        'w,
+        's,
+        (&'static mut BilliardsBall, &'static mut Transform, &'static mut Visibility),
+        (Without<BilliardsAimGuide>, Without<BilliardsAimGhost>),
+    >,
+    guide_q: Query<
+        'w,
+        's,
+        (&'static mut Transform, &'static mut Visibility),
+        (
+            With<BilliardsAimGuide>,
+            Without<BilliardsBall>,
+            Without<BilliardsAimGhost>,
+            Without<KaraokeDoorPivot>,
+            Without<KaraokeLyricBar>,
+        ),
+    >,
+    ghost_q: Query<
+        'w,
+        's,
+        (&'static mut Transform, &'static mut Visibility),
+        (
+            With<BilliardsAimGhost>,
+            Without<BilliardsBall>,
+            Without<BilliardsAimGuide>,
+            Without<KaraokeDoorPivot>,
+            Without<KaraokeLyricBar>,
+        ),
+    >,
+}
+
+/// Steps animated leisure props (`GameTv`, `ArcadeCabinet`, `BilliardsTable` 16-ball elastic physics,
+/// 3D cue aim ray/ghost ring + NPC turn, and `KaraokeBooth` door/bars) with zero per-frame allocations.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_leisure_system(
     time: Res<Time>,
@@ -1434,17 +1524,34 @@ pub fn animate_leisure_system(
     mut game_tv_q: Query<&mut GameTv>,
     mut ambilight_q: Query<&mut PointLight, With<GameTvAmbilight>>,
     mut arcade_q: Query<&mut ArcadeCabinet>,
-    mut bil_tbl_q: Query<&mut BilliardsTable>,
-    mut bil_balls_q: Query<(&mut BilliardsBall, &mut Transform, &mut Visibility)>,
+    mut bil: BilliardsRunParams,
     mut ktv_q: Query<&mut KaraokeBooth>,
-    mut ktv_door_q: Query<&mut Transform, (With<KaraokeDoorPivot>, Without<BilliardsBall>, Without<KaraokeLyricBar>)>,
-    mut ktv_bar_q: Query<(&mut KaraokeLyricBar, &mut Transform), (Without<BilliardsBall>, Without<KaraokeDoorPivot>)>,
+    mut ktv_door_q: Query<
+        &mut Transform,
+        (
+            With<KaraokeDoorPivot>,
+            Without<BilliardsBall>,
+            Without<KaraokeLyricBar>,
+            Without<BilliardsAimGuide>,
+            Without<BilliardsAimGhost>,
+        ),
+    >,
+    mut ktv_bar_q: Query<
+        (&mut KaraokeLyricBar, &mut Transform),
+        (
+            Without<BilliardsBall>,
+            Without<KaraokeDoorPivot>,
+            Without<BilliardsAimGuide>,
+            Without<BilliardsAimGhost>,
+        ),
+    >,
 ) {
     let dt = time.delta_secs().clamp(0.0, 0.1);
     let t = time.elapsed_secs();
     let night = lighting.as_ref().is_some_and(|l| l.night);
 
     let fp_tv_idx = fp.as_deref_mut().and_then(|c| c.pending_tv_game_index.take());
+    let fp_tv_pad = fp.as_deref().and_then(|c| c.pending_tv_pad);
     let fp_bil_shot = fp.as_deref_mut().and_then(|c| c.pending_billiards_shot.take());
 
     let mut cycle_tv = false;
@@ -1482,7 +1589,7 @@ pub fn animate_leisure_system(
         if gtv.accum >= TV_STEP {
             let step_dt = gtv.accum.min(0.1);
             gtv.accum = 0.0;
-            gtv.sim.step(step_dt);
+            gtv.sim.step_with_input(step_dt, fp_tv_pad, None);
             if let Some(imgs) = images.as_deref_mut()
                 && let Some(img) = imgs.get_mut(&gtv.screen_image)
                 && let Some(data) = img.data.as_mut()
@@ -1547,14 +1654,31 @@ pub fn animate_leisure_system(
         }
     }
 
-    // 3. BilliardsTable: interactive break shot + FP cue strike + 16-ball elastic collisions & pocket drops
-    if let Ok(mut tbl) = bil_tbl_q.single_mut() {
+    // 3. BilliardsTable: interactive break shot + FP cue strike + 16-ball elastic collisions, 3D aim ray & NPC turn
+    let mut show_aim_guide = false;
+    let aim_dir = fp.as_deref().and_then(|ctrl| {
+        if ctrl.active
+            && let crate::camera::FirstPersonActivity::PlayingBilliards { aim_yaw, .. } = ctrl.activity
+        {
+            Some(Vec2::new(aim_yaw.sin(), aim_yaw.cos()).normalize_or_zero())
+        } else {
+            None
+        }
+    });
+    if let Ok(mut tbl) = bil.tbl_q.single_mut() {
+        if aim_dir.is_none() {
+            tbl.player_turn = true;
+            tbl.npc_waiting = false;
+            tbl.npc_delay = 0.0;
+        }
         if let Some((shot_dir, power)) = fp_bil_shot {
             tbl.active = true;
             tbl.rack_cooldown = 0.0;
+            tbl.player_turn = true;
+            tbl.npc_waiting = false;
             let speed = 0.45 + power.clamp(0.05, 1.0) * 2.85;
             let unit = shot_dir.normalize_or_zero();
-            for (mut b, mut tf, mut vis) in &mut bil_balls_q {
+            for (mut b, mut tf, mut vis) in &mut bil.balls_q {
                 if b.number == 0 {
                     b.pocketed = false;
                     b.vel = unit * speed;
@@ -1565,7 +1689,8 @@ pub fn animate_leisure_system(
         } else if break_billiards {
             tbl.active = true;
             tbl.rack_cooldown = 0.0;
-            for (mut b, mut tf, mut vis) in &mut bil_balls_q {
+            tbl.prev_potted = 0;
+            for (mut b, mut tf, mut vis) in &mut bil.balls_q {
                 b.pos = racked_ball_pos(b.number);
                 b.pocketed = false;
                 b.vel = if b.number == 0 {
@@ -1576,12 +1701,38 @@ pub fn animate_leisure_system(
                 tf.translation = Vec3::new(b.pos.x, BIL_CLOTH_Y + BIL_BALL_R, b.pos.y);
                 *vis = Visibility::Inherited;
             }
+        } else if tbl.npc_waiting && !tbl.active {
+            tbl.npc_delay -= dt;
+            if tbl.npc_delay <= 0.0 {
+                tbl.npc_waiting = false;
+                let mut cue_pos = Vec2::new(0.0, 0.50);
+                let mut target_pos: Option<Vec2> = None;
+                for (b, _, _) in bil.balls_q.iter() {
+                    if b.number == 0 {
+                        cue_pos = b.pos;
+                    } else if !b.pocketed && target_pos.is_none() {
+                        target_pos = Some(b.pos);
+                    }
+                }
+                let npc_dir = target_pos
+                    .map(|tp| (tp - cue_pos).normalize_or_zero())
+                    .filter(|v| v.length_squared() > 0.1)
+                    .unwrap_or(Vec2::new(0.0, -1.0));
+                for (mut b, _, _) in &mut bil.balls_q {
+                    if b.number == 0 {
+                        b.vel = npc_dir * 1.95;
+                        break;
+                    }
+                }
+                tbl.active = true;
+                tbl.player_turn = false;
+            }
         }
         if tbl.active {
             // Fixed small snapshot for pairwise collisions (16 balls max)
             let mut state: [(u8, Vec2, Vec2, bool); 16] = [(0, Vec2::ZERO, Vec2::ZERO, true); 16];
             let mut count = 0usize;
-            for (b, _, _) in bil_balls_q.iter() {
+            for (b, _, _) in bil.balls_q.iter() {
                 if (b.number as usize) < 16 {
                     state[b.number as usize] = (b.number, b.pos, b.vel, b.pocketed);
                     count += 1;
@@ -1659,7 +1810,7 @@ pub fn animate_leisure_system(
                 }
                 let mut any_moving = false;
                 let mut potted_count = 0u32;
-                for (mut b, mut tf, mut vis) in &mut bil_balls_q {
+                for (mut b, mut tf, mut vis) in &mut bil.balls_q {
                     let s = state[b.number as usize];
                     b.pos = s.1;
                     b.vel = s.2;
@@ -1684,8 +1835,85 @@ pub fn animate_leisure_system(
                 }
                 if !any_moving {
                     tbl.active = false;
+                    let scored = potted_count > tbl.prev_potted;
+                    tbl.prev_potted = potted_count;
+                    if aim_dir.is_some() {
+                        if tbl.player_turn && !scored && potted_count < 15 {
+                            tbl.npc_waiting = true;
+                            tbl.npc_delay = 0.85;
+                        } else {
+                            tbl.player_turn = true;
+                        }
+                    } else {
+                        tbl.player_turn = true;
+                    }
                 }
             }
+        } else if let Some(dir) = aim_dir
+            && tbl.player_turn
+            && !tbl.npc_waiting
+            && dir.length_squared() > 0.1
+        {
+            // Compute white cue ball raycast distance to nearest ball or cushion (`billiards.js:drawGuide`)
+            let mut balls_pos = [Vec2::ZERO; 16];
+            let mut balls_ok = [false; 16];
+            for (b, _, _) in bil.balls_q.iter() {
+                if (b.number as usize) < 16 {
+                    balls_pos[b.number as usize] = b.pos;
+                    balls_ok[b.number as usize] = !b.pocketed;
+                }
+            }
+            if balls_ok[0] {
+                let c = balls_pos[0];
+                let d2 = (2.0 * BIL_BALL_R) * (2.0 * BIL_BALL_R);
+                let mut t_hit = 3.0_f32;
+                for j in 1..16 {
+                    if !balls_ok[j] {
+                        continue;
+                    }
+                    let o = balls_pos[j] - c;
+                    let along = o.dot(dir);
+                    if along <= 0.0 {
+                        continue;
+                    }
+                    let off2 = o.length_squared() - along * along;
+                    if off2 >= d2 {
+                        continue;
+                    }
+                    t_hit = t_hit.min(along - (d2 - off2).max(0.0).sqrt());
+                }
+                let lim_x = BIL_PX - BIL_BALL_R;
+                let lim_z = BIL_PZ - BIL_BALL_R;
+                if dir.x.abs() > 1e-5 {
+                    t_hit = t_hit.min(((if dir.x > 0.0 { lim_x } else { -lim_x }) - c.x) / dir.x);
+                }
+                if dir.y.abs() > 1e-5 {
+                    t_hit = t_hit.min(((if dir.y > 0.0 { lim_z } else { -lim_z }) - c.y) / dir.y);
+                }
+                t_hit = t_hit.max(0.04);
+                let end = c + dir * t_hit;
+                let mid = c + dir * (t_hit * 0.5);
+                let yaw_guide = dir.x.atan2(dir.y);
+                for (mut gtf, mut gvis) in &mut bil.guide_q {
+                    gtf.translation = Vec3::new(mid.x, BIL_CLOTH_Y + 0.005, mid.y);
+                    gtf.rotation = Quat::from_rotation_y(yaw_guide);
+                    gtf.scale = Vec3::new(0.006, 0.003, t_hit);
+                    *gvis = Visibility::Inherited;
+                }
+                for (mut rtf, mut rvis) in &mut bil.ghost_q {
+                    rtf.translation = Vec3::new(end.x, BIL_CLOTH_Y + 0.006, end.y);
+                    *rvis = Visibility::Inherited;
+                }
+                show_aim_guide = true;
+            }
+        }
+    }
+    if !show_aim_guide {
+        for (_, mut gvis) in &mut bil.guide_q {
+            *gvis = Visibility::Hidden;
+        }
+        for (_, mut rvis) in &mut bil.ghost_q {
+            *rvis = Visibility::Hidden;
         }
     }
 

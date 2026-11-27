@@ -51,6 +51,43 @@ impl ObstacleGrid {
             grid.mark_segment(seg.a, seg.b, 0.08);
         }
 
+        // 1b. Outer perimeter walls (north + west except lobby doorway gap) & terrace glass railings
+        grid.mark_segment(
+            Vec2::new(spec.bounds.x0, spec.bounds.z0),
+            Vec2::new(spec.bounds.x1, spec.bounds.z0),
+            0.14,
+        );
+        let door_lo = spec.door_z - 0.95;
+        let door_hi = spec.door_z + 0.95;
+        if door_lo > spec.bounds.z0 {
+            grid.mark_segment(
+                Vec2::new(spec.bounds.x0, spec.bounds.z0),
+                Vec2::new(spec.bounds.x0, door_lo),
+                0.14,
+            );
+        }
+        if door_hi < spec.bounds.z1 {
+            grid.mark_segment(
+                Vec2::new(spec.bounds.x0, door_hi),
+                Vec2::new(spec.bounds.x0, spec.bounds.z1),
+                0.14,
+            );
+        }
+        let fz = if layout.is_hq() {
+            28.5_f32
+        } else if layout.is_pro() {
+            11.5
+        } else {
+            10.5
+        };
+        if layout.is_pro() {
+            grid.mark_segment(Vec2::new(15.25, -8.4), Vec2::new(15.25, fz), 0.14);
+            grid.mark_segment(Vec2::new(-8.8, fz - 0.2), Vec2::new(15.5, fz - 0.2), 0.14);
+        } else {
+            grid.mark_segment(Vec2::new(11.65, -6.8), Vec2::new(11.65, 10.5), 0.14);
+            grid.mark_segment(Vec2::new(-8.8, 10.25), Vec2::new(11.9, 10.25), 0.14);
+        }
+
         // 2. Desks (oriented `1.10 × 0.58 m` top footprints)
         for d in &spec.desks {
             let rot = Quat::from_rotation_y(d.ry);
@@ -78,7 +115,8 @@ impl ObstacleGrid {
             grid.mark_rect_center(kx, kz, 0.62, 0.64);
         }
 
-        // 4. Pro & HQ room furniture: Director desk/credenza, reception counter, pantry dining tables, WC stalls, lift shaft
+        // 4. Pro & HQ room furniture: Director desk/credenza, reception counter, pantry dining tables,
+        //    WC stalls, lift shaft, phone booths, foosball, altar, shredder, cabinet, water coolers, terrace planters/bistro
         if layout.is_pro() {
             // Elevator shaft enclosure (`x in -8.0..-6.95, z in door_z±1.05`), leaving `x > -6.95` lobby clear!
             grid.mark_aabb(-8.0, -6.98, spec.door_z - 1.05, spec.door_z + 1.05);
@@ -90,12 +128,50 @@ impl ObstacleGrid {
             // WC stalls along far left wall (`x in -8.0..-6.75, z in 5.5..8.2`)
             grid.mark_aabb(-8.0, -6.75, 5.55, 8.20);
             // Pantry dining tables (`pro_floor.rs`)
-            for (tx, tz) in [(10.15_f32, -5.8_f32), (12.55, -5.8), (10.15, -3.2), (12.55, -3.2)] {
+            for (tx, tz) in [(10.4_f32, -4.9_f32), (12.8, -4.9), (10.4, -0.9), (12.8, -0.9)] {
                 grid.mark_rect_center(tx, tz, 0.58, 0.42);
             }
+            // Phone booths (`pro_floor.rs:734`), Foosball (`10.35, 6.85`), Altar (`-6.85, 0.84`),
+            // Filing cabinet (`-3.15, -0.35`), Shredder (`-3.2, 1.45`), Water coolers (`8.92,-6.6` & `7.95,-1.95`)
+            grid.mark_rect_center(-0.75, 4.72, 0.52, 0.58);
+            grid.mark_rect_center(-0.75, 6.0, 0.52, 0.58);
+            grid.mark_rect_center(10.35, 6.85, 0.62, 0.38);
+            grid.mark_rect_center(-6.85, 0.84, 0.36, 0.28);
+            grid.mark_rect_center(-3.15, -0.35, 0.26, 0.32);
+            grid.mark_rect_center(-3.2, 1.45, 0.24, 0.24);
+            grid.mark_rect_center(8.92, -6.6, 0.22, 0.22);
+            grid.mark_rect_center(7.95, -1.95, 0.22, 0.22);
+            // Terrace planters & outdoor bistro table (`rooms.rs:684-718`)
+            for (px, pz) in [
+                (14.9_f32, -7.7_f32),
+                (14.9, 3.4),
+                (-7.9, fz - 0.7),
+                (4.6, fz - 0.7),
+                (14.9, fz - 0.7),
+            ] {
+                grid.mark_rect_center(px, pz, 0.48, 0.48);
+            }
+            if layout.is_hq() {
+                for (px, pz) in [(14.9_f32, 14.6_f32), (14.9, 21.6)] {
+                    grid.mark_rect_center(px, pz, 0.48, 0.48);
+                }
+                grid.mark_rect_center(11.6, 27.3, 0.92, 0.92);
+            } else {
+                grid.mark_rect_center(11.6, 10.3, 0.92, 0.92);
+            }
+        } else {
+            grid.mark_rect_center(-2.3, 5.55, 0.24, 0.24);
+            for (px, pz) in [(10.8_f32, -5.6_f32), (10.8, 4.6), (-7.2, 9.4), (4.2, 9.4)] {
+                grid.mark_rect_center(px, pz, 0.48, 0.48);
+            }
+            grid.mark_rect_center(9.9, 0.9, 0.92, 0.92);
         }
 
         grid
+    }
+
+    pub fn slide_move(&self, pos: Vec2, target: Vec2, radius: f32) -> Vec2 {
+        self.try_move(pos, target - pos, radius)
     }
 
     pub fn mark_aabb(&mut self, min_x: f32, max_x: f32, min_z: f32, max_z: f32) {
@@ -144,8 +220,7 @@ impl ObstacleGrid {
         self.cells[iz * self.width + ix] != 0
     }
 
-    /// 9-point footprint clearance test matching `first-person.js:48-51`.
-    pub fn can_stand(&self, x: f32, z: f32, radius: f32) -> bool {
+    fn blocked_count(&self, x: f32, z: f32, radius: f32) -> usize {
         let offsets = [
             (0.0, 0.0),
             (-radius, -radius),
@@ -157,31 +232,51 @@ impl ObstacleGrid {
             (0.0, radius),
             (0.0, -radius),
         ];
-        for (dx, dz) in offsets {
-            if self.is_blocked_cell(x + dx, z + dz) {
-                return false;
-            }
-        }
-        true
+        offsets
+            .iter()
+            .filter(|&&(dx, dz)| self.is_blocked_cell(x + dx, z + dz))
+            .count()
+    }
+
+    /// 9-point footprint clearance test matching `first-person.js:48-51`.
+    pub fn can_stand(&self, x: f32, z: f32, radius: f32) -> bool {
+        self.blocked_count(x, z, radius) == 0
     }
 
     /// Steps along `delta` in 5 cm substeps resolving X and Z independently so diagonal wall
-    /// contact slides cleanly and fast steps never tunnel through thin 10 cm glass partitions.
+    /// contact slides cleanly and fast steps never tunnel through thin 10 cm walls or railings.
     pub fn try_move(&self, pos: Vec2, delta: Vec2, radius: f32) -> Vec2 {
         let dist = delta.length();
         if dist < 1e-6 {
             return pos;
         }
+        let max_x = self.x0 + self.width as f32 * FP_CELL_SIZE;
+        let max_z = self.z0 + self.height as f32 * FP_CELL_SIZE;
         let steps = ((dist / 0.05).ceil() as usize).max(1);
         let step = delta / steps as f32;
         let mut cur = pos;
         for _ in 0..steps {
-            let stuck = !self.can_stand(cur.x, cur.y, radius);
-            if stuck || self.can_stand(cur.x + step.x, cur.y, radius) {
-                cur.x += step.x;
+            let cur_blk = self.blocked_count(cur.x, cur.y, radius);
+            let nx = cur.x + step.x;
+            let in_x = nx - radius >= self.x0 && nx + radius <= max_x;
+            if self.can_stand(nx, cur.y, radius)
+                || (cur_blk > 0
+                    && in_x
+                    && !self.is_blocked_cell(nx, cur.y)
+                    && self.blocked_count(nx, cur.y, radius) < cur_blk)
+            {
+                cur.x = nx;
             }
-            if stuck || self.can_stand(cur.x, cur.y + step.y, radius) {
-                cur.y += step.y;
+            let cur_blk = self.blocked_count(cur.x, cur.y, radius);
+            let nz = cur.y + step.y;
+            let in_z = nz - radius >= self.z0 && nz + radius <= max_z;
+            if self.can_stand(cur.x, nz, radius)
+                || (cur_blk > 0
+                    && in_z
+                    && !self.is_blocked_cell(cur.x, nz)
+                    && self.blocked_count(cur.x, nz, radius) < cur_blk)
+            {
+                cur.y = nz;
             }
         }
         cur
@@ -286,11 +381,40 @@ pub struct FpToastNotice {
     pub vars: Vec<(&'static str, String)>,
 }
 
+#[derive(Event, Debug, Clone)]
+pub enum FirstPersonActionEvent {
+    ActivateProp {
+        id: &'static str,
+        place: &'static str,
+    },
+    SelectWorker {
+        session_id: String,
+    },
+    WakeWorker {
+        session_id: String,
+    },
+    StreetVendorBuy {
+        chain: &'static str,
+        shop_name: &'static str,
+        item_id: &'static str,
+        total_k: u32,
+    },
+}
+
+/// Eye standing height matching Oracle `D.hipY + D.headY` (`1.529 m` Pixar / `1.288 m` Toy).
+pub const fn fp_eye_height(look: crate::chibi::ChibiLook) -> f32 {
+    match look {
+        crate::chibi::ChibiLook::Pixar => 1.529,
+        crate::chibi::ChibiLook::Toy => 1.288,
+    }
+}
+
 #[derive(Resource, Debug, Clone)]
 pub struct FirstPersonController {
     pub active: bool,
     pub third_person: bool,
     pub on_street: bool,
+    pub look: crate::chibi::ChibiLook,
     pub pos: Vec2,
     pub ground_y: f32,
     pub yaw: f32,
@@ -308,6 +432,7 @@ pub struct FirstPersonController {
     pub interact_requested: bool,
     pub pending_billiards_shot: Option<(Vec2, f32)>,
     pub pending_tv_game_index: Option<usize>,
+    pub pending_tv_pad: Option<station_canvas2d::tv_games::PadInput>,
     pub pending_toasts: Vec<FpToastNotice>,
     pub pending_sfx: Vec<crate::audio::SfxKind>,
 }
@@ -323,6 +448,7 @@ impl FirstPersonController {
             active: false,
             third_person: false,
             on_street: false,
+            look: crate::chibi::ChibiLook::Pixar,
             pos: start,
             ground_y: 0.0,
             yaw: std::f32::consts::FRAC_PI_2,
@@ -340,6 +466,7 @@ impl FirstPersonController {
             interact_requested: false,
             pending_billiards_shot: None,
             pending_tv_game_index: None,
+            pending_tv_pad: None,
             pending_toasts: Vec::new(),
             pending_sfx: Vec::new(),
         }
@@ -1089,7 +1216,7 @@ pub fn camera_control_system(
                     mv = mv.normalize();
                 }
                 let sprint = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-                let speed = if sprint { 3.6 } else { 2.2 };
+                let speed = if sprint { 3.6 } else { 2.0 };
                 let fwd = Vec2::new(c.yaw.sin(), c.yaw.cos());
                 let right = Vec2::new(-c.yaw.cos(), c.yaw.sin());
                 let step_delta = (fwd * mv.y + right * mv.x) * speed * dt;
@@ -1124,7 +1251,8 @@ pub fn camera_control_system(
                 c.activity,
                 FirstPersonActivity::SeatedShop { .. } | FirstPersonActivity::PlayingTvGames { .. }
             );
-            let eye_y = c.ground_y + if seated { 1.18 } else { 1.52 } + bob;
+            let stand_h = fp_eye_height(c.look);
+            let eye_y = c.ground_y + if seated { stand_h - 0.34 } else { stand_h } + bob;
             rig.fp_pos = Vec3::new(c.pos.x, eye_y, c.pos.y);
             rig.fp_yaw = c.yaw;
 
@@ -1359,6 +1487,12 @@ pub struct FpWorldContext<'w, 's> {
     workers_q: Query<'w, 's, (&'static crate::people::LiveSessionWorker, &'static GlobalTransform)>,
 }
 
+#[derive(SystemParam)]
+pub struct FpEventSinks<'w> {
+    fp_actions: Option<ResMut<'w, Events<FirstPersonActionEvent>>>,
+    prop_activated: Option<ResMut<'w, Events<crate::interact::PropActivated>>>,
+}
+
 /// Drives first-person `fp-fade` elevator transitions (`Office ↔ Street`), near-prompt detection
 /// (lift, walk-in shops, billiards, TV games, office props/workers), `E` interaction, billiards
 /// Spacebar shot charging/release, sofa `tv-games` controls, and `"Bạn"` 3rd-person avatar sync.
@@ -1368,6 +1502,7 @@ pub fn first_person_update_system(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     ctx: FpWorldContext,
+    mut sinks: FpEventSinks,
     fp: Option<ResMut<FirstPersonController>>,
     mut sfx: Option<ResMut<crate::audio::SfxEngine>>,
     mut doors_q: Query<&mut crate::entrance::ElevatorDoors>,
@@ -1378,6 +1513,7 @@ pub fn first_person_update_system(
             &mut Visibility,
             &mut crate::chibi::ChibiWorker,
             Option<&crate::chibi_props::ActivePropEntity>,
+            Option<&crate::chibi::ChibiRig>,
         ),
         With<FirstPersonAvatar>,
     >,
@@ -1499,6 +1635,8 @@ pub fn first_person_update_system(
 
     // 2. Step active mini-activities (Billiards Spacebar power bar & TV-Games sofa controls)
     let mut synced_aim_yaw: Option<f32> = None;
+    let cur_fp_yaw = fp.yaw;
+    fp.pending_tv_pad = None;
     if fp.active && !block_kb {
         match &mut fp.activity {
             FirstPersonActivity::PlayingBilliards {
@@ -1518,13 +1656,15 @@ pub fn first_person_update_system(
                 } else {
                     let fine = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
                     let rate = if fine { 0.45 } else { 1.45 };
+                    let mut yaw = cur_fp_yaw;
                     if keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::KeyA) {
-                        *aim_yaw += rate * dt;
+                        yaw += rate * dt;
                     }
                     if keys.pressed(KeyCode::ArrowRight) || keys.pressed(KeyCode::KeyD) {
-                        *aim_yaw -= rate * dt;
+                        yaw -= rate * dt;
                     }
-                    synced_aim_yaw = Some(*aim_yaw);
+                    *aim_yaw = yaw;
+                    synced_aim_yaw = Some(yaw);
                     if keys.pressed(KeyCode::Space) {
                         *charging = true;
                         *power += *charge_dir * dt * 1.15;
@@ -1537,7 +1677,7 @@ pub fn first_person_update_system(
                         }
                     } else if *charging {
                         let shot_power = (*power).clamp(0.12, 1.0);
-                        let shot_dir = Vec2::new(aim_yaw.sin(), aim_yaw.cos());
+                        let shot_dir = Vec2::new(yaw.sin(), yaw.cos());
                         *charging = false;
                         *power = 0.0;
                         *charge_dir = 1.0;
@@ -1554,17 +1694,28 @@ pub fn first_person_update_system(
                         i18n_key: "fp.tv.up",
                         vars: Vec::new(),
                     });
-                } else if keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::KeyA) {
-                    *game_index = (*game_index + 2) % 3;
-                    fp.pending_tv_game_index = Some(*game_index);
-                    fp.pending_sfx.push(crate::audio::SfxKind::Click);
-                } else if keys.just_pressed(KeyCode::ArrowRight)
-                    || keys.just_pressed(KeyCode::KeyD)
-                    || keys.just_pressed(KeyCode::Space)
-                {
-                    *game_index = (*game_index + 1) % 3;
-                    fp.pending_tv_game_index = Some(*game_index);
-                    fp.pending_sfx.push(crate::audio::SfxKind::Beep);
+                } else {
+                    if keys.just_pressed(KeyCode::ArrowLeft) {
+                        *game_index = (*game_index + 2) % 3;
+                        fp.pending_tv_game_index = Some(*game_index);
+                        fp.pending_sfx.push(crate::audio::SfxKind::Click);
+                    } else if keys.just_pressed(KeyCode::ArrowRight)
+                        || keys.just_pressed(KeyCode::Space)
+                    {
+                        *game_index = (*game_index + 1) % 3;
+                        fp.pending_tv_game_index = Some(*game_index);
+                        fp.pending_sfx.push(crate::audio::SfxKind::Beep);
+                    }
+                    let px = (keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight)) as i32
+                        - (keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft)) as i32;
+                    let py = (keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown)) as i32
+                        - (keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp)) as i32;
+                    fp.pending_tv_pad = Some(station_canvas2d::tv_games::PadInput {
+                        x: px as f32,
+                        y: py as f32,
+                        a: keys.pressed(KeyCode::KeyJ),
+                        b: keys.pressed(KeyCode::KeyK),
+                    });
                 }
             }
             FirstPersonActivity::SeatedShop { .. } => {
@@ -1579,11 +1730,15 @@ pub fn first_person_update_system(
         fp.yaw = yaw;
     }
 
-    // 3. Near-prompt detection (`E` contextual prompt) when actively walking
+    // 3. Near-prompt detection (`E` contextual prompt) with forward view-cone filter (`dot > 0.45`)
     if !fp.active || !matches!(fp.fade, FpFadeState::Idle) {
         fp.near_prompt = None;
     } else if matches!(fp.activity, FirstPersonActivity::Walking) {
         let mut best: Option<(f32, FirstPersonPrompt)> = None;
+        let fwd = Vec2::new(fp.yaw.sin(), fp.yaw.cos());
+        let in_cone = |target: Vec2, d: f32| -> bool {
+            d < 0.72 || ((target - fp.pos) / d.max(1e-4)).dot(fwd) > 0.45
+        };
         let consider = |best: &mut Option<(f32, FirstPersonPrompt)>, d: f32, p: FirstPersonPrompt| {
             if best.as_ref().is_none_or(|(bd, _)| d < *bd) {
                 *best = Some((d, p));
@@ -1593,14 +1748,14 @@ pub fn first_person_update_system(
         if fp.on_street {
             if let Some(sn) = ctx.street_nav.as_deref() {
                 let d_exit = fp.pos.distance(sn.lobby_exit);
-                if d_exit < 2.4 {
+                if d_exit < 2.4 && in_cone(sn.lobby_exit, d_exit) {
                     consider(&mut best, d_exit, FirstPersonPrompt::LiftToOffice);
                 }
                 if is_night {
                     for room in &sn.walkin_rooms {
                         if room.closed_at_night {
                             let d = fp.pos.distance(room.door_pos);
-                            if d < 2.2 {
+                            if d < 2.2 && in_cone(room.door_pos, d) {
                                 consider(
                                     &mut best,
                                     d,
@@ -1618,7 +1773,7 @@ pub fn first_person_update_system(
                         continue;
                     }
                     let d = fp.pos.distance(spot.pos);
-                    if d < 2.2 {
+                    if d < 2.2 && in_cone(spot.pos, d) {
                         let prompt = match spot.kind {
                             crate::street::shops_walkin::ShopSpotKind::Take {
                                 item_id,
@@ -1663,7 +1818,7 @@ pub fn first_person_update_system(
             if city_active {
                 let lift_pos = Vec2::new(if layout.is_pro() { -6.95 } else { -7.65 }, spec.door_z);
                 let d_lift = fp.pos.distance(lift_pos);
-                if d_lift < 2.2 {
+                if d_lift < 2.2 && in_cone(lift_pos, d_lift) {
                     consider(
                         &mut best,
                         d_lift,
@@ -1675,17 +1830,24 @@ pub fn first_person_update_system(
             }
             // Billiards table (`spec.bil`)
             if let Some([bx, bz]) = spec.bil {
-                let d_bil = fp.pos.distance(Vec2::new(bx, bz));
-                if d_bil < 2.3 {
+                let bil_pos = Vec2::new(bx, bz);
+                let d_bil = fp.pos.distance(bil_pos);
+                if d_bil < 2.3 && in_cone(bil_pos, d_bil) {
                     consider(&mut best, d_bil, FirstPersonPrompt::BilliardsPlay);
                 }
             }
             // Lounge Game TV / Sofa (`spec.game_tv`)
             if let Some([gx, gz]) = spec.game_tv {
-                let d_tv = fp.pos.distance(Vec2::new(gx, gz));
-                let d_sofa = fp.pos.distance(Vec2::new(spec.sofa[0], spec.sofa[1]));
-                let d = d_tv.min(d_sofa);
-                if d < 2.4 {
+                let tv_pos = Vec2::new(gx, gz);
+                let sofa_pos = Vec2::new(spec.sofa[0], spec.sofa[1]);
+                let d_tv = fp.pos.distance(tv_pos);
+                let d_sofa = fp.pos.distance(sofa_pos);
+                let (d, target_pos) = if d_tv <= d_sofa {
+                    (d_tv, tv_pos)
+                } else {
+                    (d_sofa, sofa_pos)
+                };
+                if d < 2.4 && in_cone(target_pos, d) {
                     consider(&mut best, d, FirstPersonPrompt::TvGamesPlay);
                 }
             }
@@ -1693,7 +1855,7 @@ pub fn first_person_update_system(
             for (w, gtf) in &ctx.workers_q {
                 let wp = Vec2::new(gtf.translation().x, gtf.translation().z);
                 let d = fp.pos.distance(wp);
-                if d < 2.2 {
+                if d < 2.2 && in_cone(wp, d) {
                     consider(
                         &mut best,
                         d,
@@ -1709,7 +1871,7 @@ pub fn first_person_update_system(
             for (prop, gtf) in &ctx.props_q {
                 let pp = Vec2::new(gtf.translation().x, gtf.translation().z);
                 let d = fp.pos.distance(pp);
-                if d < 2.1 {
+                if d < 2.1 && in_cone(pp, d) {
                     consider(
                         &mut best,
                         d,
@@ -1766,6 +1928,7 @@ pub fn first_person_update_system(
                     });
                 }
                 FirstPersonPrompt::ShopPay {
+                    chain,
                     shop_name,
                     default_item_id,
                     default_price_k,
@@ -1780,6 +1943,7 @@ pub fn first_person_update_system(
                         });
                     }
                     let total_k: u32 = fp.basket.iter().map(|i| i.price_k).sum();
+                    let purchased_id = fp.basket.last().map(|i| i.item_id).unwrap_or(default_item_id);
                     let last_carry = fp.basket.last().map(|i| i.carry).unwrap_or(default_carry);
                     fp.basket.clear();
                     fp.carrying = Some(last_carry);
@@ -1792,6 +1956,14 @@ pub fn first_person_update_system(
                             ("shop", shop_name.to_owned()),
                         ],
                     });
+                    if let Some(ev) = sinks.fp_actions.as_deref_mut() {
+                        ev.send(FirstPersonActionEvent::StreetVendorBuy {
+                            chain,
+                            shop_name,
+                            item_id: purchased_id,
+                            total_k,
+                        });
+                    }
                 }
                 FirstPersonPrompt::ShopSit {
                     shop_name,
@@ -1860,7 +2032,7 @@ pub fn first_person_update_system(
                         vars: Vec::new(),
                     });
                 }
-                FirstPersonPrompt::OfficeProp { id, .. } => {
+                FirstPersonPrompt::OfficeProp { id, place } => {
                     let kind = match id {
                         "cat" => crate::audio::SfxKind::Meow,
                         "arcade" => crate::audio::SfxKind::Coin,
@@ -1868,15 +2040,28 @@ pub fn first_person_update_system(
                         _ => crate::audio::SfxKind::Pop,
                     };
                     fp.pending_sfx.push(kind);
+                    if let Some(ev) = sinks.fp_actions.as_deref_mut() {
+                        ev.send(FirstPersonActionEvent::ActivateProp { id, place });
+                    }
+                    if let Some(ev) = sinks.prop_activated.as_deref_mut() {
+                        ev.send(crate::interact::PropActivated { id, place, label: id });
+                    }
                 }
-                FirstPersonPrompt::OfficeWorker { .. } => {
+                FirstPersonPrompt::OfficeWorker { session_id, asleep, .. } => {
                     fp.pending_sfx.push(crate::audio::SfxKind::Pop);
+                    if let Some(ev) = sinks.fp_actions.as_deref_mut() {
+                        if asleep {
+                            ev.send(FirstPersonActionEvent::WakeWorker { session_id });
+                        } else {
+                            ev.send(FirstPersonActionEvent::SelectWorker { session_id });
+                        }
+                    }
                 }
             }
         }
     }
 
-    // 5. Sync visible `"Bạn"` 3rd-person avatar position, pose, visibility & lazy held prop
+    // 5. Sync visible `"Bạn"` 3rd-person avatar position, pose, visibility, active look & lazy held prop
     let desired_prop = match fp.activity {
         FirstPersonActivity::PlayingBilliards { .. } => Some(PropKind::Cue),
         FirstPersonActivity::PlayingTvGames { .. } => Some(PropKind::Gamepad),
@@ -1886,7 +2071,11 @@ pub fn first_person_update_system(
         && (fp.third_person
             || !matches!(fp.fade, FpFadeState::Idle)
             || !matches!(fp.activity, FirstPersonActivity::Walking));
-    for (ent, mut tf, mut vis, mut worker, active_prop) in &mut avatar_q {
+    let mut synced_look = None;
+    for (ent, mut tf, mut vis, mut worker, active_prop, rig_opt) in &mut avatar_q {
+        if let Some(r) = rig_opt {
+            synced_look = Some(r.look);
+        }
         tf.translation = Vec3::new(fp.pos.x, fp.ground_y, fp.pos.y);
         tf.rotation = Quat::from_rotation_y(fp.yaw);
         *vis = if show_avatar {
@@ -1923,6 +2112,9 @@ pub fn first_person_update_system(
                 );
             }
         }
+    }
+    if let Some(l) = synced_look {
+        fp.look = l;
     }
 }
 
@@ -2659,5 +2851,16 @@ mod tests {
             yaw2,
             "reduce_motion must freeze 30s auto_cam orbit"
         );
+    }
+
+    #[test]
+    fn obstacle_grid_blocks_outer_walls_and_railings_except_lobby_door() {
+        let grid = ObstacleGrid::for_layout(OfficeLayout::Pro);
+        let start = Vec2::new(-7.4, 0.0);
+        let end = grid.slide_move(start, Vec2::new(-9.0, 0.0), 0.28);
+        assert!(end.x > -8.1, "player must not walk through outer office wall");
+        // Terrace outer east railing (x = 15.5) and south railing (z = 11.3) must block
+        assert!(!grid.can_stand(15.5, 4.0, FP_PLAYER_RADIUS));
+        assert!(!grid.can_stand(4.0, 11.3, FP_PLAYER_RADIUS));
     }
 }

@@ -33,8 +33,9 @@ use bevy::prelude::*;
 pub use audio::SfxKind;
 pub use backdrops::{BackdropAssets, BackdropEntity, BackdropKind};
 pub use camera::{
-    CameraControlSet, CameraPreset, FirstPersonActivity, FirstPersonAvatar, FirstPersonController,
-    FirstPersonPrompt, FpFadeState, FpToastNotice, Lite2dCamera, ObstacleGrid, UiInputCapture,
+    CameraControlSet, CameraPreset, FirstPersonActionEvent, FirstPersonActivity,
+    FirstPersonAvatar, FirstPersonController, FirstPersonPrompt, FpFadeState, FpToastNotice,
+    Lite2dCamera, ObstacleGrid, UiInputCapture,
 };
 pub use cast::{
     ActiveRoutine, BilliardsStage, CastClock, CastEvents, DutyChore, ErrandKind, FarewellStage,
@@ -165,7 +166,8 @@ fn register_office_runtime(
         .insert_resource(SharedFontEngine::new(assets_dir))
         .init_resource::<UiInputCapture>()
         .add_event::<interact::PropActivated>()
-        .add_event::<interact::WorkerSelected>();
+        .add_event::<interact::WorkerSelected>()
+        .add_event::<camera::FirstPersonActionEvent>();
     life_systems::register_life_resources(app);
     interact::register_picking_observers(app);
     app.add_systems(
