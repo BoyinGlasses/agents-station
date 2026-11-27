@@ -28,6 +28,7 @@ use crate::store::images::ImageStore;
 use crate::store::otel::OtelStore;
 use crate::store::push::PushStore;
 use crate::store::rewrite::Rewriter;
+use crate::store::transcripts::TranscriptScanner;
 use crate::store::trophies::TrophyStore;
 use crate::store::tunnel::TunnelManager;
 use crate::store::usage::UsageScanner;
@@ -51,6 +52,7 @@ use tokio::sync::watch;
 
 pub const OTEL_FLUSH_INTERVAL: Duration = Duration::from_secs(15);
 pub const REAP_INTERVAL: Duration = Duration::from_secs(60);
+pub const TRANSCRIPT_SCAN_INTERVAL: Duration = Duration::from_secs(4);
 
 pub trait HarnessApi: Send + Sync {
     fn list_json(&self) -> Value;
@@ -82,6 +84,7 @@ pub struct AppState {
     pub images: Mutex<ImageStore>,
     pub git: Arc<Mutex<GitTracker>>,
     pub usage: Arc<Mutex<UsageScanner>>,
+    pub transcript_scanner: Arc<Mutex<TranscriptScanner>>,
     pub stranded: Arc<Mutex<StrandedScanner>>,
     pub agent_history: Arc<Mutex<AgentHistory>>,
     pub ag_watcher: Arc<Mutex<AntigravityWatcher>>,
@@ -130,6 +133,7 @@ impl AppState {
         let images = ImageStore::load(&data_dir);
         let git = Arc::new(Mutex::new(GitTracker::new()));
         let usage = Arc::new(Mutex::new(UsageScanner::new()));
+        let transcript_scanner = Arc::new(Mutex::new(TranscriptScanner::new()));
         let stranded = Arc::new(Mutex::new(StrandedScanner::new()));
         let agent_history = Arc::new(Mutex::new(AgentHistory::default()));
         let ag_watcher = Arc::new(Mutex::new(AntigravityWatcher::new(
@@ -163,6 +167,7 @@ impl AppState {
             images: Mutex::new(images),
             git,
             usage,
+            transcript_scanner,
             stranded,
             agent_history,
             ag_watcher,
@@ -320,6 +325,26 @@ impl AppState {
         let mut office = self.office.lock().unwrap_or_else(|e| e.into_inner());
         office.reap_stale(now, auto_close_hours)
     }
+
+    pub fn scan_transcripts_once(&self) -> usize {
+        let projects_dir = self.claude_dir.join("projects");
+        let deltas = self
+            .transcript_scanner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .poll_once(&projects_dir);
+        if deltas.is_empty() {
+            return 0;
+        }
+        let mut applied = 0;
+        let mut office = self.office.lock().unwrap_or_else(|e| e.into_inner());
+        for d in &deltas {
+            if office.apply_transcript_delta(d) {
+                applied += 1;
+            }
+        }
+        applied
+    }
 }
 
 async fn enforce_host_middleware(
@@ -451,11 +476,18 @@ fn spawn_maintenance_loop_with_intervals(
         otel_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut reap_tick = tokio::time::interval_at(start + reap_every, reap_every);
         reap_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut transcript_tick =
+            tokio::time::interval_at(start + TRANSCRIPT_SCAN_INTERVAL, TRANSCRIPT_SCAN_INTERVAL);
+        transcript_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             tokio::select! {
                 _ = otel_tick.tick() => {
                     let _ = state.flush_dirty_otel(now_ms());
+                }
+                _ = transcript_tick.tick() => {
+                    let st = Arc::clone(&state);
+                    let _ = tokio::task::spawn_blocking(move || st.scan_transcripts_once()).await;
                 }
                 _ = reap_tick.tick() => {
                     let now = now_ms();

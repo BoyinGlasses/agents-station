@@ -171,6 +171,16 @@ pub struct SessionRecord {
     pub choices: Vec<QuickChoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<crate::store::transcripts::TodoItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subs: Vec<crate::store::transcripts::SubagentDelta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub done_subs: Vec<crate::store::transcripts::SubagentDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reply: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(skip)]
     pub transcript_path: Option<PathBuf>,
     pub tool_calls: u64,
@@ -611,6 +621,7 @@ impl OfficeState {
                 tool_calls: 0,
                 edits: 0,
                 fails: 0,
+                ..Default::default()
             });
         sess.updated_at = ts;
         if let Some(c) = &ev.cwd
@@ -802,6 +813,83 @@ impl OfficeState {
         if let Some(s) = self.sessions.get_mut(sid) {
             s.git = Some(info);
         }
+    }
+
+    pub fn apply_transcript_delta(&mut self, delta: &crate::store::transcripts::TranscriptDelta) -> bool {
+        let target_key = if self.sessions.contains_key(&delta.session_id) {
+            Some(delta.session_id.clone())
+        } else {
+            self.sessions
+                .iter()
+                .find(|(_, s)| s.transcript_path.as_ref() == Some(&delta.transcript_path))
+                .map(|(k, _)| k.clone())
+        };
+        let Some(key) = target_key else {
+            return false;
+        };
+        let s_clone = {
+            let Some(s) = self.sessions.get_mut(&key) else {
+                return false;
+            };
+            if s.transcript_path.is_none() {
+                s.transcript_path = Some(delta.transcript_path.clone());
+            }
+            if delta.has_todos {
+                s.todos = delta.todos.clone();
+            }
+            if let Some(ctx) = delta.ctx_tokens {
+                s.ctx_tokens = ctx;
+            }
+            if let Some(ctx_max) = delta.ctx_max {
+                s.ctx_max = ctx_max;
+            }
+            if let Some(m) = &delta.model {
+                s.model = Some(m.clone());
+                let lbl = model_long(m);
+                if !lbl.is_empty() {
+                    s.model_label = Some(lbl);
+                }
+            }
+            if let Some(until) = delta.cache_until_ms {
+                let ttl = delta.cache_ttl.as_deref().unwrap_or("5m").to_owned();
+                let tokens = delta.cache_read_tokens.max(delta.cache_creation_tokens);
+                s.cache = Some(CacheState {
+                    until,
+                    ttl,
+                    tokens,
+                    usd: None,
+                    guessed: true,
+                });
+            }
+            if let Some(branch) = &delta.git_branch
+                && !branch.is_empty()
+            {
+                match &mut s.git {
+                    Some(g) => {
+                        if g.branch.is_empty() {
+                            g.branch = branch.clone();
+                        }
+                    }
+                    None => {
+                        s.git = Some(RepoInfo {
+                            branch: branch.clone(),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+            s.subs = delta.active_subagents.clone();
+            s.done_subs = delta.finished_subagents.clone();
+            if let Some(reply) = &delta.last_reply {
+                s.last_reply = Some(reply.clone());
+            }
+            if let Some(title) = &delta.title {
+                s.title = Some(title.clone());
+            }
+            s.clone()
+        };
+        self.broadcast(json!({ "k": "sess", "s": s_clone }));
+        true
     }
 
     pub fn apply_usage(&mut self, sid: &str, u: &SessionUsage) {

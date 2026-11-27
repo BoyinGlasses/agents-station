@@ -172,21 +172,78 @@ pub async fn get_log(
 ) -> Result<Json<Value>, StatusCode> {
     let _ = require_auth(&state, peer, via_tunnel, &headers, &q)?;
     if let Some(sid) = q.get("id").filter(|s| !s.is_empty()) {
-        let tp = {
+        let sub_agent = q.get("agent").filter(|s| !s.is_empty()).cloned();
+        let tail = !matches!(
+            q.get("tail").map(String::as_str),
+            Some("0") | Some("false")
+        );
+        let limit = q
+            .get("limit")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(120)
+            .clamp(1, 500);
+        let (tp, is_non_claude) = {
             let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
-            office
-                .sessions
-                .get(sid)
-                .and_then(|s| s.transcript_path.clone())
+            let sess = office.sessions.get(sid);
+            (
+                sess.and_then(|s| s.transcript_path.clone()),
+                sess.is_some_and(|s| s.agent != "claude" && !s.agent.is_empty()),
+            )
         };
-        if let Some(path) = tp {
-            let items = tokio::task::spawn_blocking(move || {
-                crate::store::codex_history::read_codex_history(&path, 120)
-            })
-            .await
-            .unwrap_or_default();
-            return Ok(Json(json!({ "ok": true, "items": items })));
+        if is_non_claude && sub_agent.is_none() {
+            if let Some(path) = tp {
+                let items = tokio::task::spawn_blocking(move || {
+                    crate::store::codex_history::read_codex_history(&path, limit)
+                })
+                .await
+                .unwrap_or_default();
+                return Ok(Json(json!({ "ok": true, "items": items })));
+            }
+            return Ok(Json(json!({ "ok": true, "items": [] })));
         }
+        let projects_dir = state.claude_dir.join("projects");
+        let sid_owned = sid.clone();
+        let resp = tokio::task::spawn_blocking(move || {
+            if let Some(sub_id) = sub_agent.as_deref() {
+                if let Some(ref main_tp) = tp {
+                    let sub_path = main_tp
+                        .parent()
+                        .unwrap_or(&projects_dir)
+                        .join(&sid_owned)
+                        .join("subagents")
+                        .join(format!("agent-{sub_id}.jsonl"));
+                    if sub_path.is_file() {
+                        return crate::store::transcripts::read_structured_log_path(
+                            &sub_path,
+                            Some(sub_id),
+                            tail,
+                            limit,
+                        );
+                    }
+                }
+                return crate::store::transcripts::read_structured_log(
+                    &projects_dir,
+                    &sid_owned,
+                    Some(sub_id),
+                    tail,
+                    limit,
+                );
+            }
+            if let Some(ref main_tp) = tp {
+                return crate::store::transcripts::read_structured_log_path(
+                    main_tp,
+                    None,
+                    tail,
+                    limit,
+                );
+            }
+            crate::store::transcripts::read_structured_log(&projects_dir, &sid_owned, None, tail, limit)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+        return Ok(Json(serde_json::to_value(resp).unwrap_or_else(|_| json!({ "ok": true, "items": [] }))));
     }
     let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
     Ok(Json(json!({ "ok": true, "feed": office.feed })))
@@ -5745,5 +5802,101 @@ mod tests {
                 .unwrap();
         assert_eq!(off_body["lanOn"], false);
         assert!(!state.lan_is_on());
+    }
+
+    #[tokio::test]
+    async fn scan_transcripts_once_and_get_log_support_subagents_tail_and_limit() {
+        use axum::body::to_bytes;
+        use serde_json::{Value, json};
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let claude_dir = dir.path().join("claude");
+        let proj_dir = claude_dir.join("projects").join("d--demo");
+        std::fs::create_dir_all(proj_dir.join("s-tr/subagents")).unwrap();
+
+        let main_log = proj_dir.join("s-tr.jsonl");
+        let sub_log = proj_dir.join("s-tr/subagents/agent-sub9.jsonl");
+        std::fs::write(
+            &main_log,
+            [
+                r#"{"type":"user","timestamp":"2026-11-27T10:00:00Z","message":{"content":"Check repo"}}"#,
+                r#"{"type":"assistant","gitBranch":"feat/log","timestamp":"2026-11-27T10:00:02Z","message":{"model":"claude-sonnet-5-5","usage":{"input_tokens":1000,"cache_read_input_tokens":4000,"output_tokens":200},"content":[{"type":"tool_use","id":"call_log_1","name":"TodoWrite","input":{"todos":[{"content":"Ship logs","status":"in_progress"}]}},{"type":"text","text":"All set"}]}}"#,
+                r#"{"type":"user","timestamp":"2026-11-27T10:00:03Z","message":{"content":[{"type":"tool_result","tool_use_id":"call_log_1","content":"Todos modified"}]}}"#,
+            ]
+            .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &sub_log,
+            concat!(
+                r#"{"type":"assistant","isSidechain":true,"message":{"model":"claude-haiku-4","content":[{"type":"text","text":"sub output"}]}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let state = Arc::new(
+            AppState::new_with_claude_dir(data_dir, claude_dir, None).unwrap(),
+        );
+        {
+            let mut office = state.office.lock().unwrap();
+            office
+                .ingest_raw_event(json!({
+                    "session_id": "s-tr",
+                    "hook_event_name": "SessionStart",
+                    "cwd": "D:/demo"
+                }))
+                .unwrap();
+        }
+        assert_eq!(state.scan_transcripts_once(), 1);
+        {
+            let office = state.office.lock().unwrap();
+            let s = office.sessions.get("s-tr").unwrap();
+            assert_eq!(s.todos.len(), 1);
+            assert_eq!(s.todos[0].content, "Ship logs");
+            assert_eq!(s.last_reply.as_deref(), Some("All set"));
+            assert_eq!(s.git.as_ref().map(|g| g.branch.as_str()), Some("feat/log"));
+        }
+
+        let app = build_router(state.clone());
+        let tail_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/log?id=s-tr&tail=1&limit=2")
+                    .header("host", "127.0.0.1:4310")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tail_resp.status(), StatusCode::OK);
+        let tail_json: Value =
+            serde_json::from_slice(&to_bytes(tail_resp.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(tail_json["total_items"], 3);
+        assert_eq!(tail_json["truncated"], true);
+        assert_eq!(tail_json["items"].as_array().unwrap().len(), 2);
+        assert_eq!(tail_json["items"][0]["tool_result"], "Todos modified");
+        assert_eq!(tail_json["items"][1]["role"], "claude");
+
+        let sub_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/log?id=s-tr&agent=sub9")
+                    .header("host", "127.0.0.1:4310")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sub_resp.status(), StatusCode::OK);
+        let sub_json: Value =
+            serde_json::from_slice(&to_bytes(sub_resp.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(sub_json["subagent_id"], "sub9");
+        assert_eq!(sub_json["items"][0]["text"], "sub output");
     }
 }
