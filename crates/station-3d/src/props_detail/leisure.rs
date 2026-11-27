@@ -98,6 +98,20 @@ pub struct BilliardsBall {
     pub pos: Vec2,
     pub vel: Vec2,
     pub pocketed: bool,
+    pub drop_t: f32,
+}
+
+/// Integrates a spherical billiard ball's rolling quaternion over `dt` for horizontal velocity
+/// `vel_xz` (`rad = v * dt / r`), returning `rot` unchanged (no NaN) when nearly stationary.
+pub fn integrate_ball_roll(rot: Quat, vel_xz: Vec2, dt: f32, radius: f32) -> Quat {
+    let spd2 = vel_xz.length_squared();
+    if spd2 < 1e-10 || dt <= 0.0 || radius <= 1e-6 {
+        return rot;
+    }
+    let speed = spd2.sqrt();
+    let axis = Vec3::new(vel_xz.y / speed, 0.0, -vel_xz.x / speed);
+    let angle = (speed * dt) / radius;
+    (Quat::from_axis_angle(axis, angle) * rot).normalize()
 }
 
 #[derive(Component, Debug, Clone, Copy)]
@@ -745,7 +759,6 @@ fn spawn_billiards(
 ) {
     let walnut = palette.mat(materials, "#5A3A26", 0.45, 0.0);
     let body_m = palette.mat(materials, "#3E281B", 0.55, 0.0);
-    let leather = palette.mat(materials, "#1F1612", 0.6, 0.0);
     let cush_m = palette.mat(materials, "#256B43", 0.85, 0.0);
     let black = palette.mat(materials, "#060607", 0.9, 0.0);
     let pearl = palette.mat(materials, "#F3EBDD", 0.3, 0.2);
@@ -929,8 +942,23 @@ fn spawn_billiards(
             ));
         }
 
-        // 6 dark pockets + leather hoods + brass lip (`billiards.js:77-83`)
+        // 6 dark pockets + open 1.15π leather hoods + brass lip facing rails (`billiards.js:77-83`)
+        let leather_hood_m = palette.add_owned_material(
+            materials,
+            StandardMaterial {
+                base_color: crate::palette::srgb_hex("#1F1612"),
+                perceptual_roughness: 0.6,
+                cull_mode: None,
+                double_sided: true,
+                ..default()
+            },
+        );
         for (px, pz, pr) in POCKET_SPECS {
+            let sx = px.signum();
+            let sz = if pz.abs() < 0.05 { 0.0 } else { pz.signum() };
+            let hood_yaw = 0.575 * PI - sz.atan2(sx);
+            let hood_rot = Quat::from_rotation_y(hood_yaw) * Quat::from_rotation_x(FRAC_PI_2);
+            let sc = (pr + 0.008) / 0.060;
             g.spawn((
                 WorldEntity,
                 BilliardsPocket,
@@ -941,17 +969,19 @@ fn spawn_billiards(
             ));
             g.spawn((
                 WorldEntity,
-                Mesh3d(palette.unit_torus.clone()),
-                MeshMaterial3d(leather.clone()),
-                Transform::from_xyz(px, BIL_RAIL_Y + 0.004, pz)
-                    .with_scale(Vec3::new(pr * 2.7, 0.03, pr * 2.7)),
+                Mesh3d(palette.bil_pocket_arc_mesh.clone()),
+                MeshMaterial3d(leather_hood_m.clone()),
+                Transform::from_xyz(px, BIL_RAIL_Y + 0.002, pz)
+                    .with_rotation(hood_rot)
+                    .with_scale(Vec3::new(sc * 1.18, sc * 1.18, 2.2)),
             ));
             g.spawn((
                 WorldEntity,
-                Mesh3d(palette.thin_ring.clone()),
+                Mesh3d(palette.bil_pocket_arc_mesh.clone()),
                 MeshMaterial3d(brass.clone()),
-                Transform::from_xyz(px, BIL_RAIL_Y + 0.009, pz)
-                    .with_scale(Vec3::new(pr * 2.1, 0.02, pr * 2.1)),
+                Transform::from_xyz(px, BIL_RAIL_Y + 0.008, pz)
+                    .with_rotation(hood_rot)
+                    .with_scale(Vec3::new(sc, sc, 0.6)),
             ));
         }
 
@@ -1012,6 +1042,7 @@ fn spawn_billiards(
                     pos: p,
                     vel: Vec2::ZERO,
                     pocketed: false,
+                    drop_t: 0.0,
                 },
                 Mesh3d(palette.unit_sphere.clone()),
                 MeshMaterial3d(ball_m),
@@ -1996,6 +2027,7 @@ pub fn animate_leisure_system(
             for (mut b, mut tf, mut vis) in &mut bil.balls_q {
                 if b.number == 0 {
                     b.pocketed = false;
+                    b.drop_t = 0.0;
                     b.vel = unit * speed;
                     tf.translation = Vec3::new(b.pos.x, BIL_CLOTH_Y + BIL_BALL_R, b.pos.y);
                     *vis = Visibility::Inherited;
@@ -2008,6 +2040,7 @@ pub fn animate_leisure_system(
             for (mut b, mut tf, mut vis) in &mut bil.balls_q {
                 b.pos = racked_ball_pos(b.number);
                 b.pocketed = false;
+                b.drop_t = 0.0;
                 b.vel = if b.number == 0 {
                     Vec2::new(0.03, -2.5)
                 } else {
@@ -2044,81 +2077,88 @@ pub fn animate_leisure_system(
             }
         }
         if tbl.active {
-            // Fixed small snapshot for pairwise collisions (16 balls max)
+            // Fixed 240 Hz sub-stepped pairwise elastic collisions + quaternion ball roll (`billiards.js`)
             let mut state: [(u8, Vec2, Vec2, bool); 16] = [(0, Vec2::ZERO, Vec2::ZERO, true); 16];
+            let mut prev_pos: [Vec2; 16] = [Vec2::ZERO; 16];
             let mut count = 0usize;
             for (b, _, _) in bil.balls_q.iter() {
                 if (b.number as usize) < 16 {
                     state[b.number as usize] = (b.number, b.pos, b.vel, b.pocketed);
+                    prev_pos[b.number as usize] = b.pos;
                     count += 1;
                 }
             }
-            if count == 16 {
-                let damp = (1.0 - 1.15 * dt).max(0.0);
+            if count == 16 && dt > 0.0 {
+                let steps = ((dt * 240.0).ceil() as usize).clamp(1, 24);
+                let sub_dt = dt / steps as f32;
+                let damp = (1.0 - 1.15 * sub_dt).max(0.0);
                 let lim_x = BIL_PX - BIL_BALL_R;
                 let lim_z = BIL_PZ - BIL_BALL_R;
                 let min_d = BIL_BALL_R * 2.0;
-                for s in &mut state {
-                    if s.3 {
-                        continue;
-                    }
-                    s.1 += s.2 * dt;
-                    s.2 *= damp;
-                    if s.2.length_squared() < 0.0004 {
-                        s.2 = Vec2::ZERO;
-                    }
-                    // Check pocket drop
-                    for &(px, pz, pr) in &POCKET_SPECS {
-                        if s.1.distance(Vec2::new(px, pz)) < pr {
-                            if s.0 == 0 {
-                                // Scratch: respot cue ball
-                                s.1 = Vec2::new(0.0, 0.50);
-                                s.2 = Vec2::ZERO;
-                            } else {
-                                s.3 = true;
-                                s.2 = Vec2::ZERO;
-                            }
-                            break;
-                        }
-                    }
-                    if s.3 {
-                        continue;
-                    }
-                    if s.1.x < -lim_x {
-                        s.1.x = -lim_x;
-                        s.2.x = s.2.x.abs() * 0.82;
-                    } else if s.1.x > lim_x {
-                        s.1.x = lim_x;
-                        s.2.x = -s.2.x.abs() * 0.82;
-                    }
-                    if s.1.y < -lim_z {
-                        s.1.y = -lim_z;
-                        s.2.y = s.2.y.abs() * 0.82;
-                    } else if s.1.y > lim_z {
-                        s.1.y = lim_z;
-                        s.2.y = -s.2.y.abs() * 0.82;
-                    }
-                }
-                for i in 0..16 {
-                    if state[i].3 {
-                        continue;
-                    }
-                    for j in (i + 1)..16 {
-                        if state[j].3 {
+                for _ in 0..steps {
+                    for s in &mut state {
+                        if s.3 {
                             continue;
                         }
-                        let delta = state[j].1 - state[i].1;
-                        let dist = delta.length();
-                        if dist > 1e-5 && dist < min_d {
-                            let n = delta / dist;
-                            let overlap = (min_d - dist) * 0.5;
-                            state[i].1 -= n * overlap;
-                            state[j].1 += n * overlap;
-                            let rel = (state[i].2 - state[j].2).dot(n);
-                            if rel > 0.0 {
-                                let imp = n * rel * 0.94;
-                                state[i].2 -= imp;
-                                state[j].2 += imp;
+                        s.1 += s.2 * sub_dt;
+                        s.2 *= damp;
+                        if s.2.length_squared() < 0.0004 {
+                            s.2 = Vec2::ZERO;
+                        }
+                        // Check pocket drop
+                        for &(px, pz, pr) in &POCKET_SPECS {
+                            if s.1.distance(Vec2::new(px, pz)) < pr {
+                                if s.0 == 0 {
+                                    // Scratch: respot cue ball
+                                    s.1 = Vec2::new(0.0, 0.50);
+                                    s.2 = Vec2::ZERO;
+                                } else {
+                                    s.1 = Vec2::new(px, pz);
+                                    s.3 = true;
+                                    s.2 = Vec2::ZERO;
+                                }
+                                break;
+                            }
+                        }
+                        if s.3 {
+                            continue;
+                        }
+                        if s.1.x < -lim_x {
+                            s.1.x = -lim_x;
+                            s.2.x = s.2.x.abs() * 0.82;
+                        } else if s.1.x > lim_x {
+                            s.1.x = lim_x;
+                            s.2.x = -s.2.x.abs() * 0.82;
+                        }
+                        if s.1.y < -lim_z {
+                            s.1.y = -lim_z;
+                            s.2.y = s.2.y.abs() * 0.82;
+                        } else if s.1.y > lim_z {
+                            s.1.y = lim_z;
+                            s.2.y = -s.2.y.abs() * 0.82;
+                        }
+                    }
+                    for i in 0..16 {
+                        if state[i].3 {
+                            continue;
+                        }
+                        for j in (i + 1)..16 {
+                            if state[j].3 {
+                                continue;
+                            }
+                            let delta = state[j].1 - state[i].1;
+                            let dist = delta.length();
+                            if dist > 1e-5 && dist < min_d {
+                                let n = delta / dist;
+                                let overlap = (min_d - dist) * 0.5;
+                                state[i].1 -= n * overlap;
+                                state[j].1 += n * overlap;
+                                let rel = (state[i].2 - state[j].2).dot(n);
+                                if rel > 0.0 {
+                                    let imp = n * rel * 0.94;
+                                    state[i].2 -= imp;
+                                    state[j].2 += imp;
+                                }
                             }
                         }
                     }
@@ -2126,7 +2166,9 @@ pub fn animate_leisure_system(
                 let mut any_moving = false;
                 let mut potted_count = 0u32;
                 for (mut b, mut tf, mut vis) in &mut bil.balls_q {
-                    let s = state[b.number as usize];
+                    let idx = b.number as usize;
+                    let s = state[idx];
+                    let moved = s.1 - prev_pos[idx];
                     b.pos = s.1;
                     b.vel = s.2;
                     b.pocketed = s.3;
@@ -2135,13 +2177,28 @@ pub fn animate_leisure_system(
                     }
                     if !b.pocketed && b.vel.length_squared() > 0.0004 {
                         any_moving = true;
+                        tf.rotation = integrate_ball_roll(tf.rotation, b.vel, dt, BIL_BALL_R);
+                    } else if !b.pocketed && moved.length_squared() > 1e-9 {
+                        tf.rotation = integrate_ball_roll(tf.rotation, moved / dt, dt, BIL_BALL_R);
                     }
-                    tf.translation = Vec3::new(b.pos.x, BIL_CLOTH_Y + BIL_BALL_R, b.pos.y);
-                    *vis = if b.pocketed {
-                        Visibility::Hidden
+                    if b.pocketed {
+                        if b.drop_t < 1.0 {
+                            b.drop_t = (b.drop_t + dt / 0.3).min(1.0);
+                            any_moving = true;
+                            tf.translation = Vec3::new(
+                                b.pos.x,
+                                BIL_CLOTH_Y + BIL_BALL_R - b.drop_t * 0.12,
+                                b.pos.y,
+                            );
+                            *vis = Visibility::Inherited;
+                        } else {
+                            *vis = Visibility::Hidden;
+                        }
                     } else {
-                        Visibility::Inherited
-                    };
+                        b.drop_t = 0.0;
+                        tf.translation = Vec3::new(b.pos.x, BIL_CLOTH_Y + BIL_BALL_R, b.pos.y);
+                        *vis = Visibility::Inherited;
+                    }
                 }
                 if let Some(ctrl) = fp.as_deref_mut()
                     && let crate::camera::FirstPersonActivity::PlayingBilliards { ref mut potted, .. } = ctrl.activity
@@ -2466,5 +2523,16 @@ mod tests {
         for p in pads {
             assert_eq!(*app.world().get::<Visibility>(p).unwrap(), Visibility::Inherited);
         }
+    }
+
+    #[test]
+    fn cozy_has_zero_microwaves_and_billiards_balls_roll_without_nan() {
+        assert!(!crate::props_detail::microwave::should_spawn_microwaves(OfficeLayout::Cozy));
+        assert!(crate::props_detail::microwave::should_spawn_microwaves(OfficeLayout::Pro));
+        let q0 = Quat::IDENTITY;
+        let q1 = integrate_ball_roll(q0, Vec2::new(1.2, 0.0), 1.0 / 240.0, 0.028);
+        assert!(q1.angle_between(q0) > 0.05 && !q1.is_nan());
+        let q_still = integrate_ball_roll(q1, Vec2::ZERO, 1.0 / 60.0, 0.028);
+        assert!(!q_still.is_nan());
     }
 }
