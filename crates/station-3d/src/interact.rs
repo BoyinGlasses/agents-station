@@ -3,6 +3,7 @@ use crate::camera::UiInputCapture;
 use crate::desks::DeskSlot;
 use crate::palette::{WorldEntity, WorldPalette};
 use crate::people::LiveSessionWorker;
+use crate::shaders::HoverOutlineMaterial;
 use bevy::picking::Pickable;
 use bevy::picking::events::{Click, Out, Over, Pointer};
 use bevy::picking::pointer::PointerButton;
@@ -36,32 +37,100 @@ pub struct WorkerSelected {
     pub name: String,
 }
 
+#[derive(Component, Debug, Clone, Copy)]
+pub struct HoverOutlineShell;
+
 #[derive(Resource, Debug, Default, Clone)]
 pub struct PlaceCardState {
     pub active_place: Option<String>,
     pub active_prop_label: Option<String>,
     pub hovered_label: Option<String>,
     pub selected_session_id: Option<String>,
+    pub outline_material: Option<Handle<HoverOutlineMaterial>>,
     hovered_root: Option<Entity>,
     hovered_parts: HashSet<Entity>,
+    outlined_root: Option<Entity>,
+    outline_shells: Vec<Entity>,
+    boosted_mats: Vec<(Entity, Handle<StandardMaterial>)>,
+    temp_boost_mats: Vec<Handle<StandardMaterial>>,
+}
+
+impl PlaceCardState {
+    pub fn clear_prop_outline(
+        &mut self,
+        commands: &mut Commands,
+        mat_assets: Option<&mut Assets<StandardMaterial>>,
+    ) {
+        for sh in self.outline_shells.drain(..) {
+            commands.entity(sh).try_despawn();
+        }
+        for (ent, orig) in self.boosted_mats.drain(..) {
+            commands.entity(ent).insert(MeshMaterial3d(orig));
+        }
+        if let Some(mats) = mat_assets {
+            for h in self.temp_boost_mats.drain(..) {
+                mats.remove(&h);
+            }
+        } else {
+            self.temp_boost_mats.clear();
+        }
+        self.outlined_root = None;
+    }
 }
 
 #[derive(Component)]
 pub struct HoverRing;
 
+#[derive(Component)]
+pub struct SelectionRing {
+    pub mat: Handle<StandardMaterial>,
+}
+
+/// Spawns flat people-only floor annulus rings (`HoverRing` white 0.35-alpha + pulsing `SelectionRing`).
 pub fn spawn_hover_ring(
     commands: &mut Commands,
     palette: &mut WorldPalette,
     materials: &mut Assets<StandardMaterial>,
 ) {
-    let ring_m = palette.emissive(materials, "#FFB23F", 1.4);
+    let hover_m = palette.add_owned_material(
+        materials,
+        StandardMaterial {
+            base_color: Color::srgba(1.0, 1.0, 1.0, 0.35),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            cull_mode: None,
+            double_sided: true,
+            ..default()
+        },
+    );
     commands.spawn((
         WorldEntity,
         HoverRing,
         Pickable::IGNORE,
-        Mesh3d(palette.unit_torus.clone()),
-        MeshMaterial3d(ring_m),
-        Transform::from_xyz(0.0, -50.0, 0.0).with_scale(Vec3::new(0.8, 0.15, 0.8)),
+        Mesh3d(palette.flat_ring.clone()),
+        MeshMaterial3d(hover_m),
+        Transform::from_xyz(0.0, -50.0, 0.0),
+        Visibility::Hidden,
+    ));
+
+    let sel_m = palette.add_owned_material(
+        materials,
+        StandardMaterial {
+            base_color: Color::srgba(0.24, 0.86, 0.52, 0.85),
+            emissive: LinearRgba::new(0.24 * 1.1, 0.86 * 1.1, 0.52 * 1.1, 1.0),
+            alpha_mode: AlphaMode::Blend,
+            cull_mode: None,
+            double_sided: true,
+            ..default()
+        },
+    );
+    commands.spawn((
+        WorldEntity,
+        SelectionRing { mat: sel_m.clone() },
+        Pickable::IGNORE,
+        Mesh3d(palette.flat_ring.clone()),
+        MeshMaterial3d(sel_m),
+        Transform::from_xyz(0.0, -50.0, 0.0),
         Visibility::Hidden,
     ));
 }
@@ -89,7 +158,7 @@ enum PickTarget {
 fn entity_pos(
     ent: Entity,
     g_q: &Query<&GlobalTransform>,
-    t_q: &Query<&Transform, Without<HoverRing>>,
+    t_q: &Query<&Transform, (Without<HoverRing>, Without<SelectionRing>)>,
 ) -> Vec3 {
     if let Ok(gt) = g_q.get(ent) {
         gt.translation()
@@ -107,7 +176,7 @@ fn resolve_pick_target(
     workers_q: &Query<&LiveSessionWorker>,
     desks_q: &Query<&DeskSlot>,
     g_q: &Query<&GlobalTransform>,
-    t_q: &Query<&Transform, Without<HoverRing>>,
+    t_q: &Query<&Transform, (Without<HoverRing>, Without<SelectionRing>)>,
 ) -> Option<(Entity, PickTarget)> {
     let mut cur = start;
     for _ in 0..12 {
@@ -150,6 +219,27 @@ fn resolve_pick_target(
     None
 }
 
+fn collect_mesh_descendants(
+    root: Entity,
+    children_q: &Query<&Children>,
+    mesh_q: &Query<(Option<&Mesh3d>, Option<&MeshMaterial3d<StandardMaterial>>), Without<HoverOutlineShell>>,
+    out: &mut Vec<(Entity, Option<Handle<Mesh>>, Option<Handle<StandardMaterial>>)>,
+) {
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        if let Ok((m3, mat)) = mesh_q.get(e)
+            && m3.is_some()
+        {
+            out.push((e, m3.map(|m| m.0.clone()), mat.map(|mm| mm.0.clone())));
+        }
+        if let Ok(kids) = children_q.get(e) {
+            for k in kids.iter() {
+                stack.push(k);
+            }
+        }
+    }
+}
+
 fn sfx_for_prop(id: &str) -> SfxKind {
     match id {
         "cat" => SfxKind::Meow,
@@ -168,15 +258,20 @@ fn sfx_for_prop(id: &str) -> SfxKind {
 #[allow(clippy::too_many_arguments)]
 fn on_pointer_over(
     mut trigger: Trigger<Pointer<Over>>,
+    mut commands: Commands,
     ui_capture: Option<Res<UiInputCapture>>,
     mut place_card: Option<ResMut<PlaceCardState>>,
-    mut ring_q: Query<(&mut Transform, &mut Visibility), With<HoverRing>>,
+    mut mats: Option<ResMut<Assets<StandardMaterial>>>,
+    mut outline_mats: Option<ResMut<Assets<HoverOutlineMaterial>>>,
+    mut ring_q: Query<(&mut Transform, &mut Visibility), (With<HoverRing>, Without<SelectionRing>)>,
     parents_q: Query<&ChildOf>,
+    children_q: Query<&Children>,
     props_q: Query<&InteractiveProp>,
     workers_q: Query<&LiveSessionWorker>,
     desks_q: Query<&DeskSlot>,
+    mesh_q: Query<(Option<&Mesh3d>, Option<&MeshMaterial3d<StandardMaterial>>), Without<HoverOutlineShell>>,
     g_q: Query<&GlobalTransform>,
-    t_q: Query<&Transform, Without<HoverRing>>,
+    t_q: Query<&Transform, (Without<HoverRing>, Without<SelectionRing>)>,
 ) {
     if ui_capture.as_ref().is_some_and(|c| c.wants_pointer) {
         return;
@@ -194,37 +289,89 @@ fn on_pointer_over(
         return;
     };
     trigger.propagate(false);
-    let (pos, label) = match target {
-        PickTarget::Prop { label, pos, .. } => (pos, label.to_owned()),
+    let (is_person, pos, label) = match target {
+        PickTarget::Prop { label, pos, .. } => (false, pos, label.to_owned()),
         PickTarget::Worker { agent, name, pos, .. } => {
-            (pos, format!("{} · {}", agent.to_uppercase(), name))
+            (true, pos, format!("{} · {}", agent.to_uppercase(), name))
         }
-        PickTarget::Desk { index, pos } => (pos, format!("Desk #{}", index + 1)),
+        PickTarget::Desk { index, pos } => (false, pos, format!("Desk #{}", index + 1)),
     };
+
     for (mut tf, mut vis) in &mut ring_q {
-        tf.translation = Vec3::new(pos.x, 0.04, pos.z);
-        *vis = Visibility::Visible;
+        if is_person {
+            tf.translation = Vec3::new(pos.x, 0.025, pos.z);
+            *vis = Visibility::Visible;
+        } else {
+            *vis = Visibility::Hidden;
+        }
     }
+
     if let Some(pc) = place_card.as_deref_mut() {
         if pc.hovered_root != Some(root) {
             pc.hovered_parts.clear();
             pc.hovered_root = Some(root);
+            pc.clear_prop_outline(&mut commands, mats.as_deref_mut());
         }
         pc.hovered_parts.insert(hit_ent);
         pc.hovered_label = Some(label);
+
+        if !is_person && pc.outlined_root != Some(root) {
+            pc.outlined_root = Some(root);
+            let outline_h = match (pc.outline_material.clone(), outline_mats.as_deref_mut()) {
+                (Some(h), _) => Some(h),
+                (None, Some(om)) => {
+                    let h = om.add(HoverOutlineMaterial::default());
+                    pc.outline_material = Some(h.clone());
+                    Some(h)
+                }
+                _ => None,
+            };
+            let mut parts = Vec::new();
+            collect_mesh_descendants(root, &children_q, &mesh_q, &mut parts);
+            for (part_ent, mesh_opt, mat_opt) in parts {
+                if let (Some(mesh_h), Some(out_h)) = (mesh_opt, outline_h.clone()) {
+                    let shell_ent = commands
+                        .spawn((
+                            WorldEntity,
+                            HoverOutlineShell,
+                            Pickable::IGNORE,
+                            bevy::pbr::NotShadowCaster,
+                            Mesh3d(mesh_h),
+                            MeshMaterial3d(out_h),
+                            Transform::IDENTITY,
+                        ))
+                        .id();
+                    commands.entity(part_ent).add_child(shell_ent);
+                    pc.outline_shells.push(shell_ent);
+                }
+                if let (Some(orig_h), Some(mat_assets)) = (mat_opt, mats.as_deref_mut())
+                    && let Some(orig_mat) = mat_assets.get(&orig_h).cloned()
+                {
+                    let mut boosted = orig_mat;
+                    boosted.emissive += LinearRgba::new(0.45, 0.25, 0.05, 0.0);
+                    let boost_h = mat_assets.add(boosted);
+                    commands.entity(part_ent).insert(MeshMaterial3d(boost_h.clone()));
+                    pc.boosted_mats.push((part_ent, orig_h));
+                    pc.temp_boost_mats.push(boost_h);
+                }
+            }
+        }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn on_pointer_out(
     mut trigger: Trigger<Pointer<Out>>,
+    mut commands: Commands,
     mut place_card: Option<ResMut<PlaceCardState>>,
+    mut mats: Option<ResMut<Assets<StandardMaterial>>>,
     mut ring_q: Query<&mut Visibility, With<HoverRing>>,
     parents_q: Query<&ChildOf>,
     props_q: Query<&InteractiveProp>,
     workers_q: Query<&LiveSessionWorker>,
     desks_q: Query<&DeskSlot>,
     g_q: Query<&GlobalTransform>,
-    t_q: Query<&Transform, Without<HoverRing>>,
+    t_q: Query<&Transform, (Without<HoverRing>, Without<SelectionRing>)>,
 ) {
     let hit_ent = trigger.target();
     let Some((root, _)) = resolve_pick_target(
@@ -245,11 +392,11 @@ fn on_pointer_out(
         }
         pc.hovered_parts.remove(&hit_ent);
         if !pc.hovered_parts.is_empty() {
-            // Pointer moved to a sibling child mesh of the same interactive root: keep hover ring visible.
             return;
         }
         pc.hovered_root = None;
         pc.hovered_label = None;
+        pc.clear_prop_outline(&mut commands, mats.as_deref_mut());
     }
     for mut vis in &mut ring_q {
         *vis = Visibility::Hidden;
@@ -269,7 +416,7 @@ fn on_pointer_click(
     workers_q: Query<&LiveSessionWorker>,
     desks_q: Query<&DeskSlot>,
     g_q: Query<&GlobalTransform>,
-    t_q: Query<&Transform, Without<HoverRing>>,
+    t_q: Query<&Transform, (Without<HoverRing>, Without<SelectionRing>)>,
 ) {
     if ui_capture.as_ref().is_some_and(|c| c.wants_pointer) {
         return;
@@ -346,8 +493,45 @@ fn on_pointer_click(
     }
 }
 
-/// Registers global `bevy_picking` pointer observers (`Over`, `Out`, `Click`) for interactive
-/// desks, dynamic session workers, and office props.
+/// Pulses and tracks the flat cyan-green `SelectionRing` strictly beneath the selected person.
+pub fn animate_selection_ring_system(
+    time: Option<Res<Time>>,
+    place_card: Option<Res<PlaceCardState>>,
+    mut mats: Option<ResMut<Assets<StandardMaterial>>>,
+    workers_q: Query<(&LiveSessionWorker, &Transform), Without<SelectionRing>>,
+    mut sel_q: Query<(&SelectionRing, &mut Transform, &mut Visibility)>,
+) {
+    let selected_id = place_card
+        .as_deref()
+        .and_then(|pc| pc.selected_session_id.as_deref());
+    let target_pos = selected_id.and_then(|sid| {
+        workers_q
+            .iter()
+            .find(|(w, _)| w.session_id == sid)
+            .map(|(_, tf)| tf.translation)
+    });
+    let t = time.as_deref().map(Time::elapsed_secs).unwrap_or(0.0);
+    let pulse = 0.5 + 0.5 * (t * 4.2).sin();
+
+    for (ring, mut tf, mut vis) in &mut sel_q {
+        if let Some(pos) = target_pos {
+            tf.translation = Vec3::new(pos.x, 0.022, pos.z);
+            let s = 0.96 + pulse * 0.08;
+            tf.scale = Vec3::new(s, 1.0, s);
+            if *vis != Visibility::Visible {
+                *vis = Visibility::Visible;
+            }
+            if let Some(ref mut mat_assets) = mats
+                && let Some(m) = mat_assets.get_mut(&ring.mat)
+            {
+                m.base_color = Color::srgba(0.24, 0.86, 0.52, 0.55 + pulse * 0.35);
+            }
+        } else if *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
+        }
+    }
+}
+
 pub fn register_picking_observers(app: &mut App) {
     app.add_observer(on_pointer_over)
         .add_observer(on_pointer_out)
@@ -378,6 +562,8 @@ mod tests {
         app.insert_resource(PlaceCardState::default())
             .insert_resource(UiInputCapture::default())
             .insert_resource(SfxEngine::new(false))
+            .insert_resource(Assets::<StandardMaterial>::default())
+            .insert_resource(Assets::<HoverOutlineMaterial>::default())
             .add_event::<PropActivated>()
             .add_event::<WorkerSelected>();
         register_picking_observers(&mut app);
@@ -419,15 +605,27 @@ mod tests {
 
         let hit = HitData::new(Entity::PLACEHOLDER, 1.0, None, None);
 
-        // Hover over prop -> HoverRing becomes Visible at (3.0, 0.04, 4.0)
+        // Hover over prop -> HoverRing stays hidden (people-only!), hovered_label set
         app.world_mut().trigger_targets(
             Pointer::new(PointerId::Mouse, dummy_location(), prop_ent, Over { hit: hit.clone() }),
             prop_ent,
         );
         app.update();
+        assert_eq!(*app.world().get::<Visibility>(ring).unwrap(), Visibility::Hidden);
+        assert_eq!(
+            app.world().resource::<PlaceCardState>().hovered_label.as_deref(),
+            Some("Office Cat")
+        );
+
+        // Hover over worker -> flat HoverRing becomes Visible strictly at worker XZ
+        app.world_mut().trigger_targets(
+            Pointer::new(PointerId::Mouse, dummy_location(), worker_ent, Over { hit: hit.clone() }),
+            worker_ent,
+        );
+        app.update();
         assert_eq!(*app.world().get::<Visibility>(ring).unwrap(), Visibility::Visible);
         let ring_pos = app.world().get::<Transform>(ring).unwrap().translation;
-        assert!((ring_pos.x - 3.0).abs() < 1e-4 && (ring_pos.z - 4.0).abs() < 1e-4);
+        assert!((ring_pos.x - 1.5).abs() < 1e-4 && (ring_pos.z - 2.5).abs() < 1e-4);
 
         // Click prop -> PlaceCardState updated + PropActivated emitted
         app.world_mut().trigger_targets(
@@ -438,7 +636,7 @@ mod tests {
                 Click {
                     button: PointerButton::Primary,
                     hit: hit.clone(),
-                    duration: std::time::Duration::from_millis(50),
+                    duration: std::time::Duration::from_millis(40),
                 },
             ),
             prop_ent,
@@ -452,8 +650,7 @@ mod tests {
             app.world().resource::<PlaceCardState>().active_prop_label.as_deref(),
             Some("Office Cat")
         );
-        let prop_events = app.world().resource::<Events<PropActivated>>();
-        assert_eq!(prop_events.len(), 1);
+        assert_eq!(app.world().resource::<Events<PropActivated>>().len(), 1);
 
         // Click worker -> PlaceCardState.selected_session_id set + WorkerSelected emitted
         app.world_mut().trigger_targets(
@@ -464,7 +661,7 @@ mod tests {
                 Click {
                     button: PointerButton::Primary,
                     hit: hit.clone(),
-                    duration: std::time::Duration::from_millis(50),
+                    duration: std::time::Duration::from_millis(40),
                 },
             ),
             worker_ent,
@@ -474,13 +671,12 @@ mod tests {
             app.world().resource::<PlaceCardState>().selected_session_id.as_deref(),
             Some("sess-pick-1")
         );
-        let worker_events = app.world().resource::<Events<WorkerSelected>>();
-        assert_eq!(worker_events.len(), 1);
+        assert_eq!(app.world().resource::<Events<WorkerSelected>>().len(), 1);
 
         // Pointer out -> HoverRing hides
         app.world_mut().trigger_targets(
-            Pointer::new(PointerId::Mouse, dummy_location(), prop_ent, Out { hit }),
-            prop_ent,
+            Pointer::new(PointerId::Mouse, dummy_location(), worker_ent, Out { hit }),
+            worker_ent,
         );
         app.update();
         assert_eq!(*app.world().get::<Visibility>(ring).unwrap(), Visibility::Hidden);
@@ -494,11 +690,11 @@ mod tests {
             .insert_resource(SfxEngine::new(false))
             .insert_resource(Assets::<Mesh>::default())
             .insert_resource(Assets::<StandardMaterial>::default())
+            .insert_resource(Assets::<HoverOutlineMaterial>::default())
             .add_event::<PropActivated>()
             .add_event::<WorkerSelected>();
         register_picking_observers(&mut app);
 
-        // Spawn HoverRing via spawn_hover_ring and verify Pickable::IGNORE is attached.
         app.world_mut().resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
             world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
                 let mut pal = WorldPalette::new(&mut meshes);
@@ -539,7 +735,6 @@ mod tests {
 
         let hit = HitData::new(Entity::PLACEHOLDER, 1.0, None, None);
 
-        // Clicking child_a must NOT propagate to worker_root and duplicate WorkerSelected.
         app.world_mut().trigger_targets(
             Pointer::new(
                 PointerId::Mouse,
@@ -554,13 +749,8 @@ mod tests {
             child_a,
         );
         app.update();
-        assert_eq!(
-            app.world().resource::<Events<WorkerSelected>>().len(),
-            1,
-            "clicking a child mesh must emit exactly ONE WorkerSelected event"
-        );
+        assert_eq!(app.world().resource::<Events<WorkerSelected>>().len(), 1);
 
-        // Hover child_a -> hover child_b -> out of child_a must keep HoverRing visible & label intact.
         app.world_mut().trigger_targets(
             Pointer::new(PointerId::Mouse, dummy_location(), child_a, Over { hit: hit.clone() }),
             child_a,
@@ -574,17 +764,9 @@ mod tests {
             child_a,
         );
         app.update();
-        assert_eq!(
-            *app.world().get::<Visibility>(ring).unwrap(),
-            Visibility::Visible,
-            "HoverRing must remain Visible when moving between sibling child meshes"
-        );
-        assert!(
-            app.world().resource::<PlaceCardState>().hovered_label.is_some(),
-            "hovered_label must remain set while sibling child_b is still hovered"
-        );
+        assert_eq!(*app.world().get::<Visibility>(ring).unwrap(), Visibility::Visible);
+        assert!(app.world().resource::<PlaceCardState>().hovered_label.is_some());
 
-        // Out of child_b clears hover completely.
         app.world_mut().trigger_targets(
             Pointer::new(PointerId::Mouse, dummy_location(), child_b, Out { hit }),
             child_b,
@@ -592,5 +774,66 @@ mod tests {
         app.update();
         assert_eq!(*app.world().get::<Visibility>(ring).unwrap(), Visibility::Hidden);
         assert!(app.world().resource::<PlaceCardState>().hovered_label.is_none());
+    }
+
+    #[test]
+    fn rapid_hover_across_multi_mesh_props_restores_materials_and_despawns_outline_shells() {
+        let mut app = App::new();
+        app.insert_resource(PlaceCardState::default())
+            .insert_resource(UiInputCapture::default())
+            .insert_resource(SfxEngine::new(false))
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<StandardMaterial>::default())
+            .insert_resource(Assets::<HoverOutlineMaterial>::default())
+            .add_event::<PropActivated>()
+            .add_event::<WorkerSelected>();
+        register_picking_observers(&mut app);
+
+        let orig_mat_a = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+        let orig_mat_b = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+        let prop_a = app.world_mut().spawn((
+            InteractiveProp::new("coffee", "pantry", "Coffee Bar"),
+            Mesh3d(Handle::default()),
+            MeshMaterial3d(orig_mat_a.clone()),
+            Transform::IDENTITY,
+            GlobalTransform::IDENTITY,
+        )).id();
+        let prop_b = app.world_mut().spawn((
+            InteractiveProp::new("printer", "lobby", "Printer"),
+            Mesh3d(Handle::default()),
+            MeshMaterial3d(orig_mat_b.clone()),
+            Transform::IDENTITY,
+            GlobalTransform::IDENTITY,
+        )).id();
+        app.world_mut().flush();
+
+        let hit = HitData::new(Entity::PLACEHOLDER, 1.0, None, None);
+        app.world_mut().trigger_targets(
+            Pointer::new(PointerId::Mouse, dummy_location(), prop_a, Over { hit: hit.clone() }),
+            prop_a,
+        );
+        app.update();
+        assert_eq!(app.world_mut().query::<&HoverOutlineShell>().iter(app.world()).count(), 1);
+        assert_ne!(app.world().get::<MeshMaterial3d<StandardMaterial>>(prop_a).unwrap().0, orig_mat_a);
+
+        // Rapidly switch hover to prop_b without receiving Out on prop_a first
+        app.world_mut().trigger_targets(
+            Pointer::new(PointerId::Mouse, dummy_location(), prop_b, Over { hit: hit.clone() }),
+            prop_b,
+        );
+        app.update();
+        assert_eq!(app.world().get::<MeshMaterial3d<StandardMaterial>>(prop_a).unwrap().0, orig_mat_a);
+        assert_ne!(app.world().get::<MeshMaterial3d<StandardMaterial>>(prop_b).unwrap().0, orig_mat_b);
+        assert_eq!(app.world_mut().query::<&HoverOutlineShell>().iter(app.world()).count(), 1);
+
+        // Pointer out on prop_b restores prop_b & leaves 0 outline shells and 0 temp materials
+        app.world_mut().trigger_targets(
+            Pointer::new(PointerId::Mouse, dummy_location(), prop_b, Out { hit }),
+            prop_b,
+        );
+        app.update();
+        assert_eq!(app.world().get::<MeshMaterial3d<StandardMaterial>>(prop_b).unwrap().0, orig_mat_b);
+        assert_eq!(app.world_mut().query::<&HoverOutlineShell>().iter(app.world()).count(), 0);
+        assert_eq!(app.world().resource::<Assets<StandardMaterial>>().len(), 2);
     }
 }

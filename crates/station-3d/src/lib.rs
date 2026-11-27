@@ -25,6 +25,7 @@ pub mod props_detail;
 pub mod quality;
 pub mod replay;
 pub mod rooms;
+pub mod shaders;
 pub mod street;
 
 use bevy::prelude::*;
@@ -75,6 +76,9 @@ pub use quality::{
     QualityTier,
 };
 pub use rooms::WindowBlind;
+pub use shaders::{
+    CupSteamMaterial, HoverOutlineMaterial, OfficeShadersPlugin, ShopGlowExt, ShopInteriorMaterial,
+};
 use station_canvas2d::{BrandRegistry, FontEngine};
 use std::path::{Path, PathBuf};
 
@@ -145,6 +149,7 @@ fn register_office_runtime(
         .insert_resource(replay::ReplayState::default())
         .insert_resource(audio::SfxEngine::new(true))
         .insert_resource(interact::PlaceCardState::default())
+        .add_plugins(shaders::OfficeShadersPlugin)
         .insert_resource(furniture::RocketLaunchQueue::default())
         .insert_resource(furniture::ServerRackTelemetry::default())
         .insert_resource(props_detail::PropsLiveTelemetry::default())
@@ -166,7 +171,6 @@ fn register_office_runtime(
             (
                 quality::sync_quality_system.before(lights::LightingSyncSet),
                 lights::sync_lighting_system.in_set(lights::LightingSyncSet),
-                lights::update_room_lamps_system.after(lights::LightingSyncSet),
                 desks::animate_desks_system,
                 furniture::animate_furniture_system,
                 props::animate_props_system.before(lights::LightingSyncSet),
@@ -184,6 +188,13 @@ fn register_office_runtime(
                 people::update_team_lines_system.after(people::step_nav_walkers_system),
                 people::animate_sleep_z_system,
                 backdrops::animate_backdrop_traffic_system,
+            ),
+        )
+        .add_systems(
+            Update,
+            (
+                lights::update_room_lamps_system.after(lights::LightingSyncSet),
+                interact::animate_selection_ring_system.after(people::animate_chibis_system),
             ),
         )
         .add_systems(
@@ -367,6 +378,7 @@ pub fn unload_full_office_world(
     commands.insert_resource(cast::OfficeGamesState::default());
     commands.insert_resource(cast::MealsBreaksState::default());
     commands.insert_resource(cast::StreetOutingsState::default());
+    commands.insert_resource(interact::PlaceCardState::default());
     life_systems::reset_life_resources(commands);
 }
 
