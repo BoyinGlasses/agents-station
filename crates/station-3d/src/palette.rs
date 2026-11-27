@@ -32,6 +32,8 @@ pub struct WorldPalette {
     pub unit_rug_rounded: Handle<Mesh>,
     pub nap_blanket_mesh: Handle<Mesh>,
     pub bag_handle_mesh: Handle<Mesh>,
+    pub lamp_shade_mesh: Handle<Mesh>,
+    pub globe_meridian_mesh: Handle<Mesh>,
     pub trophy_meshes: [Handle<Mesh>; 5],
     materials: HashMap<MaterialKey, Handle<StandardMaterial>>,
     owned_meshes: Vec<Handle<Mesh>>,
@@ -148,6 +150,14 @@ impl WorldPalette {
             unit_rug_rounded: meshes.add(rug_mesh(1.0, 1.0, 0.08, 1.0)),
             nap_blanket_mesh: meshes.add(crate::desks::build_nap_blanket_mesh(20, 26)),
             bag_handle_mesh: meshes.add(crate::chibi_meshes::torus_arc(0.04, 0.011, 6, 12, std::f32::consts::PI)),
+            lamp_shade_mesh: meshes.add(open_tapered_cylinder_mesh(0.36, 0.20, 0.38, 24)),
+            globe_meridian_mesh: meshes.add(crate::chibi_meshes::torus_arc(
+                0.50,
+                0.022,
+                8,
+                40,
+                std::f32::consts::PI * 1.15,
+            )),
             trophy_meshes: {
                 use crate::life_systems::workflow_life::{TrophyShape, build_trophy_mesh};
                 [
@@ -478,6 +488,18 @@ impl WorldPalette {
         self.owned_images.retain(|h| h.id() != old_id);
     }
 
+    /// Removes a single previously owned `StandardMaterial` from BOTH `Assets<StandardMaterial>`
+    /// and `self.owned_materials` so transient particle materials never accumulate in RAM.
+    pub fn remove_owned_material(
+        &mut self,
+        materials: &mut Assets<StandardMaterial>,
+        old: &Handle<StandardMaterial>,
+    ) {
+        let old_id = old.id();
+        materials.remove(old_id);
+        self.owned_materials.retain(|h| h.id() != old_id);
+    }
+
     pub fn textured_unlit(
         &mut self,
         images: &mut Assets<Image>,
@@ -778,6 +800,8 @@ impl WorldPalette {
             &self.unit_rug_rounded,
             &self.nap_blanket_mesh,
             &self.bag_handle_mesh,
+            &self.lamp_shade_mesh,
+            &self.globe_meridian_mesh,
             &self.trophy_meshes[0],
             &self.trophy_meshes[1],
             &self.trophy_meshes[2],
@@ -1181,6 +1205,54 @@ pub fn annulus_ring_mesh(r_in: f32, r_out: f32, segs: usize) -> Mesh {
         } else {
             indices.extend_from_slice(&[i0, i1, o0, o0, i1, o1]);
         }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// Builds an open-ended tapered cylinder wall mesh (`openEnded: true`) centered at origin along `Y`,
+/// shared cleanly between `FloorLamp` shades (`0.36 -> 0.20`) and open waste `Bins`.
+pub fn open_tapered_cylinder_mesh(
+    r_bottom: f32,
+    r_top: f32,
+    h: f32,
+    segs: usize,
+) -> Mesh {
+    let segs = segs.max(8);
+    let hh = h * 0.5;
+    let slope_y = (r_bottom - r_top) / h.max(1e-4);
+    let mut positions = Vec::with_capacity((segs + 1) * 2);
+    let mut normals = Vec::with_capacity((segs + 1) * 2);
+    let mut uvs = Vec::with_capacity((segs + 1) * 2);
+    let mut indices = Vec::with_capacity(segs * 6);
+
+    for i in 0..=segs {
+        let u = i as f32 / segs as f32;
+        let a = u * std::f32::consts::TAU;
+        let (sa, ca) = a.sin_cos();
+        let n = Vec3::new(ca, slope_y, sa).normalize_or(Vec3::X).to_array();
+        positions.push([ca * r_bottom, -hh, sa * r_bottom]);
+        normals.push(n);
+        uvs.push([u, 1.0]);
+
+        positions.push([ca * r_top, hh, sa * r_top]);
+        normals.push(n);
+        uvs.push([u, 0.0]);
+    }
+    for i in 0..segs {
+        let b0 = (i * 2) as u32;
+        let t0 = b0 + 1;
+        let b1 = b0 + 2;
+        let t1 = b0 + 3;
+        indices.extend_from_slice(&[b0, b1, t0, b1, t1, t0]);
     }
 
     let mut mesh = Mesh::new(
