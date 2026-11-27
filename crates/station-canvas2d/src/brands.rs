@@ -82,6 +82,45 @@ impl BrandRegistry {
             .with_context(|| format!("read {}", path.display()))?;
         serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
     }
+
+    /// Rasterizes a ride-hailing decal SVG (`"grab"` -> `grab.svg`, `"xanh-sm"` -> `xanh-sm.svg`).
+    pub fn load_vehicle_decal(&mut self, brand: &str, w: u32, h: u32) -> Result<RgbaSurface> {
+        let file = match brand.to_ascii_lowercase().as_str() {
+            "grab" | "grab-food" | "grabfood" => "grab.svg",
+            "xanh" | "xanh-sm" | "xanhsm" | "xsm" => "xanh-sm.svg",
+            other => bail!("unknown vehicle decal brand: {other}"),
+        };
+        self.load_brand_rgba(file, w, h)
+    }
+
+    /// Packs a single 512×256 decal atlas (`xanh-sm` doors `[0,0,256,128]`, `xanh-sm` jacket `[256,0,256,128]`,
+    /// `grab` jacket `[0,128,256,128]`, `grab` top-box `[256,128,256,128]`) matching `street-life.js:204-225`.
+    pub fn load_vehicle_decal_sheet(&mut self) -> RgbaSurface {
+        use crate::canvas::{Canvas2d, hex};
+        let mut c = Canvas2d::new(512, 256);
+        let slots: [(&str, f32, f32, &str, u32, u32); 4] = [
+            ("#22B8BE", 0.0, 0.0, "xanh-sm", 216, 92),
+            ("#1FA9AF", 256.0, 0.0, "xanh-sm", 220, 96),
+            ("#00B14F", 0.0, 128.0, "grab", 230, 106),
+            ("#00B14F", 256.0, 128.0, "grab", 206, 92),
+        ];
+        for (bg, sx, sy, brand, mw, mh) in slots {
+            c.fill_rect(sx, sy, 256.0, 128.0, hex(bg));
+            if let Ok(mut surf) = self.load_vehicle_decal(brand, mw, mh) {
+                for px in surf.rgba.chunks_exact_mut(4) {
+                    if px[3] > 20 {
+                        px[0] = 255;
+                        px[1] = 255;
+                        px[2] = 255;
+                    }
+                }
+                let dx = sx as i32 + (256 - surf.width as i32) / 2;
+                let dy = sy as i32 + (128 - surf.height as i32) / 2;
+                c.blit_rgba(&surf, dx, dy, surf.width, surf.height);
+            }
+        }
+        c.into_surface()
+    }
 }
 
 fn rasterize_svg(path: &std::path::Path, max_w: u32, max_h: u32) -> Result<RgbaSurface> {
@@ -172,5 +211,11 @@ mod tests {
 
         let cars = reg.load_vehicle_catalog().unwrap();
         assert!(cars.is_object() || cars.is_array());
+
+        let grab = reg.load_vehicle_decal("grab", 128, 64).unwrap();
+        let xsm = reg.load_vehicle_decal("xanh-sm", 128, 64).unwrap();
+        assert!(grab.width > 0 && xsm.width > 0);
+        let sheet = reg.load_vehicle_decal_sheet();
+        assert_eq!((sheet.width, sheet.height), (512, 256));
     }
 }

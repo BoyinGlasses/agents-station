@@ -878,7 +878,19 @@ pub fn spawn_city_backdrop_with_quality(
         xs: grid.xs.clone(),
         zs: grid.zs.clone(),
     });
-    traffic::spawn_street_traffic(commands, meshes, materials, ba, &grid, signs_mat.clone(), temp_c);
+    traffic::spawn_street_traffic_with_quality(
+        commands,
+        meshes,
+        materials,
+        images,
+        ba,
+        brands,
+        &grid,
+        signs_mat.clone(),
+        temp_c,
+        quality,
+        night,
+    );
     let mut finder = SpotFinder::new(
         grid.office_mid,
         grid.parks.clone(),
