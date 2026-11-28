@@ -17,9 +17,24 @@ pub const PORTRAIT_HEADSHOT_SIZE: u32 = 96;
 pub const PORTRAIT_CARD_SIZE: (u32, u32) = (360, 260);
 const PORTRAIT_STAGE_POS: Vec3 = Vec3::new(0.0, 220.0, 0.0);
 
-/// Seven soft pastel portrait backgrounds (`chat-avatars.js:12`).
+/// Seven saturated 2-stop vertical gradient portrait pairs (`chat-avatars.js:12`).
+pub const PORTRAIT_GRADIENT_BG: [(&str, &str); 7] = [
+    ("#BFD8FF", "#5E9BF0"),
+    ("#FFD2B0", "#EE8A52"),
+    ("#C6EDCF", "#5DB477"),
+    ("#E9CDF5", "#A66BCB"),
+    ("#FFEBA8", "#E0AE2A"),
+    ("#C3E6EA", "#4E9CA8"),
+    ("#FFC9D3", "#E26A86"),
+];
+
+pub fn portrait_gradient_pair(idx: usize) -> (&'static str, &'static str) {
+    PORTRAIT_GRADIENT_BG[idx % PORTRAIT_GRADIENT_BG.len()]
+}
+
+/// Seven soft pastel portrait backgrounds (top stops of `PORTRAIT_GRADIENT_BG`).
 pub const PORTRAIT_PASTEL_BG: [&str; 7] = [
-    "#D8EAF6", "#F7DCE4", "#E2ECD6", "#F7E5CA", "#E7DDF4", "#D6EFEA", "#F6DFE0",
+    "#BFD8FF", "#FFD2B0", "#C6EDCF", "#E9CDF5", "#FFEBA8", "#C3E6EA", "#FFC9D3",
 ];
 
 pub fn portrait_pastel_bg(idx: usize) -> &'static str {
@@ -187,8 +202,10 @@ pub fn step_portrait_studio_system(
     mut commands: Commands,
     mut studio: ResMut<PortraitStudio>,
     chibi_cache: Option<Res<ChibiMeshCache>>,
+    ibl: Option<Res<crate::ibl::OfficeIbl>>,
     mut palette: Option<ResMut<WorldPalette>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut images: Option<ResMut<Assets<Image>>>,
 ) {
     if let Some(active) = studio.active.as_mut() {
         if active.frames_left > 0 {
@@ -277,8 +294,47 @@ pub fn step_portrait_studio_system(
             stage_roots.push(rig);
 
             let top_y = d.head_y + d.r * d.sy * 1.18;
-            let focus_y = top_y - (top_y * 0.64) * 0.45;
-            let (r, g, b) = parse_hex_rgb(bg_hex);
+            let h_fit = top_y * 0.64;
+            let focus_y = top_y - h_fit * 0.47;
+            let fov = 24.0_f32.to_radians();
+            let dist = (h_fit * 1.05) / (2.0 * (fov * 0.5).tan());
+            let bg_idx = PORTRAIT_PASTEL_BG
+                .iter()
+                .position(|&h| h == bg_hex)
+                .unwrap_or(0);
+            let (top_hex, bot_hex) = portrait_gradient_pair(bg_idx);
+            let (r, g, b) = parse_hex_rgb(top_hex);
+            // Spawn 2-stop vertical gradient backdrop behind headshot (`chat-avatars.js:37-38`)
+            if let Some(imgs) = images.as_deref_mut() {
+                let mut c = station_canvas2d::Canvas2d::new(16, 96);
+                c.linear_gradient_rect(
+                    0.0,
+                    0.0,
+                    16.0,
+                    96.0,
+                    (0.0, 0.0),
+                    (0.0, 96.0),
+                    &[
+                        (0.0, station_canvas2d::hex(top_hex)),
+                        (1.0, station_canvas2d::hex(bot_hex)),
+                    ],
+                );
+                let bg_mat = pal.textured_unlit(imgs, mats, c.into_surface());
+                let bg_ent = commands
+                    .spawn((
+                        PortraitStageEntity,
+                        RenderLayers::layer(PORTRAIT_RENDER_LAYER),
+                        Mesh3d(pal.unit_plane.clone()),
+                        MeshMaterial3d(bg_mat),
+                        Transform::from_translation(
+                            PORTRAIT_STAGE_POS + Vec3::new(0.0, focus_y, -1.6),
+                        )
+                        .with_scale(Vec3::new(3.2, 3.2, 1.0)),
+                        bevy::pbr::NotShadowCaster,
+                    ))
+                    .id();
+                stage_roots.push(bg_ent);
+            }
             let cam = commands
                 .spawn((
                     PortraitStageEntity,
@@ -293,7 +349,7 @@ pub fn step_portrait_studio_system(
                     },
                     Camera3d::default(),
                     Projection::Perspective(PerspectiveProjection {
-                        fov: 24.0_f32.to_radians(),
+                        fov,
                         aspect_ratio: 1.0,
                         near: 0.05,
                         far: 30.0,
@@ -302,11 +358,19 @@ pub fn step_portrait_studio_system(
                     Tonemapping::AcesFitted,
                     Exposure { ev100: DAY_EV100 },
                     Transform::from_translation(
-                        PORTRAIT_STAGE_POS + Vec3::new(0.0, focus_y + 0.04, 2.25),
+                        PORTRAIT_STAGE_POS + Vec3::new(0.0, focus_y + h_fit * 0.06, dist),
                     )
                     .looking_at(PORTRAIT_STAGE_POS + Vec3::new(0.0, focus_y, 0.0), Vec3::Y),
                 ))
                 .id();
+            if let Some(office_ibl) = ibl.as_deref() {
+                commands.entity(cam).insert(EnvironmentMapLight {
+                    diffuse_map: office_ibl.day_diffuse.clone(),
+                    specular_map: office_ibl.day_specular.clone(),
+                    intensity: crate::lights::DAY_IBL_INTENSITY,
+                    ..default()
+                });
+            }
             stage_roots.push(cam);
             PortraitJobKind::Headshot(key)
         }
@@ -355,9 +419,40 @@ pub fn step_portrait_studio_system(
             stage_roots.push(rig_mai);
             stage_roots.push(rig_long);
 
+            // 0.3m soft ground shadow discs under each chibi (`portraits.js:22-28`)
+            let shadow_m = pal.add_owned_material(
+                mats,
+                StandardMaterial {
+                    base_color: Color::srgba(0.0, 0.0, 0.0, 0.16),
+                    unlit: true,
+                    alpha_mode: AlphaMode::Blend,
+                    ..default()
+                },
+            );
+            for sx in [-spread, spread] {
+                let disc = commands
+                    .spawn((
+                        PortraitStageEntity,
+                        RenderLayers::layer(PORTRAIT_RENDER_LAYER),
+                        Mesh3d(pal.unit_cyl.clone()),
+                        MeshMaterial3d(shadow_m.clone()),
+                        Transform::from_translation(PORTRAIT_STAGE_POS + Vec3::new(sx, 0.002, 0.0))
+                            .with_scale(Vec3::new(0.60, 0.002, 0.60)),
+                        bevy::pbr::NotShadowCaster,
+                    ))
+                    .id();
+                stage_roots.push(disc);
+            }
+
+            // Box3 auto-fit framing (`portraits.js:31-35`) + transparent alpha=0 clear
             let d = ChibiDims::for_look(look);
-            let mid_y = (d.head_y + d.r) * 0.52;
-            let dist = if look == ChibiLook::Toy { 3.3 } else { 3.0 };
+            let size_y = d.head_y + d.r * d.sy * 1.15;
+            let size_x = (spread + d.r * d.sx * 1.1) * 2.0;
+            let mid_y = size_y * 0.5;
+            let aspect = PORTRAIT_CARD_SIZE.0 as f32 / PORTRAIT_CARD_SIZE.1 as f32;
+            let fov = 26.0_f32.to_radians();
+            let fit = (size_y * 1.12).max((size_x * 1.15) / aspect);
+            let dist = fit / (2.0 * (fov * 0.5).tan());
             let cam = commands
                 .spawn((
                     PortraitStageEntity,
@@ -366,14 +461,14 @@ pub fn step_portrait_studio_system(
                     Camera {
                         hdr: true,
                         order: -10,
-                        clear_color: ClearColorConfig::Custom(Color::srgba(0.08, 0.10, 0.14, 1.0)),
+                        clear_color: ClearColorConfig::Custom(Color::srgba(0.0, 0.0, 0.0, 0.0)),
                         target: RenderTarget::Image(handle.into()),
                         ..default()
                     },
                     Camera3d::default(),
                     Projection::Perspective(PerspectiveProjection {
-                        fov: 26.0_f32.to_radians(),
-                        aspect_ratio: PORTRAIT_CARD_SIZE.0 as f32 / PORTRAIT_CARD_SIZE.1 as f32,
+                        fov,
+                        aspect_ratio: aspect,
                         near: 0.05,
                         far: 30.0,
                     }),
@@ -381,11 +476,22 @@ pub fn step_portrait_studio_system(
                     Tonemapping::AcesFitted,
                     Exposure { ev100: DAY_EV100 },
                     Transform::from_translation(
-                        PORTRAIT_STAGE_POS + Vec3::new(0.0, mid_y + 0.18, dist),
+                        PORTRAIT_STAGE_POS + Vec3::new(0.0, mid_y + size_y * 0.12, dist),
                     )
-                    .looking_at(PORTRAIT_STAGE_POS + Vec3::new(0.0, mid_y, 0.0), Vec3::Y),
+                    .looking_at(
+                        PORTRAIT_STAGE_POS + Vec3::new(0.0, mid_y + size_y * 0.02, 0.0),
+                        Vec3::Y,
+                    ),
                 ))
                 .id();
+            if let Some(office_ibl) = ibl.as_deref() {
+                commands.entity(cam).insert(EnvironmentMapLight {
+                    diffuse_map: office_ibl.day_diffuse.clone(),
+                    specular_map: office_ibl.day_specular.clone(),
+                    intensity: crate::lights::DAY_IBL_INTENSITY,
+                    ..default()
+                });
+            }
             stage_roots.push(cam);
             PortraitJobKind::DuoCard(look)
         }
@@ -484,5 +590,47 @@ mod tests {
             .iter(app.world())
             .count();
         assert_eq!(after_count, 0, "stage entities must despawn after capture");
+    }
+
+    #[test]
+    fn duo_cards_clear_transparent_and_headshots_use_vertical_gradients() {
+        let (top, bot) = portrait_gradient_pair(0);
+        assert_eq!((top, bot), ("#BFD8FF", "#5E9BF0"));
+        assert_ne!(top, bot);
+
+        let mut app = App::new();
+        let mut imgs = Assets::<Image>::default();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut mats = Assets::<StandardMaterial>::default();
+        let pal = WorldPalette::new(&mut meshes);
+        let cache = ChibiMeshCache::build(&mut meshes, &mut mats, &mut imgs);
+
+        let mut studio = PortraitStudio::default();
+        studio.queue_duo_cards(&mut imgs);
+
+        app.insert_resource(imgs)
+            .insert_resource(meshes)
+            .insert_resource(mats)
+            .insert_resource(pal)
+            .insert_resource(cache)
+            .insert_resource(studio)
+            .add_systems(Update, step_portrait_studio_system);
+
+        app.update();
+        let cam = app
+            .world_mut()
+            .query_filtered::<&Camera, With<PortraitCamera>>()
+            .single(app.world())
+            .expect("DuoCard PortraitCamera must spawn");
+        match cam.clear_color {
+            ClearColorConfig::Custom(c) => {
+                assert!(
+                    c.alpha() <= 0.01,
+                    "DuoCard PortraitCamera must clear transparent (alpha=0), got {:?}",
+                    c
+                );
+            }
+            other => panic!("expected transparent Custom clear color, got {other:?}"),
+        }
     }
 }
