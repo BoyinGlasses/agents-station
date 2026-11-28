@@ -160,6 +160,13 @@ pub struct VaultEntry {
     pub scanned: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct VaultSearchHit<'a> {
+    pub entry: &'a VaultEntry,
+    pub snip: Option<String>,
+    pub snip_by: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct VaultFile {
     entries: HashMap<String, VaultEntry>,
@@ -435,16 +442,6 @@ impl VaultStore {
             let drain = entry.prompts.len() - 200;
             entry.prompts.drain(..drain);
         }
-        if self.data.entries.len() > MAX_VAULT_ENTRIES
-            && let Some(oldest) = self
-                .data
-                .entries
-                .iter()
-                .min_by_key(|(_, e)| e.updated_at)
-                .map(|(k, _)| k.clone())
-        {
-            self.data.entries.remove(&oldest);
-        }
     }
 
     /// Scans `claude_dir/projects/**/*.jsonl`, strips `<system-reminder>` blocks,
@@ -568,22 +565,7 @@ impl VaultStore {
             kept += 1;
         }
 
-        while self.data.entries.len() > MAX_VAULT_ENTRIES {
-            let Some(oldest) = self
-                .data
-                .entries
-                .iter()
-                .min_by_key(|(_, e)| e.updated_at)
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
-            self.data.entries.remove(&oldest);
-            if let Some(p) = self.archive_path(&oldest) {
-                let _ = std::fs::remove_file(p);
-            }
-        }
-
+        // Unlimited archive retention (matching Oracle vault.mjs — never delete old archived sessions).
         let mut marked_gone = false;
         for entry in self.data.entries.values_mut() {
             if entry.scanned && !seen.contains(&entry.sid) && entry.gone == 0 {
@@ -650,33 +632,78 @@ impl VaultStore {
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<&VaultEntry> {
+        self.search_with_snippets(query, limit)
+            .into_iter()
+            .map(|h| h.entry)
+            .collect()
+    }
+
+    pub fn search_with_snippets(&self, query: &str, limit: usize) -> Vec<VaultSearchHit<'_>> {
         let folded_query = fold(query);
         let words: Vec<&str> = folded_query.split_whitespace().collect();
-        let mut list: Vec<&VaultEntry> = self
-            .data
-            .entries
-            .values()
-            .filter(|e| {
-                if words.is_empty() {
-                    return true;
+        let mut entries: Vec<&VaultEntry> = self.data.entries.values().collect();
+        entries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        let mut hits = Vec::new();
+        for e in entries {
+            if words.is_empty() {
+                hits.push(VaultSearchHit {
+                    entry: e,
+                    snip: None,
+                    snip_by: None,
+                });
+                if hits.len() >= limit {
+                    break;
                 }
-                let mut hay = String::new();
-                hay.push_str(&e.title);
-                hay.push(' ');
-                hay.push_str(&e.cwd);
-                hay.push(' ');
-                hay.push_str(&e.first);
-                for p in &e.prompts {
-                    hay.push('\n');
-                    hay.push_str(&p.t);
+                continue;
+            }
+            let mut hay = String::new();
+            hay.push_str(&e.title);
+            hay.push(' ');
+            hay.push_str(&e.cwd);
+            hay.push(' ');
+            hay.push_str(&e.first);
+            for p in &e.prompts {
+                hay.push('\n');
+                hay.push_str(&p.t);
+            }
+            let folded = fold(&hay);
+            if words.iter().all(|w| folded.contains(w)) {
+                let matched_prompt = e
+                    .prompts
+                    .iter()
+                    .find(|p| {
+                        let fp = fold(&p.t);
+                        words.iter().all(|w| fp.contains(w))
+                    })
+                    .map(|p| clip_chars(&p.t, 160));
+                hits.push(VaultSearchHit {
+                    entry: e,
+                    snip: matched_prompt.clone(),
+                    snip_by: matched_prompt.map(|_| "u".to_owned()),
+                });
+                if hits.len() >= limit {
+                    break;
                 }
-                let folded = fold(&hay);
-                words.iter().all(|w| folded.contains(w))
-            })
-            .collect();
-        list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        list.truncate(limit);
-        list
+                continue;
+            }
+            // Fall back to searching full archived transcript (including assistant replies).
+            if let Some(tr) = self.get_transcript(&e.sid)
+                && let Some(msg) = tr.msgs.iter().find(|m| {
+                    let fm = fold(&m.t);
+                    words.iter().all(|w| fm.contains(w))
+                })
+            {
+                hits.push(VaultSearchHit {
+                    entry: e,
+                    snip: Some(clip_chars(&msg.t, 160)),
+                    snip_by: Some(msg.r.clone()),
+                });
+                if hits.len() >= limit {
+                    break;
+                }
+            }
+        }
+        hits
     }
 
     pub fn stats(&self) -> Value {
@@ -866,8 +893,8 @@ mod tests {
         .unwrap();
         assert_eq!(vault.scan_claude_projects(&claude_dir), 1);
         assert!(
-            vault.data.entries.len() <= MAX_VAULT_ENTRIES,
-            "vault entries grew past cap: {}",
+            vault.data.entries.len() > MAX_VAULT_ENTRIES,
+            "vault retains sessions beyond legacy 500 cap: {}",
             vault.data.entries.len()
         );
     }
@@ -906,5 +933,46 @@ mod tests {
         assert_eq!(tr.msgs.len(), 2, "expected both user and assistant messages, got {:?}", tr.msgs);
         assert!(!tr.msgs[0].t.contains("secret123"));
         assert_eq!(tr.msgs[1].t, "Confirmed header check");
+    }
+
+    #[test]
+    fn vault_retains_over_500_sessions_and_searches_assistant_snippets() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let claude_dir = dir.path().join("claude");
+        let proj = claude_dir.join("projects").join("p");
+        std::fs::create_dir_all(&proj).unwrap();
+
+        let mut vault = VaultStore::load(&data_dir);
+        for i in 0..505usize {
+            vault.record_prompt(
+                &format!("sess-{i:04}"),
+                "claude",
+                "title",
+                "/repo",
+                "prompt",
+                0,
+                1000 + i as u64,
+            );
+        }
+        std::fs::write(
+            proj.join("sess-asst-1.jsonl"),
+            [
+                r#"{"type":"user","cwd":"/repo","timestamp":"2026-11-28T01:00:00Z","message":{"content":"Check shader"}}"#,
+                r#"{"type":"assistant","timestamp":"2026-11-28T01:00:02Z","message":{"content":[{"type":"text","text":"Fixed Charlie velvet sheen BRDF in palette.rs"}]}}"#,
+            ]
+            .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        vault.scan_claude_projects(&claude_dir);
+        assert!(
+            vault.stats()["n"].as_u64().unwrap() >= 506,
+            "vault must retain > 500 sessions without deleting old entries"
+        );
+        let hits = vault.search_with_snippets("charlie velvet", 10);
+        assert_eq!(hits.len(), 1, "must search assistant replies too");
+        assert_eq!(hits[0].snip_by.as_deref(), Some("c"));
+        assert!(hits[0].snip.as_deref().unwrap_or("").contains("Charlie velvet"));
     }
 }
