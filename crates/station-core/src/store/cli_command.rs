@@ -68,3 +68,84 @@ pub fn find_in_path(names: &[&str]) -> Option<ResolvedCli> {
     }
     None
 }
+
+/// Discovers `claude` binary including Windows npm global package bins
+/// (`<dir>/node_modules/@anthropic-ai/claude-code/bin/claude.exe` and `%APPDATA%/npm/...`).
+pub fn find_claude_bin_in(search_dirs: &[PathBuf], appdata: Option<&Path>) -> Option<ResolvedCli> {
+    let npm_rel = Path::new("node_modules")
+        .join("@anthropic-ai")
+        .join("claude-code")
+        .join("bin")
+        .join("claude.exe");
+    for dir in search_dirs {
+        for name in ["claude.exe", "claude.cmd", "claude"] {
+            let direct = dir.join(name);
+            if direct.is_file()
+                && let Some(r) = resolve_cli_command(&direct, 0)
+            {
+                return Some(r);
+            }
+        }
+        let npm_bin = dir.join(&npm_rel);
+        if npm_bin.is_file() {
+            return Some(ResolvedCli {
+                file: npm_bin,
+                args: Vec::new(),
+                protocol: None,
+            });
+        }
+    }
+    if let Some(ad) = appdata {
+        let npm_dir = ad.join("npm");
+        let npm_bin = npm_dir.join(&npm_rel);
+        if npm_bin.is_file() {
+            return Some(ResolvedCli {
+                file: npm_bin,
+                args: Vec::new(),
+                protocol: None,
+            });
+        }
+        for name in ["claude.exe", "claude.cmd"] {
+            let direct = npm_dir.join(name);
+            if direct.is_file()
+                && let Some(r) = resolve_cli_command(&direct, 0)
+            {
+                return Some(r);
+            }
+        }
+    }
+    None
+}
+
+pub fn find_claude_bin() -> Option<ResolvedCli> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let local_bin = crate::config::home_dir().join(".local").join("bin");
+    if !dirs.contains(&local_bin) {
+        dirs.push(local_bin);
+    }
+    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+    find_claude_bin_in(&dirs, appdata.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_windows_npm_claude_exe() {
+        let dir = tempfile::tempdir().unwrap();
+        let npm_dir = dir.path().join("npm");
+        let claude_bin = npm_dir
+            .join("node_modules")
+            .join("@anthropic-ai")
+            .join("claude-code")
+            .join("bin")
+            .join("claude.exe");
+        std::fs::create_dir_all(claude_bin.parent().unwrap()).unwrap();
+        std::fs::write(&claude_bin, b"stub").unwrap();
+        let found = find_claude_bin_in(&[npm_dir], None).expect("must find npm claude.exe");
+        assert_eq!(found.file, claude_bin);
+    }
+}
