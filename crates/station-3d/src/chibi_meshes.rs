@@ -219,7 +219,7 @@ impl ChibiMeshCache {
         materials: &mut Assets<StandardMaterial>,
         images: &mut Assets<Image>,
     ) -> Self {
-        Self::for_quality(EffectiveQuality::Low, meshes, materials, images)
+        Self::for_quality(EffectiveQuality::High, meshes, materials, images)
     }
 
     pub fn for_quality(
@@ -1362,7 +1362,12 @@ mod tests {
         let mut materials = Assets::<StandardMaterial>::default();
         let mut images = Assets::<Image>::default();
 
-        let cache = ChibiMeshCache::build(&mut meshes, &mut materials, &mut images);
+        let cache = ChibiMeshCache::for_quality(
+            EffectiveQuality::Low,
+            &mut meshes,
+            &mut materials,
+            &mut images,
+        );
         assert!(
             cache.owned_mesh_count() >= 20,
             "ChibiMeshCache must precompute hair shells, skulls, lathes, limbs, outfits, and prop meshes"
@@ -1432,7 +1437,12 @@ mod tests {
         let mut materials = Assets::<StandardMaterial>::default();
         let mut images = Assets::<Image>::default();
 
-        let cache = ChibiMeshCache::build(&mut meshes, &mut materials, &mut images);
+        let cache = ChibiMeshCache::for_quality(
+            EffectiveQuality::Low,
+            &mut meshes,
+            &mut materials,
+            &mut images,
+        );
         assert!(meshes.len() >= 20);
         assert!(images.len() >= 1, "radial drop shadow image must be uploaded");
         assert!(
