@@ -17,6 +17,8 @@ use unicode_normalization::UnicodeNormalization;
 const MAX_TEXT: usize = 20_000;
 const MAX_MSGS: usize = 4_000;
 const MAX_RAW_JSONL_BYTES: u64 = 64 * 1024 * 1024;
+// Unlimited archive retention: vault entries are never evicted.
+#[cfg(test)]
 const MAX_VAULT_ENTRIES: usize = 500;
 const ARCHIVE_VERSION: u32 = 2;
 
