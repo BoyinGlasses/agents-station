@@ -323,14 +323,16 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
             c.polyline(&[(21.0, 16.0), (21.0, 21.0), (16.0, 21.0)]);
         }
         IconKind::Chat => {
-            let mut pts = Vec::with_capacity(20);
+            // Lucide `message-circle` (`M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8Z`):
+            // tail tip at (3, 21), sweeps 327 deg clockwise in screen coords (left -> top -> right -> bottom).
+            let mut pts = Vec::with_capacity(26);
             pts.push(c.pt(3.0, 21.0));
-            let steps = 16;
-            let a0 = 2.65_f32;
-            let a1 = a0 - TAU + 0.65;
+            let steps = 22;
+            let a0 = 2.62_f32;
+            let a1 = TAU + 2.05_f32;
             for i in 0..=steps {
                 let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
-                pts.push(c.pt(12.0 + 8.6 * a.cos(), 11.5 + 8.4 * a.sin()));
+                pts.push(c.pt(12.5 + 8.5 * a.cos(), 11.5 + 8.5 * a.sin()));
             }
             c.painter.add(Shape::closed_line(pts, c.stroke));
         }
