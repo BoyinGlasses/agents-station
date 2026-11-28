@@ -1063,6 +1063,23 @@ pub fn spawn_furniture(
             {
                 spawn_floor_lamp(commands, palette, materials, idx, lx, lz, h);
             }
+            // 5th terrace night warm PointLight (`lights.js` / Plan 2 Task 1)
+            let terrace_z = if hq { 27.2 } else { 10.2 };
+            commands.spawn((
+                WorldEntity,
+                crate::lights::RoomLamp {
+                    base_intensity: crate::lights::ROOM_LAMP_NIGHT_LUMENS,
+                },
+                PointLight {
+                    color: srgb_hex("#FFC27A"),
+                    intensity: 0.0,
+                    range: 10.5,
+                    radius: 0.45,
+                    shadows_enabled: false,
+                    ..default()
+                },
+                Transform::from_xyz(3.4, 1.6, terrace_z),
+            ));
         } else {
             let plants = [
                 (7.3_f32, 5.3_f32, 1.25_f32, PlantKind::Monstera),
@@ -2040,5 +2057,26 @@ mod tests {
         let mats = app.world().resource::<Assets<StandardMaterial>>();
         let em = mats.get(&first_led_mat).unwrap().emissive;
         assert!(em.red > em.green, "critical RAM pressure (>=0.88) must shift rack LEDs red");
+    }
+
+    #[test]
+    fn pro_and_hq_spawn_fifth_terrace_night_point_light() {
+        use crate::layout::OfficeLayout;
+
+        for (layout, expected_z) in [(OfficeLayout::Pro, 10.2_f32), (OfficeLayout::Hq, 27.2_f32)] {
+            let mut app = crate::tests::minimal_3d_test_app(layout);
+            app.update();
+            let terrace_pts: Vec<Vec3> = app
+                .world_mut()
+                .query_filtered::<&Transform, With<PointLight>>()
+                .iter(app.world())
+                .map(|t| t.translation)
+                .filter(|p| (p.x - 3.4).abs() < 0.2 && (p.y - 1.6).abs() < 0.2 && (p.z - expected_z).abs() < 0.2)
+                .collect();
+            assert!(
+                !terrace_pts.is_empty(),
+                "expected 5th terrace PointLight at (3.4, 1.6, {expected_z}) for {layout:?}"
+            );
+        }
     }
 }
