@@ -247,10 +247,15 @@ pub fn sync_lighting_system(
     if !cam_q.is_empty()
         && let Some(ref mut cc) = clear_color
     {
-        cc.0 = if night {
+        let base_sky = if night {
             srgb_hex("#121724")
         } else {
             srgb_hex("#CFE0EC")
+        };
+        cc.0 = if flash > 0.0 {
+            base_sky.mix(&srgb_hex("#DCE8FF"), (flash * 0.72).clamp(0.0, 1.0))
+        } else {
+            base_sky
         };
     }
 

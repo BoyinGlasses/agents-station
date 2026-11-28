@@ -1357,4 +1357,66 @@ mod tests {
             "Tết pot rim torus must lie flat in XZ plane (rot * Y == Y)"
         );
     }
+
+    #[test]
+    fn lightning_pulse_boosts_scene_ambient_and_sky() {
+        use crate::camera::MainOfficeCamera;
+        use crate::lights::{LightingState, SunLight, sync_lighting_system};
+
+        let mut app = App::new();
+        app.insert_resource(LightingState::new(true))
+            .insert_resource(OfficeLifeState {
+                storm: true,
+                rain_intensity: 0.85,
+                cloud: 0.9,
+                ..default()
+            })
+            .insert_resource(WeatherVisualState {
+                lightning_flash: 0.0,
+                ..default()
+            })
+            .insert_resource(AmbientLight {
+                color: Color::WHITE,
+                brightness: 95.0,
+                ..default()
+            })
+            .insert_resource(ClearColor(Color::BLACK))
+            .add_systems(Update, sync_lighting_system);
+
+        app.world_mut().spawn((MainOfficeCamera, Transform::default()));
+        app.world_mut().spawn((SunLight, DirectionalLight::default()));
+
+        // Baseline dark storm frame (no flash)
+        app.update();
+        let base_amb = app.world().resource::<AmbientLight>().brightness;
+        let base_sky = app.world().resource::<ClearColor>().0.to_linear();
+        let base_sun = app
+            .world_mut()
+            .query_filtered::<&DirectionalLight, With<SunLight>>()
+            .single(app.world())
+            .unwrap()
+            .illuminance;
+
+        // Trigger lightning double-pulse (0.30s -> lightning_pulse_strength == 1.0)
+        app.world_mut()
+            .resource_mut::<WeatherVisualState>()
+            .lightning_flash = 0.30;
+        app.update();
+        let flash_amb = app.world().resource::<AmbientLight>().brightness;
+        let flash_sky = app.world().resource::<ClearColor>().0.to_linear();
+        let flash_sun = app
+            .world_mut()
+            .query_filtered::<&DirectionalLight, With<SunLight>>()
+            .single(app.world())
+            .unwrap()
+            .illuminance;
+
+        assert!(flash_amb > base_amb + 100.0, "lightning must boost AmbientLight brightness");
+        assert!(flash_sun > base_sun + 5_000.0, "lightning must boost directional sun flash");
+        assert!(
+            flash_sky.red + flash_sky.green + flash_sky.blue
+                > base_sky.red + base_sky.green + base_sky.blue + 0.3,
+            "lightning must brighten sky ClearColor"
+        );
+    }
 }
