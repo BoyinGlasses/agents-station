@@ -113,7 +113,27 @@ impl AppState {
         let now = now_ms();
         let auth = AuthStore::load_or_init(&data_dir)?;
         let prefs = PrefsStore::load(&data_dir);
-        let office = OfficeState::new(data_dir.clone());
+        let mut office = OfficeState::new(data_dir.clone());
+        if let Some(lp) = prefs.get("loopPolicy").and_then(Value::as_object) {
+            let cur = office.loops.config();
+            let cfg = crate::state::loops::LoopConfig {
+                on: lp.get("on").and_then(Value::as_bool).unwrap_or(cur.on),
+                n: lp
+                    .get("n")
+                    .or_else(|| lp.get("tries"))
+                    .and_then(Value::as_u64)
+                    .map(|v| v as u32)
+                    .unwrap_or(cur.n),
+                min: lp
+                    .get("min")
+                    .or_else(|| lp.get("mins"))
+                    .and_then(Value::as_u64)
+                    .map(|v| v as u32)
+                    .unwrap_or(cur.min),
+            }
+            .normalized();
+            office.loops.set_config(cfg);
+        }
         let sys = SystemMonitor::new_with_data_dir(
             default_platform(),
             claude_dir.clone(),
@@ -1025,5 +1045,23 @@ mod tests {
         assert!(pv.get("mac").is_some());
         assert!(pv.get("tasks").is_some());
         assert!(pv.get("bg").is_some());
+    }
+
+    #[test]
+    fn app_state_startup_restores_persisted_loop_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+        let claude_dir = data_dir.join("claude");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::write(
+            data_dir.join("prefs.json"),
+            r#"{"loopPolicy":{"on":true,"n":5,"min":30}}"#,
+        )
+        .unwrap();
+
+        let state = AppState::new_with_claude_dir(data_dir.to_path_buf(), claude_dir, None).unwrap();
+        let cfg = state.office.lock().unwrap().loops.config();
+        assert!(cfg.on);
+        assert_eq!((cfg.n, cfg.min), (5, 30));
     }
 }
