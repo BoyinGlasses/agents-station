@@ -166,6 +166,8 @@ pub struct SessionRecord {
     #[serde(default)]
     pub ctx_max: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limits: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_test: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<QuickChoice>,
@@ -220,6 +222,7 @@ pub struct PendingPerm {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PermDecision {
     Allow,
+    Always,
     Deny { reason: String },
     Answers(Map<String, Value>),
     Retry,
@@ -231,11 +234,13 @@ struct HoldEntry {
     kind: String,
     sess: String,
     tool_input: Option<Value>,
+    permission_suggestions: Option<Value>,
 }
 
 fn build_decision_payload(
     kind: &str,
     tool_input: Option<&Value>,
+    permission_suggestions: Option<&Value>,
     decision: &PermDecision,
 ) -> Value {
     match decision {
@@ -259,6 +264,21 @@ fn build_decision_payload(
                     }
                 })
             }
+        }
+        PermDecision::Always => {
+            let mut dec = json!({ "behavior": "allow" });
+            if let Some(sugg) = permission_suggestions
+                && !sugg.is_null()
+            {
+                dec["updatedPermissions"] = sugg.clone();
+            }
+            json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PermissionRequest",
+                    "permissionDecision": "allow",
+                    "decision": dec
+                }
+            })
         }
         PermDecision::Deny { reason } => {
             let msg = if reason.trim().is_empty() {
@@ -337,6 +357,7 @@ pub struct OfficeState {
     pub undo: UndoManager,
     pub chat: ChatEngine,
     pub presence_focused: bool,
+    presence_clients: HashMap<String, (bool, u64)>,
     pub bar_last_seen_ms: u64,
     seq: AtomicU64,
     tx: broadcast::Sender<Value>,
@@ -424,10 +445,45 @@ impl OfficeState {
             overlap: OverlapTracker::default(),
             chat,
             presence_focused: false,
+            presence_clients: HashMap::new(),
             bar_last_seen_ms: 0,
             seq: AtomicU64::new(1),
             tx,
         }
+    }
+
+    pub fn update_presence(&mut self, client_id: &str, focused: bool, now_ms: u64) {
+        let key = if client_id.trim().is_empty() {
+            "default".to_owned()
+        } else {
+            client_id.trim().to_owned()
+        };
+        self.presence_clients.insert(key, (focused, now_ms));
+        self.prune_presence(now_ms);
+        self.presence_focused = self.is_presence_focused_at(now_ms);
+    }
+
+    fn prune_presence(&mut self, now_ms: u64) {
+        const PRESENCE_FOCUSED_TTL_MS: u64 = 30_000;
+        const PRESENCE_BLUR_TTL_MS: u64 = 5_000;
+        self.presence_clients.retain(|_, (focused, at)| {
+            let ttl = if *focused {
+                PRESENCE_FOCUSED_TTL_MS
+            } else {
+                PRESENCE_BLUR_TTL_MS
+            };
+            now_ms.saturating_sub(*at) <= ttl
+        });
+    }
+
+    pub fn is_presence_focused_at(&self, now_ms: u64) -> bool {
+        const PRESENCE_FOCUSED_TTL_MS: u64 = 30_000;
+        if self.presence_clients.is_empty() {
+            return self.presence_focused;
+        }
+        self.presence_clients
+            .values()
+            .any(|(focused, at)| *focused && now_ms.saturating_sub(*at) <= PRESENCE_FOCUSED_TTL_MS)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Value> {
@@ -457,6 +513,16 @@ impl OfficeState {
         tx: oneshot::Sender<Value>,
         tool_input: Option<Value>,
     ) {
+        self.register_hold_full(perm, tx, tool_input, None);
+    }
+
+    pub fn register_hold_full(
+        &mut self,
+        perm: PendingPerm,
+        tx: oneshot::Sender<Value>,
+        tool_input: Option<Value>,
+        permission_suggestions: Option<Value>,
+    ) {
         let id = perm.id.clone();
         let sess_id = perm.sess.clone();
         let deny_meta = if perm.kind == "denied" {
@@ -470,6 +536,7 @@ impl OfficeState {
             kind: perm.kind.clone(),
             sess: sess_id.clone(),
             tool_input,
+            permission_suggestions,
         };
         self.holds.insert(id.clone(), entry);
         self.pending_perms.insert(id, perm);
@@ -507,6 +574,8 @@ impl OfficeState {
         let response = build_decision_payload(
             kind,
             hold.as_ref().and_then(|h| h.tool_input.as_ref()),
+            hold.as_ref()
+                .and_then(|h| h.permission_suggestions.as_ref()),
             &decision,
         );
 
