@@ -521,6 +521,7 @@ pub(super) fn try_handle(
                     let _ = save_photostrip_png(
                         &shot_path,
                         &ui,
+                        &i18n,
                         world_params.shared_fonts.as_deref_mut(),
                         &bridge.assets_dir,
                     );

@@ -1176,6 +1176,7 @@ pub(super) fn sync_live_sessions_to_3d(
 #[allow(clippy::type_complexity)]
 pub(super) fn sync_portraits_to_ui_system(
     mut ui: ResMut<UiState>,
+    i18n: Option<Res<station_ui::I18nStore>>,
     mut user_textures: Option<ResMut<bevy_egui::EguiUserTextures>>,
     mut studio: Option<ResMut<station_3d::PortraitStudio>>,
     mut images: Option<ResMut<Assets<Image>>>,
@@ -1185,24 +1186,52 @@ pub(super) fn sync_portraits_to_ui_system(
     )>,
 ) {
     for (w, routine) in &workers_q {
-        let where_txt = routine.map(|r| match r.kind {
-            station_3d::RoutineKind::ComNha | station_3d::RoutineKind::ComTrua => "Out for lunch",
-            station_3d::RoutineKind::Breaks | station_3d::RoutineKind::Teatime => "At pantry",
-            station_3d::RoutineKind::Outings => "Step out (street)",
-            station_3d::RoutineKind::Nhau => "Quán nhậu",
-            station_3d::RoutineKind::Payday => "ATM queue",
-            station_3d::RoutineKind::Photobooth => "Photo booth",
-            station_3d::RoutineKind::Pickleball => "Pickleball court",
-            station_3d::RoutineKind::EvSwap => "V-Green swap",
-            station_3d::RoutineKind::Billiards => "Billiards table",
-            station_3d::RoutineKind::Foosball => "Foosball table",
-            station_3d::RoutineKind::Karaoke => "Karaoke booth",
-            station_3d::RoutineKind::Gaming => "Arcade cabinet",
-            station_3d::RoutineKind::Gatherings => "Meeting table",
-            station_3d::RoutineKind::Duty | station_3d::RoutineKind::Errands => "Office chore",
+        let where_txt = routine.map(|r| {
+            let (key, fallback) = match r.kind {
+                station_3d::RoutineKind::ComNha | station_3d::RoutineKind::ComTrua => {
+                    ("station.whereabouts.lunch", "Out for lunch")
+                }
+                station_3d::RoutineKind::Breaks | station_3d::RoutineKind::Teatime => {
+                    ("station.whereabouts.pantry", "At pantry")
+                }
+                station_3d::RoutineKind::Outings => {
+                    ("station.whereabouts.street", "Step out (street)")
+                }
+                station_3d::RoutineKind::Nhau => ("station.whereabouts.nhau", "Quán nhậu"),
+                station_3d::RoutineKind::Payday => ("station.whereabouts.atm", "ATM queue"),
+                station_3d::RoutineKind::Photobooth => {
+                    ("station.whereabouts.photobooth", "Photo booth")
+                }
+                station_3d::RoutineKind::Pickleball => {
+                    ("station.whereabouts.pickleball", "Pickleball court")
+                }
+                station_3d::RoutineKind::EvSwap => ("station.whereabouts.evSwap", "V-Green swap"),
+                station_3d::RoutineKind::Billiards => {
+                    ("station.whereabouts.billiards", "Billiards table")
+                }
+                station_3d::RoutineKind::Foosball => {
+                    ("station.whereabouts.foosball", "Foosball table")
+                }
+                station_3d::RoutineKind::Karaoke => {
+                    ("station.whereabouts.karaoke", "Karaoke booth")
+                }
+                station_3d::RoutineKind::Gaming => ("station.whereabouts.arcade", "Arcade cabinet"),
+                station_3d::RoutineKind::Gatherings => {
+                    ("station.whereabouts.meeting", "Meeting table")
+                }
+                station_3d::RoutineKind::Duty | station_3d::RoutineKind::Errands => {
+                    ("station.whereabouts.chore", "Office chore")
+                }
+            };
+            i18n.as_deref()
+                .map(|tr| {
+                    let s = tr.tr(key);
+                    if s == key { fallback.to_owned() } else { s }
+                })
+                .unwrap_or_else(|| fallback.to_owned())
         });
         if let Some(card) = ui.sessions.iter_mut().find(|s| s.id == w.session_id) {
-            card.whereabouts = where_txt.map(str::to_owned);
+            card.whereabouts = where_txt;
         }
     }
 

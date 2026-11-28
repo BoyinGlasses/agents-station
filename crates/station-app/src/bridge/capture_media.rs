@@ -651,6 +651,7 @@ pub(super) fn render_group_chat_photo_data_url(
 pub(super) fn save_photostrip_png(
     shot_path: &std::path::Path,
     ui: &UiState,
+    i18n: &station_ui::I18nStore,
     shared_fonts: Option<&mut station_3d::SharedFontEngine>,
     assets_dir: &std::path::Path,
 ) -> bool {
@@ -688,8 +689,15 @@ pub(super) fn save_photostrip_png(
             })
             .collect()
     };
+    let n_str = ui.sessions.len().to_string();
+    let tag_tr = i18n.tr_vars("station.photostripTag", &[("n", n_str.as_str())]);
+    let tag = if tag_tr == "station.photostripTag" {
+        format!("Agents Station · {} live", ui.sessions.len())
+    } else {
+        tag_tr
+    };
     let input = PhotostripInput {
-        tag: format!("Agents Station · {} live", ui.sessions.len()),
+        tag,
         day: Local::now().format("%d/%m").to_string(),
         seed: (now_ms() % 97) as usize,
         people,
