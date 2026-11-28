@@ -199,7 +199,7 @@ impl StreetMeshBuilder {
     }
 
     /// Appends a building volume with per-bay & per-floor repeating UVs on vertical sides
-    /// (`UV_0` for 1×1 day tile, `UV_1` scaled by `(1/16, 1/32)` for the 16×32 night emissive atlas,
+    /// (`UV_0` for 1×1 day tile, `UV_1` scaled by `(1/32, 1/64)` for the 32×64 night emissive atlas,
     /// and descending V so upper notched shop walls align seamlessly with full-height floors).
     #[allow(clippy::too_many_arguments)]
     pub fn push_facade_box(
@@ -235,14 +235,14 @@ impl StreetMeshBuilder {
         };
         let to_uv1 = |uvs: [[f32; 2]; 4]| {
             [
-                [uvs[0][0] / 16.0, uvs[0][1] / 32.0],
-                [uvs[1][0] / 16.0, uvs[1][1] / 32.0],
-                [uvs[2][0] / 16.0, uvs[2][1] / 32.0],
-                [uvs[3][0] / 16.0, uvs[3][1] / 32.0],
+                [uvs[0][0] / 32.0, uvs[0][1] / 64.0],
+                [uvs[1][0] / 32.0, uvs[1][1] / 64.0],
+                [uvs[2][0] / 32.0, uvs[2][1] / 64.0],
+                [uvs[3][0] / 32.0, uvs[3][1] / 64.0],
             ]
         };
         let cap_uv = [[0.02, 0.02]; 4];
-        let cap_uv1 = [[0.02 / 16.0, 0.02 / 32.0]; 4];
+        let cap_uv1 = [[31.02 / 32.0, 0.02 / 64.0]; 4];
         let uvx = side_uv(bays_x);
         let uvz = side_uv(bays_z);
 
@@ -684,8 +684,21 @@ impl SpotFinder {
                         .any(|t| (t[0] - px).hypot(t[1] - pz) < t[2] + radius * 0.65);
                     if !clash_tree && !clash_taken {
                         let dist = (px - self.office_mid.x).hypot(pz - self.office_mid.y);
+                        let hidden = self
+                            .trees
+                            .iter()
+                            .filter(|t| {
+                                let dx = t[0] - px;
+                                let dz = t[1] - pz;
+                                let along_cam = (dx + dz) * std::f32::consts::FRAC_1_SQRT_2;
+                                let cross_cam = (dx - dz).abs() * std::f32::consts::FRAC_1_SQRT_2;
+                                along_cam > 0.2
+                                    && along_cam < 4.6
+                                    && cross_cam < 0.95 * t[2] + 0.4
+                            })
+                            .count() as f32;
                         let cam_bias = if out.x + out.y > 0.0 { 0.0 } else { 4.0 };
-                        let score = dist + cam_bias + a.abs() * 0.35;
+                        let score = dist + 6.0 * hidden + cam_bias + a.abs() * 0.35;
                         let y = if lawn { LAWN_Y } else { PAVE_Y };
                         let frame = SpotFrame {
                             origin: Vec3::new(px, y, pz),
@@ -828,7 +841,7 @@ pub fn spawn_city_backdrop_with_quality(
     is_friday: bool,
     quality: crate::quality::EffectiveQuality,
 ) {
-    let grid = city_grid::spawn_city_grid_with_quality(
+    let grid = city_grid::spawn_city_grid_with_options(
         commands,
         meshes,
         materials,
@@ -837,6 +850,7 @@ pub fn spawn_city_backdrop_with_quality(
         spec,
         night,
         quality,
+        false,
     );
     let signs_mat = ba.textured(images, materials, draw_street_signs_atlas(fonts), false, 0.45);
     shops_walkin::spawn_walkin_shops_with_quality(
@@ -922,6 +936,7 @@ pub fn spawn_city_backdrop_with_quality(
         night,
         city,
     );
+    city_grid::spawn_street_wires(commands, meshes, materials, ba, &grid, &finder.taken);
 }
 
 /// Zero-allocation Update system driving live traffic signals, countdown LED color state,
@@ -1106,9 +1121,9 @@ mod tests {
     }
 
     #[test]
-    fn push_facade_box_populates_uv1_scaled_1_16_by_1_32_and_aligns_notched_v_seam() {
+    fn push_facade_box_populates_uv1_scaled_1_32_by_1_64_and_aligns_notched_v_seam() {
         let mut b = StreetMeshBuilder::default();
-        b.push_facade_box(0.0, 0.0, 7.6, 5.7, 2.75, 6.25, "#CFC8BC", 3.0, 7.0, 1.9, 3.0);
+        b.push_facade_box(0.0, 0.0, 7.6, 5.7, 2.75, 6.25, "#FFFFFF", 3.0, 7.0, 1.9, 3.0);
         let mesh = b.build();
 
         let uv0 = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
@@ -1120,10 +1135,13 @@ mod tests {
             other => panic!("expected UV_1 on facade mesh, got {other:?}"),
         };
         assert_eq!(uv0.len(), uv1.len());
-        for (a, c) in uv0.iter().zip(uv1.iter()) {
-            assert!((c[0] - a[0] / 16.0).abs() < 1e-5, "UV_1.u mismatch: {a:?} vs {c:?}");
-            assert!((c[1] - a[1] / 32.0).abs() < 1e-5, "UV_1.v mismatch: {a:?} vs {c:?}");
+        // First 16 vertices are the 4 vertical side faces (4 quads); last 4 vertices are the roof cap
+        for (a, c) in uv0.iter().take(16).zip(uv1.iter().take(16)) {
+            assert!((c[0] - a[0] / 32.0).abs() < 1e-5, "UV_1.u mismatch: {a:?} vs {c:?}");
+            assert!((c[1] - a[1] / 64.0).abs() < 1e-5, "UV_1.v mismatch: {a:?} vs {c:?}");
         }
+        // Roof cap UV_1 anchors inside reserved black column 31 (`31.02 / 32.0`)
+        assert!((uv1[16][0] - 31.02 / 32.0).abs() < 1e-5);
         // Bottom V of upper notched piece at y0=2.75 must equal off_v - 2.75/3.0
         let expected_v_bot = 7.0 - 2.75 / 3.0;
         let expected_v_top = 7.0 - (2.75 + 6.25) / 3.0;
