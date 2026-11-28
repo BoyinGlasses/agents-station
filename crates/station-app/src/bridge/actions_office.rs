@@ -261,41 +261,250 @@ pub(super) fn try_handle(
                 sub,
                 split_enabled,
             } => {
-                ui.model_policy_main = main.clone();
-                ui.model_policy_sub = sub.clone();
+                let norm_main = match main.trim().to_ascii_lowercase().as_str() {
+                    "opus" | "sonnet" | "" => main.trim().to_ascii_lowercase(),
+                    _ => String::new(),
+                };
+                let norm_sub = match sub.trim().to_ascii_lowercase().as_str() {
+                    "sonnet" | "haiku" | "opus" | "" => sub.trim().to_ascii_lowercase(),
+                    _ => String::new(),
+                };
+                ui.model_policy_main = norm_main.clone();
+                ui.model_policy_sub = norm_sub.clone();
                 ui.model_policy_split = split_enabled;
+                if let BridgeBackend::AttachedHttp { action_tx, .. } = &bridge.backend {
+                    let _ = action_tx.try_send(RemoteActionCmd {
+                        path: "/api/models",
+                        body: json!({
+                            "main": norm_main,
+                            "sub": norm_sub,
+                            "split": split_enabled,
+                        }),
+                        refresh: RefreshKind::None,
+                        launch_toast_label: None,
+                    });
+                } else if let BridgeBackend::InProcess { app_state, .. } = &bridge.backend {
+                    let claude_dir = app_state.claude_dir.clone();
+                    let settings_path = claude_dir.join("settings.json");
+                    let real_settings =
+                        std::fs::canonicalize(&settings_path).unwrap_or(settings_path);
+                    let raw_set = match std::fs::read_to_string(&real_settings) {
+                        Ok(t) => Some(t),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+                        Err(_) => None,
+                    };
+                    if let Some(raw) = raw_set
+                        && let Ok(cfg) = if raw.trim().is_empty() {
+                            Ok(json!({}))
+                        } else {
+                            serde_json::from_str::<Value>(&raw)
+                        }
+                    {
+                        let next = station_core::state::models::with_models(
+                            &cfg,
+                            Some(norm_main.as_str()),
+                            Some(norm_sub.as_str()),
+                            None,
+                        );
+                        let _ = station_core::atomic::write_json_atomic(&real_settings, &next);
+                    }
+                    let md_path = claude_dir.join("CLAUDE.md");
+                    let real_md = std::fs::canonicalize(&md_path).unwrap_or(md_path);
+                    let raw_md = match std::fs::read_to_string(&real_md) {
+                        Ok(t) => Some(t),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+                        Err(_) => None,
+                    };
+                    if let Some(raw) = raw_md {
+                        let next = station_core::state::models::with_split(
+                            &raw,
+                            split_enabled,
+                            station_core::state::models::DEFAULT_SPLIT_NOTE,
+                        );
+                        if next != raw {
+                            let _ = station_core::atomic::write_bytes_atomic(
+                                &real_md,
+                                next.as_bytes(),
+                            );
+                        }
+                    }
+                }
                 persist_pref(
                     &bridge,
                     "modelPolicy",
-                    json!({ "main": main, "sub": sub, "split": split_enabled }),
+                    json!({ "main": norm_main, "sub": norm_sub, "split": split_enabled }),
                 );
             }
             UiAction::SaveLoopPolicy {
                 max_tries,
                 max_mins,
             } => {
-                ui.loop_max_tries = max_tries;
-                ui.loop_max_mins = max_mins;
+                let cfg = station_core::state::loops::LoopConfig {
+                    on: true,
+                    n: max_tries as u32,
+                    min: max_mins as u32,
+                }
+                .normalized();
+                ui.loop_max_tries = cfg.n as u8;
+                ui.loop_max_mins = cfg.min as u16;
+                if let BridgeBackend::AttachedHttp { action_tx, .. } = &bridge.backend {
+                    let _ = action_tx.try_send(RemoteActionCmd {
+                        path: "/api/loop",
+                        body: json!({ "on": true, "n": cfg.n, "min": cfg.min }),
+                        refresh: RefreshKind::None,
+                        launch_toast_label: None,
+                    });
+                } else if let BridgeBackend::InProcess { app_state, .. } = &bridge.backend
+                    && let Ok(mut office) = app_state.office.lock()
+                {
+                    office.loops.set_config(cfg);
+                }
                 persist_pref(
                     &bridge,
                     "loopPolicy",
-                    json!({ "tries": max_tries, "mins": max_mins }),
+                    json!({ "on": true, "n": cfg.n, "min": cfg.min }),
                 );
             }
             UiAction::SetMacApprove(on) => {
                 ui.mac_approve_on = on;
-                persist_pref(&bridge, "macApprove", json!(on));
+                match &bridge.backend {
+                    BridgeBackend::AttachedHttp { action_tx, .. } => {
+                        let _ = action_tx.try_send(RemoteActionCmd {
+                            path: "/api/macapprove",
+                            body: json!({ "on": on }),
+                            refresh: RefreshKind::None,
+                            launch_toast_label: None,
+                        });
+                    }
+                    _ => {
+                        let val = if !on { Value::Bool(false) } else { Value::Null };
+                        if val.is_null() {
+                            if let BridgeBackend::InProcess { app_state, .. } = &bridge.backend
+                                && let Ok(mut prefs) = app_state.prefs.lock()
+                            {
+                                let _ = prefs.set("macApprove", None);
+                            } else {
+                                let mut prefs = station_core::prefs::PrefsStore::load(&bridge.data_dir);
+                                let _ = prefs.set("macApprove", None);
+                            }
+                        } else {
+                            persist_pref(&bridge, "macApprove", val);
+                        }
+                    }
+                }
             }
             UiAction::SetFarewellDays(days) => {
                 ui.farewell_days = days;
-                persist_pref(&bridge, "farewellDays", json!(days));
+                match &bridge.backend {
+                    BridgeBackend::AttachedHttp { action_tx, .. } => {
+                        let _ = action_tx.try_send(RemoteActionCmd {
+                            path: "/api/tenure",
+                            body: json!({ "days": days }),
+                            refresh: RefreshKind::None,
+                            launch_toast_label: None,
+                        });
+                    }
+                    _ => persist_pref(&bridge, "farewellDays", json!(days)),
+                }
             }
             UiAction::SetCacheAlert(on) => {
                 ui.cache_alert_on = on;
-                persist_pref(&bridge, "cacheAlert", json!(on));
+                match &bridge.backend {
+                    BridgeBackend::AttachedHttp { action_tx, .. } => {
+                        let _ = action_tx.try_send(RemoteActionCmd {
+                            path: "/api/cache",
+                            body: json!({ "nudge": on }),
+                            refresh: RefreshKind::None,
+                            launch_toast_label: None,
+                        });
+                    }
+                    BridgeBackend::InProcess { app_state, .. } => {
+                        if let Ok(mut prefs) = app_state.prefs.lock() {
+                            let _ = prefs.set("cacheNudge", if on { Some(json!(true)) } else { None });
+                        }
+                    }
+                    BridgeBackend::BindError { .. } => {
+                        let mut prefs = station_core::prefs::PrefsStore::load(&bridge.data_dir);
+                        let _ = prefs.set("cacheNudge", if on { Some(json!(true)) } else { None });
+                    }
+                }
             }
             UiAction::ToggleReplayRecord => {
-                ui.replay_recording = !ui.replay_recording;
+                if !ui.replay_recording {
+                    ui.replay_recording = true;
+                    let shots_dir = bridge.data_dir.join("shots");
+                    let _ = std::fs::create_dir_all(&shots_dir);
+                    let ts = now_ms();
+                    let ext = if cfg!(windows) { "mp4" } else { "gif" };
+                    let out_name = format!("replay-{ts}.{ext}");
+                    let out_path = shots_dir.join(&out_name);
+                    if !aux.primary_win_q.is_empty()
+                        && let Some(pending_tl) = aux.pending_timelapse.as_deref_mut()
+                        && pending_tl.0.is_none()
+                    {
+                        let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        if let Some(frame_tx) = spawn_timelapse_encoder_worker(
+                            ClipShape::Square,
+                            false,
+                            out_path,
+                            None,
+                            i18n.tr("ui.topBar.replay"),
+                            bridge.toast_tx.clone(),
+                            Arc::clone(&cancel_flag),
+                        ) {
+                            ui.timelapse_recording = true;
+                            ui.timelapse_progress = 0.0;
+                            ui.timelapse_elapsed_sec = 0;
+                            pending_tl.0 = Some(PendingTimelapseJob {
+                                total_frames: if cfg!(windows) { 1800 } else { 60 },
+                                captured_frames: 0,
+                                frame_interval_sec: if cfg!(windows) { 1.0 / 30.0 } else { 1.0 },
+                                elapsed_since_last: if cfg!(windows) { 1.0 / 30.0 } else { 1.0 },
+                                frame_tx: Some(frame_tx),
+                                cancel_flag,
+                            });
+                        }
+                    } else {
+                        #[cfg(windows)]
+                        let detail = match export_headless_timelapse_mp4(
+                            &out_path,
+                            ClipShape::Square,
+                            false,
+                            ui.sessions.len(),
+                            30,
+                            &bridge.assets_dir,
+                        ) {
+                            Ok(()) => format!("shots/{out_name}"),
+                            Err(_) => i18n.tr("ui.photo.failed"),
+                        };
+                        #[cfg(not(windows))]
+                        let detail = {
+                            let ok = write_headless_timelapse_gif(
+                                &out_path,
+                                ClipShape::Square,
+                                &ui,
+                                world_params.shared_fonts.as_deref_mut(),
+                                &bridge.assets_dir,
+                            );
+                            if ok {
+                                format!("shots/{out_name}")
+                            } else {
+                                i18n.tr("ui.photo.failed")
+                            }
+                        };
+                        ui.replay_recording = false;
+                        ui.push_toast(i18n.tr("ui.topBar.replay"), detail);
+                    }
+                } else {
+                    ui.replay_recording = false;
+                    ui.timelapse_recording = false;
+                    if let Some(pending_tl) = aux.pending_timelapse.as_deref_mut()
+                        && let Some(mut job) = pending_tl.0.take()
+                    {
+                        // Close channel without cancelling so captured frames flush & mux cleanly.
+                        job.frame_tx.take();
+                    }
+                }
                 if let Some(sfx) = aux.sfx.as_deref_mut() {
                     sfx.play_sfx(SfxKind::Click);
                 }

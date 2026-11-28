@@ -1408,6 +1408,48 @@ pub(super) fn try_handle(
                     sfx.play_sfx(SfxKind::Pop);
                 }
             }
+            UiAction::SaveQuickCmds(cmds) => {
+                let sanitized: Vec<station_ui::state::QuickCmd> = cmds
+                    .into_iter()
+                    .take(12)
+                    .filter_map(|c| {
+                        let label: String = station_core::redact::redact(c.label.trim())
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(24)
+                            .collect();
+                        let text: String = station_core::redact::redact(c.text.trim())
+                            .chars()
+                            .take(2000)
+                            .collect();
+                        (!label.is_empty() && !text.is_empty())
+                            .then_some(station_ui::state::QuickCmd { label, text })
+                    })
+                    .collect();
+                let list_json: Vec<Value> = sanitized
+                    .iter()
+                    .map(|c| json!({ "label": c.label, "prompt": c.text }))
+                    .collect();
+                ui.chat_quick_cmds = sanitized;
+                match &bridge.backend {
+                    BridgeBackend::AttachedHttp { action_tx, .. } => {
+                        let _ = action_tx.try_send(RemoteActionCmd {
+                            path: "/api/quick",
+                            body: json!({ "list": list_json }),
+                            refresh: RefreshKind::None,
+                            launch_toast_label: None,
+                        });
+                    }
+                    BridgeBackend::InProcess { .. } | BridgeBackend::BindError { .. } => {
+                        let _ = station_core::atomic::write_json_atomic(
+                            &bridge.data_dir.join("quick.json"),
+                            &list_json,
+                        );
+                    }
+                }
+            }
         other => return Err(other),
     }
     Ok(())
