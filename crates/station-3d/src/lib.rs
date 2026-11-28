@@ -248,6 +248,7 @@ fn register_office_runtime(
                 street::eat_com::animate_eat_com_steam_system,
                 street::scenes_a::animate_street_scenes_a_system,
                 street::scenes_b::animate_street_scenes_b_system,
+                street::scenes_b::animate_street_scenes_b_props_system,
                 street::country_beach::animate_countryside_and_beach_system,
                 camera::first_person_update_system
                     .before(props_detail::leisure::animate_leisure_system)

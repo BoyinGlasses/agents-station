@@ -1403,6 +1403,14 @@ pub struct ScenesBAnimParams<'w, 's> {
             Query<'w, 's, (&'static CsgtBeaconStrobe, &'static mut Transform)>,
         ),
     >,
+}
+
+#[allow(clippy::type_complexity)]
+#[derive(SystemParam)]
+pub struct ScenesBPropsAnimParams<'w, 's> {
+    clock_override: Option<Res<'w, StreetClockOverride>>,
+    life: Option<Res<'w, OfficeLifeState>>,
+    sfx: Option<ResMut<'w, SfxEngine>>,
     tf_set_b: ParamSet<
         'w,
         's,
@@ -1461,13 +1469,6 @@ pub fn animate_street_scenes_b_system(
         };
     }
 
-    // Track live CSGT checkpoint position & pull over passing street scooters during dry shifts.
-    for (scene, tf) in &p.tf_set_b.p5() {
-        if *scene == StreetCultureScene::CsgtCheckpoint {
-            csgt.checkpoint_pos = tf.translation;
-            break;
-        }
-    }
     let csgt_active = VignetteSchedule::is_active_with_weather(
         VignetteKind::CsgtCheckpoint,
         hour,
@@ -1476,36 +1477,7 @@ pub fn animate_street_scenes_b_system(
         &city,
         raining,
     );
-    let mut whistle_now = csgt.step_with_shift(dt, csgt_active);
-    if csgt_active && csgt.step == CsgtStep::IdleScan && csgt.step_elapsed > 1.5 {
-        let cp = csgt.checkpoint_pos;
-        let mut violator_hit = false;
-        for (veh, vtf) in &p.tf_set_b.p6() {
-            if !veh.is_siren && vtf.translation.distance_squared(cp) < 12.0 * 12.0 {
-                violator_hit = true;
-                break;
-            }
-        }
-        if violator_hit {
-            let code = if hour >= 20.5 {
-                match csgt.stop_index % 3 {
-                    0 => "alc1",
-                    1 => "alc2",
-                    _ => "alc3",
-                }
-            } else {
-                match csgt.stop_index % 4 {
-                    0 => "helmet",
-                    1 => "three",
-                    2 => "phone",
-                    _ => "red",
-                }
-            };
-            csgt.pull_over_violator("", code, None);
-            whistle_now = true;
-        }
-    }
-    if whistle_now {
+    if csgt.step_with_shift(dt, csgt_active) {
         if let Some(sfx) = p.sfx.as_deref_mut() {
             sfx.play_sfx(SfxKind::Whistle);
         }
@@ -1609,8 +1581,84 @@ pub fn animate_street_scenes_b_system(
         let on = if st.is_red { strobe_flip } else { !strobe_flip };
         tf.scale = Vec3::splat(if on { 1.35 } else { 0.85 });
     }
+}
 
-    // Secondary vignette animations: steam/smoke puffs, tire fixer, lunar feeder, dưỡng sinh arms, nhậu waiter
+/// Companion system for secondary vignette props (steam/smoke, fixer, lunar feeder, dưỡng sinh arms,
+/// nhậu waiter) and live passing-scooter CSGT violator pull-over (separate system avoids Bevy B0001).
+pub fn animate_street_scenes_b_props_system(
+    time: Res<Time>,
+    mut csgt: ResMut<CsgtCheckpointState>,
+    mut p: ScenesBPropsAnimParams,
+) {
+    let t = time.elapsed_secs();
+    let (hour, weekday, is_lunar) = if let Some(ov) = p.clock_override.as_deref() {
+        (ov.hour, ov.weekday, ov.is_lunar_1_or_15)
+    } else {
+        let now = chrono::Local::now();
+        (
+            now.hour() as f32 + now.minute() as f32 / 60.0,
+            now.weekday(),
+            is_vn_lunar_1_or_15(now.date_naive()),
+        )
+    };
+    let (city, raining) = p
+        .life
+        .as_deref()
+        .map(|l| {
+            let c = if l.weather_city.is_empty() {
+                "hn"
+            } else {
+                l.weather_city.as_str()
+            };
+            (c.to_owned(), l.rain_intensity > 0.05)
+        })
+        .unwrap_or_else(|| ("hn".to_owned(), false));
+
+    for (scene, tf) in &p.tf_set_b.p5() {
+        if *scene == StreetCultureScene::CsgtCheckpoint {
+            csgt.checkpoint_pos = tf.translation;
+            break;
+        }
+    }
+    let csgt_active = VignetteSchedule::is_active_with_weather(
+        VignetteKind::CsgtCheckpoint,
+        hour,
+        weekday,
+        is_lunar,
+        &city,
+        raining,
+    );
+    if csgt_active && csgt.step == CsgtStep::IdleScan && csgt.step_elapsed > 1.5 {
+        let cp = csgt.checkpoint_pos;
+        let mut violator_hit = false;
+        for (veh, vtf) in &p.tf_set_b.p6() {
+            if !veh.is_siren && vtf.translation.distance_squared(cp) < 12.0 * 12.0 {
+                violator_hit = true;
+                break;
+            }
+        }
+        if violator_hit {
+            let code = if hour >= 20.5 {
+                match csgt.stop_index % 3 {
+                    0 => "alc1",
+                    1 => "alc2",
+                    _ => "alc3",
+                }
+            } else {
+                match csgt.stop_index % 4 {
+                    0 => "helmet",
+                    1 => "three",
+                    2 => "phone",
+                    _ => "red",
+                }
+            };
+            csgt.pull_over_violator("", code, None);
+            if let Some(sfx) = p.sfx.as_deref_mut() {
+                sfx.play_sfx(SfxKind::Whistle);
+            }
+        }
+    }
+
     for (sp, mut tf) in &mut p.tf_set_b.p0() {
         let cyc = (t * 0.55 + sp.phase).rem_euclid(1.0);
         let drift_x = (t * 1.4 + sp.phase).sin() * 0.08 * cyc;
