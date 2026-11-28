@@ -768,8 +768,82 @@ pub(super) fn parse_harnesses_from_json(val: &Value) -> Vec<HarnessDockItem> {
         .collect()
 }
 
+pub(super) fn parse_session_todo_lists_from_json(val: &Value) -> HashMap<String, Vec<TodoItem>> {
+    let mut out = HashMap::new();
+    let Some(arr) = val.get("sessions").and_then(Value::as_array) else {
+        return out;
+    };
+    for s in arr {
+        let Some(sid) = s.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(tarr) = s.get("todos").and_then(Value::as_array) else {
+            continue;
+        };
+        let items: Vec<TodoItem> = tarr
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, t)| {
+                let text = t
+                    .get("content")
+                    .or_else(|| t.get("text"))
+                    .and_then(Value::as_str)?
+                    .trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let done = matches!(
+                    t.get("status").and_then(Value::as_str),
+                    Some("done") | Some("completed")
+                ) || t.get("done").and_then(Value::as_bool) == Some(true);
+                Some(TodoItem {
+                    id: format!("{sid}-todo-{idx}"),
+                    text: text.to_owned(),
+                    done,
+                    done_at: 0,
+                })
+            })
+            .collect();
+        if !items.is_empty() {
+            out.insert(sid.to_owned(), items);
+        }
+    }
+    out
+}
+
+pub(super) fn parse_mac_trend_from_json(val: &Value) -> (Vec<f32>, Vec<f32>) {
+    let swap_total_mb = (val
+        .get("mem")
+        .and_then(|m| m.get("swapTotal").or_else(|| m.get("swap_total")))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as f32
+        / (1024.0 * 1024.0))
+        .max(1024.0);
+    let Some(arr) = val.get("trend").and_then(Value::as_array) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut ram = Vec::with_capacity(arr.len());
+    let mut swap = Vec::with_capacity(arr.len());
+    for pt in arr {
+        let rp = pt
+            .get("ramPct")
+            .or_else(|| pt.get("ram_pct"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as f32;
+        let sm = pt
+            .get("swapMb")
+            .or_else(|| pt.get("swap_mb"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as f32;
+        ram.push((rp / 100.0).clamp(0.0, 1.0));
+        swap.push((sm / swap_total_mb).clamp(0.0, 1.0));
+    }
+    (ram, swap)
+}
+
 pub(super) fn apply_snapshot_to_remote(snap_lock: &Arc<Mutex<RemoteSnapshot>>, val: &Value) {
     let sessions = parse_sessions_from_json(val);
+    let session_todo_lists = parse_session_todo_lists_from_json(val);
     let pending_perms = parse_perms_from_json(val);
     let feed = parse_feed_from_json(val);
     let pin = val
@@ -787,6 +861,7 @@ pub(super) fn apply_snapshot_to_remote(snap_lock: &Arc<Mutex<RemoteSnapshot>>, v
     let mut snap = snap_lock.lock().unwrap_or_else(|e| e.into_inner());
     snap.has_snapshot = true;
     snap.sessions = sessions;
+    snap.session_todo_lists = session_todo_lists;
     snap.pending_perms = pending_perms;
     snap.feed = feed;
     if let Some(p) = pin {

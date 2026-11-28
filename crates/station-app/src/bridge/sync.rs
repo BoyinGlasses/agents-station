@@ -164,6 +164,34 @@ pub(super) fn sync_office_core_to_ui(
             .collect();
         sessions.sort_by(|a, b| a.desk.cmp(&b.desk).then_with(|| a.id.cmp(&b.id)));
         ui.sessions = sessions;
+        let mut session_todo_lists: HashMap<String, Vec<station_ui::state::TodoItem>> =
+            HashMap::new();
+        for s in office.sessions.values() {
+            if s.todos.is_empty() {
+                continue;
+            }
+            let list = s
+                .todos
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, t)| {
+                    let text = t.content.trim();
+                    if text.is_empty() {
+                        return None;
+                    }
+                    Some(station_ui::state::TodoItem {
+                        id: format!("{}-todo-{idx}", s.id),
+                        text: text.to_owned(),
+                        done: matches!(t.status.as_str(), "done" | "completed"),
+                        done_at: 0,
+                    })
+                })
+                .collect::<Vec<_>>();
+            if !list.is_empty() {
+                session_todo_lists.insert(s.id.clone(), list);
+            }
+        }
+        ui.session_todo_lists = session_todo_lists;
         if let Some(sel) = ui.selected_session.as_deref()
             && !ui.sessions.iter().any(|s| s.id == sel)
         {
@@ -398,6 +426,24 @@ pub(super) fn sync_in_process_telemetry(
             obj.insert("auto".to_owned(), json!({ "hours": auto_hours }));
         }
         merge_mac_drawer_telemetry(&mut ui.mac_drawer, parse_mac_drawer_from_json(&sys_val));
+        let (ram_hist, swap_hist) = parse_mac_trend_from_json(&sys_val);
+        if !ram_hist.is_empty() {
+            ui.mac_ram_history = ram_hist;
+            ui.mac_swap_history = swap_hist;
+        } else {
+            let ram_r = if ui.sys.mem_total_gb > 0.0 {
+                (ui.sys.mem_used_gb / ui.sys.mem_total_gb).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let swap_r = if ui.mac_drawer.swap_total_gb > 0.0 {
+                (ui.mac_drawer.swap_used_gb / ui.mac_drawer.swap_total_gb).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            ui.mac_ram_history = vec![ram_r, ram_r];
+            ui.mac_swap_history = vec![swap_r, swap_r];
+        }
         if let Some(ce) = cast_events {
             if !ui.demo_running {
                 ce.battery_present = snap.battery.is_some();
@@ -829,10 +875,11 @@ pub(super) fn sync_live_state_to_ui(
     match &mut bridge.backend {
         BridgeBackend::InProcess { harness_poller, .. }
         | BridgeBackend::BindError { harness_poller, .. } => {
-            if let Some(items) = harness_poller.take_latest()
-                && !items.is_empty()
-            {
-                ui.harnesses = items;
+            if let Some(mut items) = harness_poller.take_latest() {
+                remote::retain_visible_harnesses(&mut items);
+                if !items.is_empty() {
+                    ui.harnesses = items;
+                }
             }
         }
         BridgeBackend::AttachedHttp { snapshot, .. } => {
@@ -840,7 +887,9 @@ pub(super) fn sync_live_state_to_ui(
                 && !snap.harnesses.is_empty()
                 && ui.harnesses.is_empty()
             {
-                ui.harnesses = snap.harnesses.clone();
+                let mut items = snap.harnesses.clone();
+                remote::retain_visible_harnesses(&mut items);
+                ui.harnesses = items;
             }
         }
     }

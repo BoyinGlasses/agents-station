@@ -345,6 +345,8 @@ struct RemoteSnapshot {
     pairing_pin: Option<String>,
     sys: Option<SysSnapshot>,
     mac_drawer: Option<MacDrawerState>,
+    mac_ram_history: Vec<f32>,
+    mac_swap_history: Vec<f32>,
     burn: Option<BurnSnapshot>,
     has_chat: bool,
     chat: Vec<ChatMessage>,
@@ -357,6 +359,7 @@ struct RemoteSnapshot {
     pins: HashMap<String, Vec<String>>,
     has_todos: bool,
     todos: Vec<TodoItem>,
+    session_todo_lists: HashMap<String, Vec<TodoItem>>,
     accounts: Vec<AccountOption>,
 }
 
@@ -791,6 +794,39 @@ impl LiveServerBridge {
                 }
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_existing_state_for_tests(
+        data_dir: PathBuf,
+        assets_dir: PathBuf,
+        app_state: Arc<AppState>,
+    ) -> Self {
+        let harnesses = Arc::new(HarnessService::new_win32(
+            data_dir.clone(),
+            PathBuf::from("agents-station.exe"),
+            0,
+        ));
+        let harness_poller = HarnessPoller::spawn(harnesses.clone(), HARNESS_POLL_INTERVAL);
+        let (toast_tx, toast_rx) = mpsc::channel(TOAST_QUEUE_CAP);
+        let (async_tx, async_rx) = mpsc::channel(TOAST_QUEUE_CAP);
+        Self::build_instance(
+            BridgeBackend::InProcess {
+                app_state,
+                harnesses,
+                harness_poller,
+                runtime_handle: None,
+                _shutdown: None,
+            },
+            data_dir,
+            assets_dir,
+            0,
+            1.0,
+            toast_tx,
+            toast_rx,
+            async_tx,
+            async_rx,
+        )
     }
 
     pub fn mode(&self) -> BridgeMode {

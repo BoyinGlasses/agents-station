@@ -1,11 +1,24 @@
 use super::*;
 
+pub(super) fn retain_visible_harnesses(items: &mut Vec<HarnessDockItem>) {
+    items.retain(|h| {
+        h.id != "zcode"
+            || matches!(
+                h.status,
+                HarnessStatus::RunningHooked | HarnessStatus::InstalledHooked
+            )
+    });
+}
+
 pub(super) fn apply_remote_snapshot_to_ui(snap: &RemoteSnapshot, ui: &mut UiState) {
     if !snap.harnesses.is_empty() {
-        ui.harnesses = snap.harnesses.clone();
+        let mut items = snap.harnesses.clone();
+        retain_visible_harnesses(&mut items);
+        ui.harnesses = items;
     }
     if snap.has_snapshot {
         ui.sessions = snap.sessions.clone();
+        ui.session_todo_lists = snap.session_todo_lists.clone();
         let mut perms = snap.pending_perms.clone();
         for ci in &snap.ci_alerts {
             if !perms.iter().any(|p| p.id == ci.id) {
@@ -37,6 +50,12 @@ pub(super) fn apply_remote_snapshot_to_ui(snap: &RemoteSnapshot, ui: &mut UiStat
     }
     if let Some(mac) = &snap.mac_drawer {
         merge_mac_drawer_telemetry(&mut ui.mac_drawer, mac.clone());
+    }
+    if !snap.mac_ram_history.is_empty() {
+        ui.mac_ram_history = snap.mac_ram_history.clone();
+    }
+    if !snap.mac_swap_history.is_empty() {
+        ui.mac_swap_history = snap.mac_swap_history.clone();
     }
     if let Some(burn) = &snap.burn {
         ui.burn = burn.clone();
@@ -153,6 +172,9 @@ pub(super) async fn fetch_remote_telemetry(
     if let Some(v) = sys_v {
         snap.sys = Some(parse_sys_from_json(&v));
         snap.mac_drawer = Some(parse_mac_drawer_from_json(&v));
+        let (ram_hist, swap_hist) = parse_mac_trend_from_json(&v);
+        snap.mac_ram_history = ram_hist;
+        snap.mac_swap_history = swap_hist;
     }
     if let Some(today) = burn_today {
         snap.burn = Some(parse_burn_from_json(&today, burn_30d.as_ref()));
