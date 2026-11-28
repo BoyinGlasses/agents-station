@@ -738,10 +738,12 @@ pub fn project_stage_labels_to_ui(
             }
 
             let lost_srv = ui.mac_drawer.dev_servers.iter().find(|d| {
-                !d.cwd.is_empty() && !s.dir.is_empty() && s.dir.eq_ignore_ascii_case(&d.cwd)
+                !d.dir.is_empty() && !s.dir.is_empty() && s.dir.eq_ignore_ascii_case(&d.dir)
             });
             let tag_text = s.project.clone();
-            let tag_sub = lost_srv.map(|d| format!(":{}", d.port));
+            let tag_sub = lost_srv
+                .and_then(|d| d.ports.first().copied())
+                .map(|port| format!(":{port}"));
             let tag_size =
                 estimate_label_size(ProjectedLabelKind::WorkerTag, &tag_text, tag_sub.as_deref());
             let tag_status = if s.status == "err" {

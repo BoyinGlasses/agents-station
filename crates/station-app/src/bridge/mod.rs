@@ -5,7 +5,7 @@ use bevy::app::AppExit;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::camera::{RenderTarget, Viewport};
-use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::PrimaryWindow;
 use bevy_egui::egui;
 use chrono::{Datelike, Local, TimeZone, Timelike};
@@ -1006,30 +1006,6 @@ fn persist_pref(bridge: &LiveServerBridge, key: &str, value: Value) {
             }
         }
     }
-}
-
-fn parse_whiteboard_todos(text: &str) -> Vec<Value> {
-    let mut todos = Vec::new();
-    for raw in text.lines() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let body = trimmed
-            .trim_start_matches("- ")
-            .trim_start_matches("* ")
-            .trim();
-        let done = body.starts_with("[x]") || body.starts_with("[X]");
-        let clean = body
-            .trim_start_matches("[x]")
-            .trim_start_matches("[X]")
-            .trim_start_matches("[ ]")
-            .trim();
-        if !clean.is_empty() {
-            todos.push(json!({ "text": clean, "done": done }));
-        }
-    }
-    todos
 }
 
 
