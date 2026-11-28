@@ -17,12 +17,14 @@ use serde_json::{Map, Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{Notify, broadcast, oneshot};
 
 pub const DESKS: usize = 9;
 pub const FEED_MAX: usize = 80;
+pub const LIVE_EVENTS_RING_MAX: usize = 400;
 pub const PIN_MAX: usize = 12;
 pub const PIN_LEN: usize = 500;
 pub const PERM_TTL_MS: u64 = 10 * 60 * 1000;
@@ -361,6 +363,8 @@ pub struct OfficeState {
     pub bar_last_seen_ms: u64,
     seq: AtomicU64,
     tx: broadcast::Sender<Value>,
+    events_ring: Mutex<VecDeque<(u64, Value)>>,
+    event_notify: Arc<Notify>,
 }
 
 fn perm_wire_json(perm: &PendingPerm, tool_input: Option<&Value>, meta: Option<&Value>) -> Value {
@@ -449,6 +453,8 @@ impl OfficeState {
             bar_last_seen_ms: 0,
             seq: AtomicU64::new(1),
             tx,
+            events_ring: Mutex::new(VecDeque::with_capacity(LIVE_EVENTS_RING_MAX)),
+            event_notify: Arc::new(Notify::new()),
         }
     }
 
@@ -499,8 +505,33 @@ impl OfficeState {
     }
 
     pub fn broadcast(&self, msg: Value) {
-        self.seq.fetch_add(1, Ordering::Relaxed);
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        {
+            let mut ring = self.events_ring.lock().unwrap_or_else(|e| e.into_inner());
+            if ring.len() >= LIVE_EVENTS_RING_MAX {
+                ring.pop_front();
+            }
+            ring.push_back((seq, msg.clone()));
+        }
+        self.event_notify.notify_waiters();
         let _ = self.tx.send(msg);
+    }
+
+    pub fn event_notifier(&self) -> Arc<Notify> {
+        Arc::clone(&self.event_notify)
+    }
+
+    pub fn events_since(&self, since: u64) -> (u64, Vec<Value>, bool) {
+        let cur_seq = self.seq();
+        let ring = self.events_ring.lock().unwrap_or_else(|e| e.into_inner());
+        let oldest = ring.front().map(|(s, _)| *s).unwrap_or(cur_seq);
+        let reset = since > 0 && cur_seq > since && oldest > since.saturating_add(1);
+        let events: Vec<Value> = ring
+            .iter()
+            .filter(|(s, _)| *s > since)
+            .map(|(_, v)| v.clone())
+            .collect();
+        (cur_seq, events, reset)
     }
 
     pub fn register_hold(&mut self, perm: PendingPerm, tx: oneshot::Sender<Value>) {

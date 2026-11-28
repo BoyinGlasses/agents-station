@@ -57,6 +57,50 @@ pub async fn get_live(
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, StatusCode> {
     let local = require_auth(&state, peer, via_tunnel, &headers, &q)?;
+    if let Some(since_str) = q.get("since")
+        && let Ok(since) = since_str.parse::<u64>()
+    {
+        let (cur_seq, events, reset, notifier) = {
+            let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
+            let (s, evs, rst) = office.events_since(since);
+            (s, evs, rst, office.event_notifier())
+        };
+        if !events.is_empty() || reset {
+            return Ok(Json(json!({
+                "ok": true,
+                "seq": cur_seq,
+                "events": events,
+                "reset": reset,
+            })));
+        }
+        let notified = notifier.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        // Re-check once after registering waiter to avoid missed wakeups.
+        {
+            let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
+            let (s, evs, rst) = office.events_since(since);
+            if !evs.is_empty() || rst {
+                return Ok(Json(json!({
+                    "ok": true,
+                    "seq": s,
+                    "events": evs,
+                    "reset": rst,
+                })));
+            }
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(25), notified).await;
+        let (s, evs, rst) = {
+            let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
+            office.events_since(since)
+        };
+        return Ok(Json(json!({
+            "ok": true,
+            "seq": s,
+            "events": evs,
+            "reset": rst,
+        })));
+    }
     let lang = state.prefs.lock().unwrap_or_else(|e| e.into_inner()).lang();
     let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
     let mut snap = office.snapshot_json(local, lang);
@@ -5172,6 +5216,7 @@ mod tests {
                 json!({
                     "session_id": sid,
                     "hook_event_name": "StopFailure",
+                    "error": "rate_limit",
                     "cwd": ws.to_string_lossy()
                 })
                 .to_string(),
@@ -6402,5 +6447,66 @@ mod tests {
         let edit_json: Value =
             serde_json::from_slice(&to_bytes(edit_resp.into_body(), 16 * 1024).await.unwrap()).unwrap();
         assert_eq!(edit_json["todos"][0]["text"], "New title");
+    }
+
+    #[tokio::test]
+    async fn live_since_long_poll_returns_new_events_and_qr_sets_cookie() {
+        use axum::body::to_bytes;
+        use serde_json::{Value, json};
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let app = build_router(state.clone());
+
+        // 1. GET /phone?k=<token> from LAN peer must authenticate AND set office_pin cookie.
+        let lan_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)), 51001);
+        let mut qr_req = Request::builder()
+            .uri(format!("/phone?k={}", state.auth.token()))
+            .header("host", "192.168.1.10:4310")
+            .body(Body::empty())
+            .unwrap();
+        qr_req.extensions_mut().insert(axum::extract::ConnectInfo(lan_peer));
+        let qr_resp = app.clone().oneshot(qr_req).await.unwrap();
+        assert_eq!(qr_resp.status(), StatusCode::OK);
+        let set_cookie = qr_resp
+            .headers()
+            .get("set-cookie")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            set_cookie.contains("office_pin="),
+            "QR ?k= login on /phone must set office_pin cookie, got: {set_cookie:?}"
+        );
+
+        // 2. GET /api/live?since=<seq> waits for new broadcast event and returns { seq, events }.
+        let base_seq = state.office.lock().unwrap().seq();
+        let st_bg = state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            st_bg
+                .office
+                .lock()
+                .unwrap()
+                .broadcast(json!({ "k": "test_delta", "v": 42 }));
+        });
+        let poll_req = Request::builder()
+            .uri(format!("/api/live?since={base_seq}"))
+            .header("host", "127.0.0.1:4310")
+            .body(Body::empty())
+            .unwrap();
+        let poll_resp = app.oneshot(poll_req).await.unwrap();
+        assert_eq!(poll_resp.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(poll_resp.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        let events = body["events"]
+            .as_array()
+            .expect("/api/live?since= must return events array");
+        assert!(
+            events.iter().any(|e| e["k"] == "test_delta" && e["v"] == 42),
+            "expected test_delta event in long-poll response, got: {body}"
+        );
+        assert!(body["seq"].as_u64().unwrap_or(0) > base_seq);
     }
 }
