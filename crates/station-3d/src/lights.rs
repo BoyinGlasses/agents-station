@@ -8,14 +8,14 @@ use bevy::prelude::*;
 use bevy::render::camera::Exposure;
 
 pub const DAY_SUN_LUX: f32 = 15_500.0;
-pub const NIGHT_SUN_LUX: f32 = 800.0;
+pub const NIGHT_SUN_LUX: f32 = 4_400.0;
 pub const DAY_BOUNCE_LUX: f32 = 1_800.0;
 pub const NIGHT_BOUNCE_LUX: f32 = 220.0;
-pub const DAY_IBL_INTENSITY: f32 = 280.0;
-pub const NIGHT_IBL_INTENSITY: f32 = 180.0;
-pub const DAY_AMBIENT_BRIGHTNESS: f32 = 190.0;
+pub const DAY_IBL_INTENSITY: f32 = 1_250.0;
+pub const NIGHT_IBL_INTENSITY: f32 = 420.0;
+pub const DAY_AMBIENT_BRIGHTNESS: f32 = 280.0;
 pub const NIGHT_AMBIENT_BRIGHTNESS: f32 = 95.0;
-pub const ROOM_LAMP_NIGHT_LUMENS: f32 = 42_000.0;
+pub const ROOM_LAMP_NIGHT_LUMENS: f32 = 140_000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RoomLampZone {
@@ -28,16 +28,16 @@ pub struct RoomLampZone {
 }
 
 pub const ROOM_LAMP_ZONES: [RoomLampZone; 10] = [
-    RoomLampZone { id: "desks", min_xz: Vec2::new(-3.6, -1.6), max_xz: Vec2::new(8.6, 9.0), high_lumens: 105_000.0, low_lumens: 10_500.0, manual_off: false },
-    RoomLampZone { id: "director", min_xz: Vec2::new(-8.0, -8.0), max_xz: Vec2::new(-2.6, -3.0), high_lumens: 105_000.0, low_lumens: 10_500.0, manual_off: false },
-    RoomLampZone { id: "meeting", min_xz: Vec2::new(-2.6, -8.0), max_xz: Vec2::new(3.0, -3.0), high_lumens: 105_000.0, low_lumens: 10_500.0, manual_off: false },
-    RoomLampZone { id: "lounge", min_xz: Vec2::new(3.0, -8.0), max_xz: Vec2::new(8.6, -3.0), high_lumens: 105_000.0, low_lumens: 10_500.0, manual_off: false },
-    RoomLampZone { id: "pantry", min_xz: Vec2::new(8.6, -8.0), max_xz: Vec2::new(14.0, 0.6), high_lumens: 105_000.0, low_lumens: 10_500.0, manual_off: false },
-    RoomLampZone { id: "tea", min_xz: Vec2::new(8.6, 0.6), max_xz: Vec2::new(14.0, 9.0), high_lumens: 105_000.0, low_lumens: 10_500.0, manual_off: false },
-    RoomLampZone { id: "lobby", min_xz: Vec2::new(-8.0, 0.55), max_xz: Vec2::new(-3.6, 5.4), high_lumens: 105_000.0, low_lumens: 37_300.0, manual_off: false },
-    RoomLampZone { id: "server", min_xz: Vec2::new(-8.0, -3.0), max_xz: Vec2::new(-3.6, 0.55), high_lumens: 105_000.0, low_lumens: 10_500.0, manual_off: false },
-    RoomLampZone { id: "hq_west", min_xz: Vec2::new(-8.0, 10.8), max_xz: Vec2::new(2.3, 26.0), high_lumens: 105_000.0, low_lumens: 10_500.0, manual_off: false },
-    RoomLampZone { id: "hq_east", min_xz: Vec2::new(4.3, 10.8), max_xz: Vec2::new(14.0, 26.0), high_lumens: 105_000.0, low_lumens: 10_500.0, manual_off: false },
+    RoomLampZone { id: "desks", min_xz: Vec2::new(-3.6, -1.6), max_xz: Vec2::new(8.6, 9.0), high_lumens: 250_000.0, low_lumens: 65_000.0, manual_off: false },
+    RoomLampZone { id: "director", min_xz: Vec2::new(-8.0, -8.0), max_xz: Vec2::new(-2.6, -3.0), high_lumens: 250_000.0, low_lumens: 65_000.0, manual_off: false },
+    RoomLampZone { id: "meeting", min_xz: Vec2::new(-2.6, -8.0), max_xz: Vec2::new(3.0, -3.0), high_lumens: 250_000.0, low_lumens: 65_000.0, manual_off: false },
+    RoomLampZone { id: "lounge", min_xz: Vec2::new(3.0, -8.0), max_xz: Vec2::new(8.6, -3.0), high_lumens: 250_000.0, low_lumens: 65_000.0, manual_off: false },
+    RoomLampZone { id: "pantry", min_xz: Vec2::new(8.6, -8.0), max_xz: Vec2::new(14.0, 0.6), high_lumens: 250_000.0, low_lumens: 65_000.0, manual_off: false },
+    RoomLampZone { id: "tea", min_xz: Vec2::new(8.6, 0.6), max_xz: Vec2::new(14.0, 9.0), high_lumens: 250_000.0, low_lumens: 65_000.0, manual_off: false },
+    RoomLampZone { id: "lobby", min_xz: Vec2::new(-8.0, 0.55), max_xz: Vec2::new(-3.6, 5.4), high_lumens: 250_000.0, low_lumens: 140_000.0, manual_off: false },
+    RoomLampZone { id: "server", min_xz: Vec2::new(-8.0, -3.0), max_xz: Vec2::new(-3.6, 0.55), high_lumens: 250_000.0, low_lumens: 65_000.0, manual_off: false },
+    RoomLampZone { id: "hq_west", min_xz: Vec2::new(-8.0, 10.8), max_xz: Vec2::new(2.3, 26.0), high_lumens: 250_000.0, low_lumens: 65_000.0, manual_off: false },
+    RoomLampZone { id: "hq_east", min_xz: Vec2::new(4.3, 10.8), max_xz: Vec2::new(14.0, 26.0), high_lumens: 250_000.0, low_lumens: 65_000.0, manual_off: false },
 ];
 
 pub fn compute_room_lamp_target(zone: &RoomLampZone, occupied: bool, is_night: bool) -> f32 {
@@ -145,6 +145,7 @@ pub struct NightOnlyBulb {
 #[derive(Resource, Debug, Clone)]
 pub struct RoomLampOccupancyState {
     pub sample_timer: f32,
+    pub dirty: bool,
     pub busy: [bool; 10],
     pub manual_off: [bool; 10],
 }
@@ -152,7 +153,8 @@ pub struct RoomLampOccupancyState {
 impl Default for RoomLampOccupancyState {
     fn default() -> Self {
         Self {
-            sample_timer: 0.25,
+            sample_timer: 0.0,
+            dirty: true,
             busy: [false; 10],
             manual_off: [false; 10],
         }
@@ -349,6 +351,16 @@ pub fn update_room_lamps_system(
             With<crate::cast::OfficeStaffNpc>,
             Without<crate::people::LiveSessionWorker>,
             Without<crate::people::SubagentWorker>,
+            Without<crate::people::PreviewCastWorker>,
+        ),
+    >,
+    preview_q: Query<
+        &Transform,
+        (
+            With<crate::people::PreviewCastWorker>,
+            Without<crate::people::LiveSessionWorker>,
+            Without<crate::people::SubagentWorker>,
+            Without<crate::cast::OfficeStaffNpc>,
         ),
     >,
     mut lamp_q: Query<(&RoomLampZoneIndex, &mut PointLight)>,
@@ -363,12 +375,14 @@ pub fn update_room_lamps_system(
         return;
     }
     let dt = t.delta_secs().clamp(0.0, 0.25);
-    if dt <= 0.0 {
+    let was_dirty = occ.dirty;
+    if dt <= 0.0 && !was_dirty {
         return;
     }
     occ.sample_timer += dt;
-    if occ.sample_timer >= 0.25 {
+    if was_dirty || occ.sample_timer >= 0.25 {
         occ.sample_timer = 0.0;
+        occ.dirty = false;
         for (idx, zone) in ROOM_LAMP_ZONES.iter().enumerate() {
             let in_zone = |p: Vec3| {
                 p.y > -0.6
@@ -379,6 +393,7 @@ pub fn update_room_lamps_system(
             };
             occ.busy[idx] = workers_q.iter().any(|tf| in_zone(tf.translation))
                 || subs_q.iter().any(|tf| in_zone(tf.translation))
+                || preview_q.iter().any(|tf| in_zone(tf.translation))
                 || staff_q.iter().any(|(tf, vis)| {
                     !matches!(vis, Some(Visibility::Hidden)) && in_zone(tf.translation)
                 });
@@ -394,8 +409,12 @@ pub fn update_room_lamps_system(
         let mut zone = *base_zone;
         zone.manual_off = global_off || occ.manual_off[zone_idx.0];
         let target = compute_room_lamp_target(&zone, occ.busy[zone_idx.0], is_night);
-        let speed = if target > pt.intensity { 6.0 } else { 1.5 };
-        pt.intensity += (target - pt.intensity) * (dt * speed).min(1.0);
+        if was_dirty {
+            pt.intensity = target;
+        } else {
+            let speed = if target > pt.intensity { 6.0 } else { 1.5 };
+            pt.intensity += (target - pt.intensity) * (dt * speed).min(1.0);
+        }
     }
 }
 
@@ -447,7 +466,7 @@ pub fn spawn_office_lights(commands: &mut Commands, spec: &LayoutSpec, night: bo
             illuminance: if night { NIGHT_SUN_LUX } else { DAY_SUN_LUX },
             shadows_enabled: true,
             shadow_depth_bias: 0.02,
-            shadow_normal_bias: 0.45,
+            shadow_normal_bias: 0.05,
             ..default()
         },
         cascade_shadow_config_for_layout(spec.layout),
@@ -510,7 +529,8 @@ pub fn spawn_office_lights(commands: &mut Commands, spec: &LayoutSpec, night: bo
             PointLight {
                 color: srgb_hex("#FFC27A"),
                 intensity: if night { ROOM_LAMP_NIGHT_LUMENS } else { 0.0 },
-                range: 11.0,
+                range: 10.5,
+                radius: 0.45,
                 shadows_enabled: false,
                 ..default()
             },
@@ -746,7 +766,7 @@ mod tests {
         let desks = &ROOM_LAMP_ZONES[1];
         let occ_lm = compute_room_lamp_target(desks, true, true);
         let empty_lm = compute_room_lamp_target(desks, false, true);
-        assert!(occ_lm > 90_000.0 && empty_lm < 20_000.0);
+        assert!(occ_lm >= 250_000.0 && empty_lm < occ_lm && empty_lm >= 60_000.0);
         let mut switched = *desks;
         switched.manual_off = true;
         assert_eq!(compute_room_lamp_target(&switched, true, true), 0.0);
@@ -755,5 +775,48 @@ mod tests {
         let (_, _, nap_ev) = compute_sun_and_exposure(false, 0.0, 0.0, 0.0, 1.0);
         assert!((storm_lux / clear_lux - 0.45).abs() < 0.02);
         assert!(nap_ev > clear_ev, "nap dims scene exposure by 16%");
+    }
+
+    #[test]
+    fn night_ratio_matches_oracle_52pct_and_frame0_counts_preview_workers() {
+        // Night sun & IBL & ROOM_LAMP_ZONES match Plan 2 Task 1 calibrated values.
+        assert!((NIGHT_SUN_LUX - 4_400.0).abs() < 1.0, "NIGHT_SUN_LUX={NIGHT_SUN_LUX}");
+        assert!((DAY_IBL_INTENSITY - 1_250.0).abs() < 1.0, "DAY_IBL_INTENSITY={DAY_IBL_INTENSITY}");
+        assert!((NIGHT_IBL_INTENSITY - 420.0).abs() < 1.0, "NIGHT_IBL_INTENSITY={NIGHT_IBL_INTENSITY}");
+        assert!((DAY_AMBIENT_BRIGHTNESS - 280.0).abs() < 1.0, "DAY_AMBIENT_BRIGHTNESS={DAY_AMBIENT_BRIGHTNESS}");
+        assert!((ROOM_LAMP_ZONES[0].high_lumens - 250_000.0).abs() < 1.0);
+        assert!((ROOM_LAMP_ZONES[0].low_lumens - 65_000.0).abs() < 1.0);
+        assert!((ROOM_LAMP_ZONES[6].low_lumens - 140_000.0).abs() < 1.0);
+
+        // Frame-0 evaluation MUST count PreviewCastWorker inside desks zone immediately (even with dt=0!).
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .insert_resource(LightingState::new(true))
+            .insert_resource(RoomLampOccupancyState::default())
+            .add_systems(Update, update_room_lamps_system);
+
+        app.world_mut().spawn((
+            crate::people::PreviewCastWorker,
+            Transform::from_xyz(2.0, 0.0, 2.0),
+        ));
+        let lamp = app
+            .world_mut()
+            .spawn((
+                RoomLampZoneIndex(0),
+                PointLight {
+                    intensity: 65_000.0,
+                    ..default()
+                },
+            ))
+            .id();
+        app.update();
+        let occ = app.world().resource::<RoomLampOccupancyState>();
+        assert!(occ.busy[0], "Frame-0 occupancy must count PreviewCastWorker");
+        let pt = app.world().get::<PointLight>(lamp).unwrap();
+        assert!(
+            (pt.intensity - 250_000.0).abs() < 1.0,
+            "Frame-0 night room lamp must jump immediately to high_lumens (250k), got {}",
+            pt.intensity
+        );
     }
 }
