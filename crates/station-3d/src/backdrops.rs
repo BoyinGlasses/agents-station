@@ -342,6 +342,10 @@ impl BackdropAssets {
         h
     }
 
+    pub fn track_materials(&mut self, handles: impl IntoIterator<Item = Handle<StandardMaterial>>) {
+        self.owned_materials.extend(handles);
+    }
+
     /// Uploads a `RENDER_WORLD` GPU texture owned by this backdrop.
     pub fn upload_image(&mut self, images: &mut Assets<Image>, surface: RgbaSurface) -> Handle<Image> {
         let img = upload_gpu_image(images, surface);

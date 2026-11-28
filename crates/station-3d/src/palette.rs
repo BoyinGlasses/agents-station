@@ -1018,6 +1018,31 @@ impl WorldPalette {
         self.materials.len()
     }
 
+    /// Runs `f` with this palette, then removes any newly inserted `StandardMaterial` handles
+    /// from `WorldPalette` so transient callers (e.g. `BackdropAssets`) own and purge them cleanly.
+    pub fn with_transient_materials<R>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> (R, Vec<Handle<StandardMaterial>>) {
+        let prev_keys: std::collections::HashSet<MaterialKey> =
+            self.materials.keys().copied().collect();
+        let prev_owned = self.owned_materials.len();
+        let res = f(self);
+        let mut transferred = self.owned_materials.split_off(prev_owned);
+        let new_keys: Vec<MaterialKey> = self
+            .materials
+            .keys()
+            .copied()
+            .filter(|k| !prev_keys.contains(k))
+            .collect();
+        for k in new_keys {
+            if let Some(h) = self.materials.remove(&k) {
+                transferred.push(h);
+            }
+        }
+        (res, transferred)
+    }
+
     pub fn purge_transient_images(&mut self, images: &mut Assets<Image>) {
         for h in self.owned_images.drain(..) {
             images.remove(&h);

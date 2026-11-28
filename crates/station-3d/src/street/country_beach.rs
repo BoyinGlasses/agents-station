@@ -1851,51 +1851,55 @@ pub fn spawn_countryside_backdrop(
                 crate::chibi_meshes::HairStyle::Bob,
                 crate::chibi_meshes::HairStyle::Ponytail,
             ];
-            let spawned: Vec<Entity> = world.resource_scope(
-                |world, cache: Mut<crate::chibi_meshes::ChibiMeshCache>| {
+            let (spawned, transient_mats): (Vec<Entity>, Vec<Handle<StandardMaterial>>) =
+                world.resource_scope(|world, cache: Mut<crate::chibi_meshes::ChibiMeshCache>| {
                     world.resource_scope(|world, mut pal: Mut<crate::palette::WorldPalette>| {
                         world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
-                            let mut cmds = world.commands();
-                            let mut roots = Vec::with_capacity(chibi_kids.len());
-                            for (idx, kx, kz, col) in chibi_kids {
-                                let mut cfg = crate::chibi::ChibiConfig::for_agent(
-                                    "kid",
-                                    &format!("kid-{idx}"),
-                                    idx + 17,
-                                );
-                                cfg.shirt = col;
-                                cfg.hair = "#2B2420";
-                                cfg.pants = "#2F3B52";
-                                cfg.hair_style = styles[idx % styles.len()];
-                                cfg.accessory = None;
-                                cfg.has_lanyard = false;
-                                cfg.has_coat = false;
-                                cfg.has_outerwear = false;
-                                let root = crate::chibi::spawn_chibi(
-                                    &mut cmds,
-                                    &cache,
-                                    &mut pal,
-                                    &mut mats,
-                                    &cfg,
-                                    Vec3::new(kx, GY, kz),
-                                    -PI * 0.75,
-                                    crate::chibi::WorkerAnim::Wait,
-                                    idx as f32 * 1.1,
-                                    false,
-                                );
-                                cmds.entity(root).insert((
-                                    BackdropEntity,
-                                    Transform::from_xyz(kx, GY, kz)
-                                        .with_rotation(Quat::from_rotation_y(-PI * 0.75))
-                                        .with_scale(Vec3::splat(0.6)),
-                                ));
-                                roots.push(root);
-                            }
-                            roots
+                            pal.with_transient_materials(|pal| {
+                                let mut cmds = world.commands();
+                                let mut roots = Vec::with_capacity(chibi_kids.len());
+                                for (idx, kx, kz, col) in chibi_kids {
+                                    let mut cfg = crate::chibi::ChibiConfig::for_agent(
+                                        "kid",
+                                        &format!("kid-{idx}"),
+                                        idx + 17,
+                                    );
+                                    cfg.shirt = col;
+                                    cfg.hair = "#2B2420";
+                                    cfg.pants = "#2F3B52";
+                                    cfg.hair_style = styles[idx % styles.len()];
+                                    cfg.accessory = None;
+                                    cfg.has_lanyard = false;
+                                    cfg.has_coat = false;
+                                    cfg.has_outerwear = false;
+                                    let root = crate::chibi::spawn_chibi(
+                                        &mut cmds,
+                                        &cache,
+                                        pal,
+                                        &mut mats,
+                                        &cfg,
+                                        Vec3::new(kx, GY, kz),
+                                        -PI * 0.75,
+                                        crate::chibi::WorkerAnim::Wait,
+                                        idx as f32 * 1.1,
+                                        false,
+                                    );
+                                    cmds.entity(root).insert((
+                                        BackdropEntity,
+                                        Transform::from_xyz(kx, GY, kz)
+                                            .with_rotation(Quat::from_rotation_y(-PI * 0.75))
+                                            .with_scale(Vec3::splat(0.6)),
+                                    ));
+                                    roots.push(root);
+                                }
+                                roots
+                            })
                         })
                     })
-                },
-            );
+                });
+            if let Some(mut ba) = world.get_resource_mut::<BackdropAssets>() {
+                ba.track_materials(transient_mats);
+            }
             let _ = spawned;
         });
     }
