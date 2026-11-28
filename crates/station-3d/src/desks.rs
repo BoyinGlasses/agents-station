@@ -2171,6 +2171,12 @@ mod tests {
                 subagents: Vec::new(),
             },
         ];
+        // Complete initial boot snapshot first so newly added live sessions arrive from the lift.
+        crate::people::sync_live_workers_in_world(
+            app.world_mut(),
+            &[],
+            crate::chibi::ChibiLook::Pixar,
+        );
         crate::people::sync_live_workers_in_world(app.world_mut(), &specs, crate::chibi::ChibiLook::Pixar);
 
         for _ in 0..3 {
