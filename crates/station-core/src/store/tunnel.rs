@@ -181,6 +181,108 @@ fn resolve_cloudflared_bin(data_dir: &Path) -> PathBuf {
     PathBuf::from(if cfg!(windows) { "cloudflared.exe" } else { "cloudflared" })
 }
 
+pub async fn ensure_cloudflared_bin(data_dir: &Path) -> PathBuf {
+    let bin = resolve_cloudflared_bin(data_dir);
+    if bin.is_file() {
+        return bin;
+    }
+    if let (Ok(url), Ok(sha)) = (
+        std::env::var("OFFICE_CLOUDFLARED_URL"),
+        std::env::var("OFFICE_CLOUDFLARED_SHA256"),
+    ) {
+        let dest = data_dir
+            .join("bin")
+            .join(if cfg!(windows) { "cloudflared.exe" } else { "cloudflared" });
+        if let Ok(path) = download_and_verify_cloudflared(&dest, &url, &sha).await {
+            return path;
+        }
+    }
+    bin
+}
+
+pub fn is_tunnel_registered_line(line: &str) -> bool {
+    line.contains("Registered tunnel connection")
+}
+
+pub fn is_tunnel_revoked_line(line: &str) -> bool {
+    let low = line.to_ascii_lowercase();
+    low.contains("tunnel not found") || low.contains("failed to serve quic connection") && low.contains("not found")
+}
+
+pub fn named_tunnel_run_args(data_dir: &Path, domain: &str, origin_url: &str) -> Vec<String> {
+    let creds = data_dir.join("cloudflared-creds.json");
+    let mut args = vec![
+        "tunnel".to_owned(),
+        "--no-autoupdate".to_owned(),
+        "run".to_owned(),
+        "--url".to_owned(),
+        origin_url.to_owned(),
+    ];
+    if creds.is_file() {
+        args.push("--credentials-file".to_owned());
+        args.push(creds.to_string_lossy().into_owned());
+    }
+    args.push(domain.to_owned());
+    args
+}
+
+pub async fn setup_named_tunnel(data_dir: &Path, domain: &str) -> anyhow::Result<Vec<String>> {
+    let bin = ensure_cloudflared_bin(data_dir).await;
+    let tunnel_name = format!(
+        "agents-station-{}",
+        domain.replace('.', "-").chars().take(32).collect::<String>()
+    );
+    let mut steps = Vec::new();
+    for argv in [
+        vec!["tunnel".to_owned(), "login".to_owned()],
+        vec!["tunnel".to_owned(), "create".to_owned(), tunnel_name.clone()],
+        vec![
+            "tunnel".to_owned(),
+            "route".to_owned(),
+            "dns".to_owned(),
+            tunnel_name,
+            domain.to_owned(),
+        ],
+    ] {
+        let mut cmd = Command::new(&bin);
+        cmd.args(&argv)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd.output().await?;
+        steps.push(format!("{} -> {}", argv.join(" "), out.status));
+    }
+    Ok(steps)
+}
+
+async fn notify_push_tunnel_url(state: &Arc<AppState>, url: &str) {
+    let deliveries = {
+        let push = state.push.lock().unwrap_or_else(|e| e.into_inner());
+        let msg = crate::store::push::PushMessage {
+            title: "Agents Station · Tunnel Ready".to_owned(),
+            body: format!("New remote URL: {url}"),
+            url: format!("{url}/phone"),
+            tag: Some("tunnel-url".to_owned()),
+            urgent: false,
+        };
+        push.prepare_deliveries(&msg, crate::state::sessions::now_ms() / 1000)
+    };
+    if deliveries.is_empty() {
+        return;
+    }
+    let dead = crate::store::push::deliver_prepared(deliveries).await;
+    if !dead.is_empty() {
+        let mut push = state.push.lock().unwrap_or_else(|e| e.into_inner());
+        for ep in dead {
+            push.remove(&ep);
+        }
+    }
+}
+
 /// Manages a `cloudflared` quick-tunnel subprocess paired with a dedicated ephemeral `127.0.0.1:0`
 /// Axum listener carrying `ViaTunnel(true)`.
 ///
@@ -216,8 +318,11 @@ impl TunnelManager {
             .snapshot()
     }
 
-    pub async fn start(&self, state: Arc<AppState>) -> TunnelSnapshot {
-        self.start_with_command(state, None).await
+    pub fn start<'a>(
+        &'a self,
+        state: Arc<AppState>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = TunnelSnapshot> + Send + 'a>> {
+        Box::pin(self.start_with_command(state, None))
     }
 
     pub async fn start_with_command(
@@ -241,6 +346,22 @@ impl TunnelManager {
             guard.error = None;
             guard.generation
         };
+
+        let state_weak = Arc::downgrade(&state);
+        let named_domain = if cmd_override.is_none() {
+            state
+                .prefs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get("tunnelDomain")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        let auto_restart_on_revoke = cmd_override.is_none();
 
         let handle = match start_tunnel_http_server(state, 0).await {
             Ok(h) => h,
@@ -276,15 +397,20 @@ impl TunnelManager {
                     .map(|arg| arg.replace("{url}", &origin_url))
                     .collect::<Vec<_>>(),
             ),
-            None => (
-                resolve_cloudflared_bin(&self.data_dir),
-                vec![
-                    "tunnel".to_owned(),
-                    "--no-autoupdate".to_owned(),
-                    "--url".to_owned(),
-                    origin_url,
-                ],
-            ),
+            None => {
+                let bin = ensure_cloudflared_bin(&self.data_dir).await;
+                let args = if let Some(ref domain) = named_domain {
+                    named_tunnel_run_args(&self.data_dir, domain, &origin_url)
+                } else {
+                    vec![
+                        "tunnel".to_owned(),
+                        "--no-autoupdate".to_owned(),
+                        "--url".to_owned(),
+                        origin_url,
+                    ]
+                };
+                (bin, args)
+            }
         };
 
         let mut cmd = Command::new(&bin);
@@ -329,26 +455,75 @@ impl TunnelManager {
             guard.port = Some(port);
             guard.server_shutdown = Some(handle.shutdown);
             guard.child = Some(child);
+            if let Some(ref domain) = named_domain {
+                guard.url = Some(format!("https://{domain}"));
+                guard.host = Some(domain.clone());
+            }
             guard.snapshot()
         };
 
         if let Some(err_pipe) = stderr {
             let inner = Arc::clone(&self.inner);
+            let st_weak = state_weak.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(err_pipe);
                 let mut buf = Vec::with_capacity(256);
+                let mut registered = false;
+                let mut revoked = false;
                 while let Ok(Some(line)) = read_bounded_line(&mut reader, &mut buf, MAX_LINE_BYTES).await {
-                    if let Some(url) = parse_trycloudflare_url(&line)
-                        && let Some(host) = extract_https_host(&url)
-                    {
+                    if is_tunnel_registered_line(&line) {
+                        registered = true;
                         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-                        if guard.generation == my_gen {
-                            guard.url = Some(url);
-                            guard.host = Some(host);
+                        if guard.generation == my_gen && guard.url.is_some() {
                             guard.state = "on".to_owned();
                             guard.error = None;
                         }
                     }
+                    if let Some(url) = parse_trycloudflare_url(&line)
+                        && let Some(host) = extract_https_host(&url)
+                    {
+                        let changed = {
+                            let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                            if guard.generation == my_gen {
+                                let is_new = guard.url.as_deref() != Some(url.as_str());
+                                guard.url = Some(url.clone());
+                                guard.host = Some(host);
+                                guard.state = "on".to_owned();
+                                guard.error = None;
+                                is_new
+                            } else {
+                                false
+                            }
+                        };
+                        if changed && let Some(st) = st_weak.upgrade() {
+                            let url_push = url.clone();
+                            tokio::spawn(async move {
+                                notify_push_tunnel_url(&st, &url_push).await;
+                            });
+                        }
+                    }
+                    if registered && is_tunnel_revoked_line(&line) {
+                        revoked = true;
+                        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.generation == my_gen {
+                            guard.teardown_locked();
+                            guard.state = "error".to_owned();
+                            guard.url = None;
+                            guard.host = None;
+                            guard.port = None;
+                            guard.error = Some("Tunnel not found (revoked)".to_owned());
+                        }
+                        break;
+                    }
+                }
+                if revoked {
+                    if auto_restart_on_revoke && let Some(st) = st_weak.upgrade() {
+                        tokio::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                            let _ = Box::pin(st.tunnel.start(Arc::clone(&st))).await;
+                        });
+                    }
+                    return;
                 }
                 // Child exited (stderr EOF): tear down child + fire `server_shutdown` immediately
                 // so the ephemeral Axum listener drops its `Arc<AppState>` without lingering.
@@ -745,5 +920,48 @@ mod tests {
             b"hello",
             "0000000000000000000000000000000000000000000000000000000000000000"
         ));
+    }
+
+    #[tokio::test]
+    async fn detects_tunnel_not_found_after_registered_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+
+        #[cfg(windows)]
+        let cmd = (
+            PathBuf::from("cmd.exe"),
+            vec![
+                "/C".to_owned(),
+                "echo INF https://revoked-test-99.trycloudflare.com 1>&2 & echo INF Registered tunnel connection connIndex=0 1>&2 & echo ERR Tunnel not found 1>&2 & ping -n 6 127.0.0.1 >nul".to_owned(),
+            ],
+        );
+        #[cfg(not(windows))]
+        let cmd = (
+            PathBuf::from("sh"),
+            vec![
+                "-c".to_owned(),
+                "echo 'INF https://revoked-test-99.trycloudflare.com' >&2; echo 'INF Registered tunnel connection connIndex=0' >&2; echo 'ERR Tunnel not found' >&2; sleep 6".to_owned(),
+            ],
+        );
+
+        let _ = state
+            .tunnel
+            .start_with_command(Arc::clone(&state), Some(cmd))
+            .await;
+
+        let mut revoked = false;
+        for _ in 0..50 {
+            let snap = state.tunnel.snapshot();
+            if snap.error.as_deref().is_some_and(|e| e.to_ascii_lowercase().contains("revoked") || e.to_ascii_lowercase().contains("not found")) {
+                revoked = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = state.tunnel.stop();
+        assert!(
+            revoked,
+            "TunnelManager must detect 'Tunnel not found' after 'Registered tunnel connection' even while child stays alive"
+        );
     }
 }
