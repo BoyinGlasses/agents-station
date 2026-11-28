@@ -137,6 +137,59 @@ pub const KARAOKE_SONGS: [KaraokeSong; 4] = [
     },
 ];
 
+impl KaraokeSong {
+    /// Full vocal phrase duration in seconds (`4` intro beats + every lyric word beat, `karaoke-songs.js`).
+    pub fn duration_secs(&self) -> f32 {
+        let words: usize = self
+            .lyrics_vi
+            .iter()
+            .map(|line| line.split_whitespace().count())
+            .sum();
+        (4.0 + words as f32) * self.beat_secs.max(0.2)
+    }
+}
+
+/// Perimeter `ringWay` around the billiards table so players never cut through the pool felt (`billiards.js`).
+pub fn billiards_ring_way(from: Vec3, to: Vec3, table_x: f32, table_z: f32) -> Vec<Vec3> {
+    let corners = [
+        Vec3::new(table_x - 1.35, 0.0, table_z - 1.05),
+        Vec3::new(table_x + 1.35, 0.0, table_z - 1.05),
+        Vec3::new(table_x + 1.35, 0.0, table_z + 1.05),
+        Vec3::new(table_x - 1.35, 0.0, table_z + 1.05),
+    ];
+    let nearest = |p: Vec3| -> usize {
+        corners
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| a.distance_squared(p).total_cmp(&b.distance_squared(p)))
+            .map(|(i, _)| i)
+            .unwrap_or(0)
+    };
+    let s = nearest(from);
+    let e = nearest(to);
+    if s == e {
+        return vec![to];
+    }
+    let cw = (e + 4 - s) % 4;
+    let ccw = (s + 4 - e) % 4;
+    let mut path = Vec::with_capacity(5);
+    let mut cur = s;
+    path.push(corners[cur]);
+    if cw <= ccw {
+        for _ in 0..cw {
+            cur = (cur + 1) % 4;
+            path.push(corners[cur]);
+        }
+    } else {
+        for _ in 0..ccw {
+            cur = (cur + 3) % 4;
+            path.push(corners[cur]);
+        }
+    }
+    path.push(to);
+    path
+}
+
 /// Deterministic Vietnamese karaoke machine score (`karaoke.js:111`: 78..=100, weighted to 90s).
 pub fn karaoke_score(seed: u32) -> u8 {
     let h = seed.wrapping_mul(2_654_435_761) ^ (seed >> 13);
@@ -576,7 +629,8 @@ pub fn step_office_games_system(
             eng.play_karaoke_phrase(song, state.karaoke_elapsed, false);
         }
         state.karaoke_elapsed += dt;
-        if state.karaoke_elapsed >= 4.0 {
+        let full_dur = song.duration_secs();
+        if state.karaoke_elapsed >= full_dur {
             let seed = clock
                 .day_index
                 .wrapping_mul(97)
@@ -828,10 +882,13 @@ pub fn step_office_games_system(
                     false,
                     WorkerAnim::Sing,
                 );
+                let song_dwell =
+                    KARAOKE_SONGS[state.karaoke_song_index % KARAOKE_SONGS.len()].duration_secs()
+                        + 5.0;
                 commands.entity(ent).insert(ActiveRoutine::new(
                     RoutineKind::Karaoke,
                     slot as u8,
-                    18.0,
+                    song_dwell,
                     home_pos,
                     home_yaw,
                     home_sit,
@@ -1139,8 +1196,8 @@ mod tests {
         assert!(game >= 1, "Gaming should claim at least 1 worker");
         assert!(ktv >= 1, "Karaoke should claim at least 1 worker");
 
-        // Advance long enough for karaoke to sing & score (78..=100) and foosball rally to tick.
-        tick(&mut world, &mut sched, 320, 100);
+        // Advance long enough for karaoke to sing full song & score (78..=100) and foosball rally to tick.
+        tick(&mut world, &mut sched, 420, 100);
         let st = world.resource::<OfficeGamesState>();
         assert!(st.foosball_rally_ticks > 0, "Foosball must advance rally ticks");
         let score = st
@@ -1329,6 +1386,59 @@ mod tests {
         assert!(
             occ.manual_off[1..].iter().all(|&off| !off),
             "Pro wall switch must NEVER turn off non-desk room lamp zones"
+        );
+    }
+
+    #[test]
+    fn karaoke_plays_full_song_duration_not_4s() {
+        let song0 = &KARAOKE_SONGS[0];
+        assert!(
+            song0.duration_secs() >= 18.0,
+            "full karaoke song duration must be >= 18s, got {}",
+            song0.duration_secs()
+        );
+
+        let mut world = build_pro_world_with_resting_workers(2);
+        let mut sched = Schedule::default();
+        sched.add_systems(
+            (
+                begin_cast_tick_system,
+                step_office_games_system,
+                step_nav_walkers_system,
+            )
+                .chain(),
+        );
+        world.resource_mut::<CastEvents>().force_karaoke = true;
+        tick(&mut world, &mut sched, 1, 50);
+
+        // Advance until singer reaches Singing stage
+        for _ in 0..150 {
+            tick(&mut world, &mut sched, 1, 100);
+            if world.resource::<OfficeGamesState>().karaoke_stage == KaraokeStage::Singing {
+                break;
+            }
+        }
+        assert_eq!(
+            world.resource::<OfficeGamesState>().karaoke_stage,
+            KaraokeStage::Singing
+        );
+
+        // Advance 5.0 seconds (> old 4.0s cutoff): MUST still be singing, NOT prematurely scored!
+        tick(&mut world, &mut sched, 50, 100);
+        let st_mid = world.resource::<OfficeGamesState>();
+        assert_eq!(
+            st_mid.karaoke_stage,
+            KaraokeStage::Singing,
+            "karaoke must still be singing at 5s (not cut off at 4s)"
+        );
+        assert!(st_mid.karaoke_last_score.is_none());
+
+        // Advance remaining song duration -> must score cleanly in 78..=100
+        tick(&mut world, &mut sched, 260, 100);
+        let st_end = world.resource::<OfficeGamesState>();
+        assert!(
+            st_end.karaoke_last_score.is_some_and(|s| (78..=100).contains(&s)),
+            "karaoke must finish full song and award score"
         );
     }
 }
