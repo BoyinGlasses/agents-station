@@ -97,6 +97,27 @@ pub async fn get_demo_html() -> Html<&'static str> {
     Html(DEMO_HTML_TEMPLATE)
 }
 
+fn maybe_attach_qr_cookie(
+    mut resp: Response,
+    state: &AppState,
+    headers: &HeaderMap,
+    peer: Option<std::net::SocketAddr>,
+    via_tunnel: bool,
+    q: &HashMap<String, String>,
+) -> Response {
+    if !via_tunnel
+        && !is_loopback_peer(peer, via_tunnel, headers)
+        && let Some(k) = q.get("k").map(String::as_str)
+        && constant_time_eq(k, state.auth.token())
+    {
+        let cookie = state.auth.set_cookie_header(true, via_tunnel);
+        if let Ok(hv) = HeaderValue::from_str(&cookie) {
+            resp.headers_mut().insert(header::SET_COOKIE, hv);
+        }
+    }
+    resp
+}
+
 pub async fn get_root(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -113,7 +134,14 @@ pub async fn get_root(
     ) {
         return Redirect::to("/pin").into_response();
     }
-    Html(render_phone_html(&state)).into_response()
+    maybe_attach_qr_cookie(
+        Html(render_phone_html(&state)).into_response(),
+        &state,
+        &headers,
+        peer,
+        via_tunnel,
+        &q,
+    )
 }
 
 pub async fn get_phone(
@@ -132,7 +160,14 @@ pub async fn get_phone(
     ) {
         return Redirect::to("/pin").into_response();
     }
-    Html(render_phone_html(&state)).into_response()
+    maybe_attach_qr_cookie(
+        Html(render_phone_html(&state)).into_response(),
+        &state,
+        &headers,
+        peer,
+        via_tunnel,
+        &q,
+    )
 }
 
 pub async fn get_pin() -> Html<&'static str> {
@@ -158,7 +193,12 @@ pub async fn post_pin(
     let expected = state.auth.current_pin();
     let matched = constant_time_eq(pin, &expected);
     let ip = if via_tunnel {
-        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        headers
+            .get("cf-connecting-ip")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .and_then(|s| s.trim().parse::<IpAddr>().ok())
+            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
     } else {
         peer.map(|a| a.ip())
             .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
@@ -194,11 +234,26 @@ pub async fn get_manifest() -> Response {
         "start_url": "/phone",
         "display": "standalone",
         "background_color": "#14161e",
-        "theme_color": "#d66440"
+        "theme_color": "#d66440",
+        "icons": [
+            { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+        ]
     });
     (
         [(header::CONTENT_TYPE, "application/manifest+json")],
         body.to_string(),
+    )
+        .into_response()
+}
+
+pub async fn get_icon_svg() -> Response {
+    const ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#14161e"/><circle cx="64" cy="64" r="44" fill="#d66440"/><circle cx="64" cy="64" r="18" fill="#f5f0e8"/></svg>"##;
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        ICON_SVG,
     )
         .into_response()
 }
@@ -308,12 +363,19 @@ textarea{min-height:84px;resize:vertical}
   <button id="push-btn" class="btn" type="button">Enable Push</button>
 </header>
 <nav class="tabs" role="tablist">
-  <button class="tab active" data-tab="live" type="button" id="t-live">Live</button>
+  <button class="tab active" data-tab="home" type="button" id="t-home">Overview</button>
+  <button class="tab" data-tab="live" type="button" id="t-live">Live</button>
   <button class="tab" data-tab="chat" type="button" id="t-chat">Chat</button>
   <button class="tab" data-tab="task" type="button" id="t-task">Task</button>
   <button class="tab" data-tab="sys" type="button" id="t-sys">System</button>
 </nav>
-<section id="tab-live" class="panel active">
+<section id="tab-home" class="panel active">
+  <div id="home-summary" class="card">Loading overview…</div>
+  <div id="home-quotas" class="card">4-Agent Quotas</div>
+  <div id="home-perms"></div>
+  <div id="home-working"></div>
+</section>
+<section id="tab-live" class="panel">
   <div id="perms"></div>
   <div id="app"><!--APP--></div>
 </section>
@@ -329,7 +391,7 @@ textarea{min-height:84px;resize:vertical}
     <label class="meta" for="task-dir" id="lbl-proj">Project / Session</label>
     <select id="task-dir"></select>
     <div class="row">
-      <select id="task-agent" style="flex:1"><option value="claude">Claude</option><option value="codex">Codex</option><option value="opencode">OpenCode</option></select>
+      <select id="task-agent" style="flex:1"><option value="claude">Claude Code</option><option value="codex">Codex</option><option value="antigravity">Antigravity</option><option value="opencode">OpenCode</option></select>
     </div>
     <div style="margin-top:10px"><textarea id="task-text" placeholder="Send a prompt or task…"></textarea></div>
     <div class="row">
@@ -347,17 +409,17 @@ textarea{min-height:84px;resize:vertical}
 (() => {
   const LANG = document.documentElement.lang || 'en';
   const I18N = {
-    en: { live:'Live', chat:'Chat', task:'Task', sys:'System', allow:'Allow', deny:'Deny', skip:'Skip', arm:'Tap again to Allow', answer:'Answer', approvePlan:'Approve Plan', rejectPlan:'Reject', noSess:'No active sessions', connOk:'Live', connRe:'Reconnecting…' },
-    vi: { live:'Trực tiếp', chat:'Trò chuyện', task:'Giao việc', sys:'Hệ thống', allow:'Cho phép', deny:'Từ chối', skip:'Bỏ qua', arm:'Nhấn lại để Cho phép', answer:'Trả lời', approvePlan:'Duyệt kế hoạch', rejectPlan:'Từ chối', noSess:'Chưa có phiên nào', connOk:'Trực tiếp', connRe:'Đang kết nối lại…' },
-    th: { live:'สด', chat:'แชท', task:'สั่งงาน', sys:'ระบบ', allow:'อนุญาต', deny:'ปฏิเสธ', skip:'ข้าม', arm:'แตะอีกครั้งเพื่ออนุญาต', answer:'ตอบกลับ', approvePlan:'อนุมัติแผน', rejectPlan:'ปฏิเสธ', noSess:'ไม่มีเซสชันที่ทำงาน', connOk:'สด', connRe:'กำลังเชื่อมต่อใหม่…' }
-  }[LANG] || { live:'Live', chat:'Chat', task:'Task', sys:'System', allow:'Allow', deny:'Deny', skip:'Skip', arm:'Tap again to Allow', answer:'Answer', approvePlan:'Approve Plan', rejectPlan:'Reject', noSess:'No active sessions', connOk:'Live', connRe:'Reconnecting…' };
+    en: { home:'Overview', live:'Live', chat:'Chat', task:'Task', sys:'System', allow:'Allow', deny:'Deny', skip:'Skip', arm:'Tap again to Allow', answer:'Answer', approvePlan:'Approve Plan', revisePlan:'Revise', rejectPlan:'Reject', noSess:'No active sessions', connOk:'Live', connRe:'Reconnecting…' },
+    vi: { home:'Tổng quan', live:'Trực tiếp', chat:'Trò chuyện', task:'Giao việc', sys:'Hệ thống', allow:'Cho phép', deny:'Từ chối', skip:'Bỏ qua', arm:'Nhấn lại để Cho phép', answer:'Trả lời', approvePlan:'Duyệt kế hoạch', revisePlan:'Sửa lại', rejectPlan:'Từ chối', noSess:'Chưa có phiên nào', connOk:'Trực tiếp', connRe:'Đang kết nối lại…' },
+    th: { home:'ภาพรวม', live:'สด', chat:'แชท', task:'สั่งงาน', sys:'ระบบ', allow:'อนุญาต', deny:'ปฏิเสธ', skip:'ข้าม', arm:'แตะอีกครั้งเพื่ออนุญาต', answer:'ตอบกลับ', approvePlan:'อนุมัติแผน', revisePlan:'แก้ไข', rejectPlan:'ปฏิเสธ', noSess:'ไม่มีเซสชันที่ทำงาน', connOk:'สด', connRe:'กำลังเชื่อมต่อใหม่…' }
+  }[LANG] || { home:'Overview', live:'Live', chat:'Chat', task:'Task', sys:'System', allow:'Allow', deny:'Deny', skip:'Skip', arm:'Tap again to Allow', answer:'Answer', approvePlan:'Approve Plan', revisePlan:'Revise', rejectPlan:'Reject', noSess:'No active sessions', connOk:'Live', connRe:'Reconnecting…' };
   const setTxt = (id, t) => { const n = document.getElementById(id); if (n) n.textContent = t; };
-  setTxt('t-live', I18N.live); setTxt('t-chat', I18N.chat); setTxt('t-task', I18N.task); setTxt('t-sys', I18N.sys);
+  setTxt('t-home', I18N.home); setTxt('t-live', I18N.live); setTxt('t-chat', I18N.chat); setTxt('t-task', I18N.task); setTxt('t-sys', I18N.sys);
 
   const qs = new URLSearchParams(location.search);
   const kParam = qs.get('k');
   const withKey = (p) => kParam ? p + (p.includes('?') ? '&' : '?') + 'k=' + encodeURIComponent(kParam) : p;
-  const state = { local: false, phoneApprove: false, phoneTasks: false, sessions: [], perms: [], chat: [], projects: [], taskSessions: [], armed: null };
+  const state = { local: false, phoneApprove: false, phoneTasks: false, sessions: [], perms: [], chat: [], projects: [], taskSessions: [], armed: null, seq: 0, sys: null };
 
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
@@ -380,10 +442,34 @@ textarea{min-height:84px;resize:vertical}
     btn.addEventListener('click', () => {
       for (const b of document.querySelectorAll('.tab')) b.classList.toggle('active', b === btn);
       for (const p of document.querySelectorAll('.panel')) p.classList.toggle('active', p.id === 'tab-' + btn.dataset.tab);
+      if (btn.dataset.tab === 'home') { renderHome(); loadSys(); }
       if (btn.dataset.tab === 'chat') loadChat();
       if (btn.dataset.tab === 'task') loadTasks();
       if (btn.dataset.tab === 'sys') loadSys();
     });
+  }
+
+  function renderHome() {
+    const sum = document.getElementById('home-summary');
+    const qBox = document.getElementById('home-quotas');
+    const hPerms = document.getElementById('home-perms');
+    const hWork = document.getElementById('home-working');
+    if (!sum) return;
+    const working = state.sessions.filter(s => s.status === 'work');
+    const verdict = state.sys ? String(state.sys.verdict || 'ok').toUpperCase() : 'OK';
+    sum.replaceChildren(
+      el('div', null, 'Approvals: ' + state.perms.length + ' · Working: ' + working.length + '/' + state.sessions.length + ' · Host: ' + verdict)
+    );
+    const byAgent = { claude: 0, codex: 0, antigravity: 0, opencode: 0 };
+    for (const s of state.sessions) {
+      const a = String(s.agent || 'claude').toLowerCase();
+      if (a in byAgent) byAgent[a] += 1;
+    }
+    qBox.replaceChildren(
+      el('div', null, 'Claude: ' + byAgent.claude + ' · Codex: ' + byAgent.codex + ' · Antigravity: ' + byAgent.antigravity + ' · OpenCode: ' + byAgent.opencode)
+    );
+    hPerms.replaceChildren(...state.perms.map(p => el('div', 'card perm', (p.name || 'Agent') + ' · ' + (p.label || p.detail || 'Approval'))));
+    hWork.replaceChildren(...working.map(s => el('div', 'card', (s.name || s.id) + ' (' + (s.agent || 'claude') + ') · ' + (s.last_prompt || s.status))));
   }
 
   async function loadSys() {
@@ -391,8 +477,9 @@ textarea{min-height:84px;resize:vertical}
     const sysBox = document.getElementById('sys-box');
     const acctBox = document.getElementById('acct-box');
     if (sysRes.ok && sysRes.data) {
+      state.sys = sysRes.data;
       const s = sysRes.data;
-      const ramGb = ((s.ram?.usedMb || 0) / 1024).toFixed(1) + '/' + ((s.ram?.totalMb || 0) / 1024).toFixed(1) + ' GB';
+      const ramGb = ((s.mem?.used || s.ram?.usedMb * 1048576 || 0) / 1073741824).toFixed(1) + '/' + ((s.mem?.total || s.ram?.totalMb * 1048576 || 0) / 1073741824).toFixed(1) + ' GB';
       const cpuPct = Math.round(s.cpu?.percent || 0) + '%';
       const bat = s.battery ? (' · Bat ' + s.battery.pct + '%' + (s.battery.charging ? '⚡' : '')) : '';
       const v = s.verdict?.level || s.verdict || 'ok';
@@ -400,6 +487,7 @@ textarea{min-height:84px;resize:vertical}
         el('div', null, 'Host: ' + String(v).toUpperCase() + ' · CPU ' + cpuPct + ' · RAM ' + ramGb + bat),
         el('div', 'meta', 'Sessions: ' + String(state.sessions.length))
       );
+      renderHome();
     }
     if (state.local) {
       const aRes = await apiJson('/api/accounts');
@@ -434,16 +522,25 @@ textarea{min-height:84px;resize:vertical}
         if (questions.length) {
           for (const q of questions) {
             const qKey = String(q.question || p.detail || 'Question');
-            card.appendChild(el('div', 'meta', qKey));
+            const multi = !!q.multiSelect;
+            const chosen = new Set();
+            card.appendChild(el('div', 'meta', qKey + (multi ? ' (multi-select)' : '')));
             if (Array.isArray(q.options)) {
               const optsRow = el('div', 'row');
               for (const opt of q.options) {
-                const ob = el('button', 'btn', opt.label || '');
+                const label = String(opt.label || '');
+                const ob = el('button', 'btn', label);
                 ob.type = 'button';
                 ob.addEventListener('click', () => {
-                  answers[qKey] = String(opt.label || '');
-                  for (const sib of optsRow.children) sib.classList.remove('primary');
-                  ob.classList.add('primary');
+                  if (multi) {
+                    if (chosen.has(label)) { chosen.delete(label); ob.classList.remove('primary'); }
+                    else { chosen.add(label); ob.classList.add('primary'); }
+                    answers[qKey] = Array.from(chosen).join(', ');
+                  } else {
+                    answers[qKey] = label;
+                    for (const sib of optsRow.children) sib.classList.remove('primary');
+                    ob.classList.add('primary');
+                  }
                 });
                 optsRow.appendChild(ob);
               }
@@ -478,6 +575,9 @@ textarea{min-height:84px;resize:vertical}
       } else if (p.kind === 'plan') {
         const planText = p.tool_input && p.tool_input.plan ? String(p.tool_input.plan) : '';
         if (planText) card.appendChild(el('div', 'detail', planText.slice(0, 600)));
+        const revInp = el('input');
+        revInp.placeholder = 'Optional revision feedback…';
+        card.appendChild(el('div', 'row')).appendChild(revInp);
         const row = el('div', 'row');
         const allowBtn = el('button', 'btn allow', I18N.approvePlan);
         allowBtn.type = 'button';
@@ -486,14 +586,21 @@ textarea{min-height:84px;resize:vertical}
           await apiJson('/api/perm', { id: p.id, choice: 'allow' });
           refreshLive();
         });
+        const revBtn = el('button', 'btn', I18N.revisePlan);
+        revBtn.type = 'button';
+        revBtn.addEventListener('click', async () => {
+          revBtn.disabled = true;
+          await apiJson('/api/perm', { id: p.id, choice: 'revise', reason: revInp.value.trim() });
+          refreshLive();
+        });
         const denyBtn = el('button', 'btn deny', I18N.rejectPlan);
         denyBtn.type = 'button';
         denyBtn.addEventListener('click', async () => {
           denyBtn.disabled = true;
-          await apiJson('/api/perm', { id: p.id, choice: 'deny' });
+          await apiJson('/api/perm', { id: p.id, choice: 'deny', reason: revInp.value.trim() });
           refreshLive();
         });
-        row.append(allowBtn, denyBtn);
+        row.append(allowBtn, revBtn, denyBtn);
         card.appendChild(row);
       } else if (p.kind === 'denied') {
         const row = el('div', 'row');
@@ -562,10 +669,34 @@ textarea{min-height:84px;resize:vertical}
       card.appendChild(head);
       if (s.agent) card.appendChild(el('div', 'meta', String(s.agent) + (s.cwd ? ' · ' + String(s.cwd) : '')));
       if (s.last_prompt) card.appendChild(el('div', 'prompt', s.last_prompt));
+      const logBox = el('div', 'meta');
+      const actRow = el('div', 'row');
+      const logBtn = el('button', 'btn', 'Log');
+      logBtn.type = 'button';
+      logBtn.addEventListener('click', async () => {
+        const res = await apiJson('/api/log?id=' + encodeURIComponent(s.id || '') + '&limit=8');
+        if (res.ok && res.data && Array.isArray(res.data.items)) {
+          logBox.replaceChildren(...res.data.items.slice(-5).map(it => el('div', 'detail', (it.role || it.k || '') + ': ' + String(it.text || it.label || '').slice(0, 140))));
+        }
+      });
+      const msgInp = el('input');
+      msgInp.placeholder = 'Reply or steer…';
+      msgInp.style.flex = '1';
+      const sendBtn = el('button', 'btn primary', 'Send');
+      sendBtn.type = 'button';
+      sendBtn.addEventListener('click', async () => {
+        const txt = msgInp.value.trim();
+        if (!txt) return;
+        msgInp.value = '';
+        await apiJson('/api/tasks/steer', { sid: s.id, dir: s.cwd, text: txt });
+        refreshLive();
+      });
+      actRow.append(logBtn, msgInp, sendBtn);
+      card.append(actRow, logBox);
       nodes.push(card);
     }
     if (!nodes.length && !state.perms.length) {
-      nodes.push(el('div', 'card', 'No active sessions'));
+      nodes.push(el('div', 'card', I18N.noSess));
     }
     root.replaceChildren(...nodes);
   }
@@ -642,8 +773,10 @@ textarea{min-height:84px;resize:vertical}
       state.local = !!liveRes.data.local;
       state.sessions = Array.isArray(liveRes.data.sessions) ? liveRes.data.sessions : [];
       state.perms = Array.isArray(liveRes.data.perms) ? liveRes.data.perms : [];
+      if (typeof liveRes.data.seq === 'number') state.seq = liveRes.data.seq;
       renderPerms();
       renderSessions();
+      renderHome();
     }
   }
 
@@ -764,33 +897,66 @@ textarea{min-height:84px;resize:vertical}
     }
   });
 
-  // Live SSE stream
+  // Live SSE stream with automatic /api/live?since= long-poll fallback on *.trycloudflare.com
   const conn = document.getElementById('conn');
-  const es = new EventSource(withKey('/stream'));
-  es.onopen = () => { conn.textContent = 'Live'; conn.className = 'pill ok'; };
-  es.onerror = () => { conn.textContent = 'Reconnecting…'; conn.className = 'pill'; };
-  es.onmessage = (e) => {
-    let d;
-    try { d = JSON.parse(e.data); } catch { return; }
-    if (d.k === 'snap') {
-      state.local = !!d.local;
-      state.sessions = Array.isArray(d.sessions) ? d.sessions : [];
-      state.perms = Array.isArray(d.perms) ? d.perms : [];
-      renderPerms();
-      renderSessions();
-    } else if (d.k === 'phone') {
-      state.phoneApprove = !!d.approve;
-      state.phoneTasks = !!d.tasks;
-      renderPerms();
-      renderTaskTargets();
-    } else if (d.k === 'chat') {
-      loadChat();
-    } else {
-      refreshLive();
+  let sseErrors = 0;
+  let longPolling = false;
+  async function startLongPoll() {
+    if (longPolling) return;
+    longPolling = true;
+    conn.textContent = I18N.connOk; conn.className = 'pill ok';
+    while (longPolling) {
+      try {
+        const res = await apiJson('/api/live?since=' + encodeURIComponent(String(state.seq || 0)));
+        if (res.ok && res.data) {
+          if (typeof res.data.seq === 'number') state.seq = res.data.seq;
+          if (res.data.reset || (Array.isArray(res.data.events) && res.data.events.length)) {
+            await refreshLive();
+          }
+        } else {
+          await new Promise(r => setTimeout(r, 2000));
+        }
+      } catch {
+        await new Promise(r => setTimeout(r, 2500));
+      }
     }
-  };
-
-  refreshLive();
+  }
+  const usePollFirst = location.hostname.endsWith('.trycloudflare.com');
+  if (usePollFirst) {
+    refreshLive().then(() => startLongPoll());
+  } else {
+    const es = new EventSource(withKey('/stream'));
+    es.onopen = () => { sseErrors = 0; conn.textContent = I18N.connOk; conn.className = 'pill ok'; };
+    es.onerror = () => {
+      conn.textContent = I18N.connRe; conn.className = 'pill';
+      sseErrors += 1;
+      if (sseErrors >= 2) { es.close(); startLongPoll(); }
+    };
+    es.onmessage = (e) => {
+      let d;
+      try { d = JSON.parse(e.data); } catch { return; }
+      if (d.k === 'snap') {
+        state.local = !!d.local;
+        state.sessions = Array.isArray(d.sessions) ? d.sessions : [];
+        state.perms = Array.isArray(d.perms) ? d.perms : [];
+        if (typeof d.seq === 'number') state.seq = d.seq;
+        renderPerms();
+        renderSessions();
+        renderHome();
+      } else if (d.k === 'phone') {
+        state.phoneApprove = !!d.approve;
+        state.phoneTasks = !!d.tasks;
+        renderPerms();
+        renderTaskTargets();
+      } else if (d.k === 'chat') {
+        loadChat();
+      } else {
+        refreshLive();
+      }
+    };
+    refreshLive();
+  }
+  loadSys();
   syncPushButton();
 })();
 </script>
@@ -1228,5 +1394,64 @@ mod tests {
         tunnel_ok.extensions_mut().insert(ViaTunnel(true));
         let resp = app2.oneshot(tunnel_ok).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn tunnel_pin_rate_limit_keys_by_cf_connecting_ip() {
+        use crate::http::guard::ViaTunnel;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        state.auth.set_pin("492817").unwrap();
+        let app = build_router(state.clone());
+        let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 52020);
+
+        // 5 bad attempts from CF client A lock out client A...
+        for _ in 0..5 {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/pin")
+                .header("host", "127.0.0.1:4310")
+                .header("cf-connecting-ip", "203.0.113.10")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"pin": "000000"}).to_string()))
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(loopback));
+            req.extensions_mut().insert(ViaTunnel(true));
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        let mut blocked_a = Request::builder()
+            .method("POST")
+            .uri("/pin")
+            .header("host", "127.0.0.1:4310")
+            .header("cf-connecting-ip", "203.0.113.10")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"pin": "492817"}).to_string()))
+            .unwrap();
+        blocked_a.extensions_mut().insert(ConnectInfo(loopback));
+        blocked_a.extensions_mut().insert(ViaTunnel(true));
+        assert_eq!(
+            app.clone().oneshot(blocked_a).await.unwrap().status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+
+        // ...but a distinct CF client B (203.0.113.20) is NOT locked out!
+        let mut client_b = Request::builder()
+            .method("POST")
+            .uri("/pin")
+            .header("host", "127.0.0.1:4310")
+            .header("cf-connecting-ip", "203.0.113.20")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"pin": "492817"}).to_string()))
+            .unwrap();
+        client_b.extensions_mut().insert(ConnectInfo(loopback));
+        client_b.extensions_mut().insert(ViaTunnel(true));
+        assert_eq!(
+            app.oneshot(client_b).await.unwrap().status(),
+            StatusCode::OK,
+            "distinct cf-connecting-ip must have its own rate-limit bucket"
+        );
     }
 }

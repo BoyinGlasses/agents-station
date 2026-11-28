@@ -369,6 +369,22 @@ impl AppState {
     }
 }
 
+const TUNNEL_POST_ALLOWLIST: &[&str] = &[
+    "/pin",
+    "/api/perm",
+    "/api/denied",
+    "/api/chat",
+    "/api/tasks",
+    "/api/tasks/steer",
+    "/api/steer",
+    "/api/push",
+    "/api/presence",
+    "/api/quick",
+    "/api/todos",
+    "/api/pins",
+    "/api/loop",
+];
+
 async fn enforce_host_middleware(
     State(state): State<Arc<AppState>>,
     req: Request,
@@ -376,6 +392,18 @@ async fn enforce_host_middleware(
 ) -> Result<Response, StatusCode> {
     let allowed_tunnel = state.allowed_tunnel_host();
     guard::enforce_host_allowed(req.headers(), allowed_tunnel.as_deref())?;
+    let via_tunnel = req
+        .extensions()
+        .get::<guard::ViaTunnel>()
+        .copied()
+        .unwrap_or_default()
+        .0;
+    if via_tunnel
+        && req.method() == axum::http::Method::POST
+        && !TUNNEL_POST_ALLOWLIST.contains(&req.uri().path())
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
     Ok(next.run(req).await)
 }
 
@@ -387,6 +415,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/demo", get(phone::get_demo_html))
         .route("/pin", get(phone::get_pin).post(phone::post_pin))
         .route("/manifest.webmanifest", get(phone::get_manifest))
+        .route("/icon.svg", get(phone::get_icon_svg))
         .route("/sw.js", get(phone::get_sw))
         .route("/health", get(phone::get_health))
         .route("/stream", get(sse::get_stream))
@@ -503,11 +532,18 @@ fn spawn_maintenance_loop_with_intervals(
         let mut transcript_tick =
             tokio::time::interval_at(start + TRANSCRIPT_SCAN_INTERVAL, TRANSCRIPT_SCAN_INTERVAL);
         transcript_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut owners_tick =
+            tokio::time::interval_at(start + Duration::from_secs(15), Duration::from_secs(15));
+        owners_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             tokio::select! {
                 _ = otel_tick.tick() => {
                     let _ = state.flush_dirty_otel(now_ms());
+                }
+                _ = owners_tick.tick() => {
+                    let st = Arc::clone(&state);
+                    let _ = tokio::task::spawn_blocking(move || st.sys.track_owners()).await;
                 }
                 _ = transcript_tick.tick() => {
                     let st = Arc::clone(&state);
