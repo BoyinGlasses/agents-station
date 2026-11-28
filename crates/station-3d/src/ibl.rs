@@ -129,17 +129,17 @@ fn sample_day_specular_rough(dir: Vec3, roughness: f32) -> Vec3 {
     // Energy conservation gently softens narrow peak highlights as GGX lobe widens.
     let peak_damp = lerp(1.0, 0.10, roughness.clamp(0.0, 1.0));
     let mut sharp = diffuse_avg * 0.82;
-    sharp += Vec3::new(1.0, 0.98, 0.94) * softbox_lobe(dir, Vec3::Y, widen(16.0), 1.45 * peak_damp);
+    sharp += Vec3::new(1.0, 0.98, 0.94) * softbox_lobe(dir, Vec3::Y, widen(5.0), 1.25 * peak_damp);
     sharp += Vec3::new(1.0, 0.97, 0.92)
-        * softbox_lobe(dir, Vec3::new(-0.85, 0.42, 0.32), widen(16.0), 0.90 * peak_damp);
+        * softbox_lobe(dir, Vec3::new(-0.85, 0.42, 0.32), widen(5.0), 0.78 * peak_damp);
     sharp += Vec3::new(0.95, 0.97, 1.0)
-        * softbox_lobe(dir, Vec3::new(-0.82, 0.50, -0.35), widen(16.0), 0.78 * peak_damp);
+        * softbox_lobe(dir, Vec3::new(-0.82, 0.50, -0.35), widen(5.0), 0.68 * peak_damp);
     sharp += Vec3::new(0.98, 0.96, 0.93)
-        * softbox_lobe(dir, Vec3::new(0.88, 0.45, -0.12), widen(14.0), 0.58 * peak_damp);
+        * softbox_lobe(dir, Vec3::new(0.88, 0.45, -0.12), widen(5.0), 0.50 * peak_damp);
     sharp += Vec3::new(1.0, 0.97, 0.92)
-        * softbox_lobe(dir, Vec3::new(0.0, 0.48, 0.88), widen(14.0), 0.78 * peak_damp);
+        * softbox_lobe(dir, Vec3::new(0.0, 0.48, 0.88), widen(5.0), 0.68 * peak_damp);
     sharp += Vec3::new(0.92, 0.96, 1.0)
-        * softbox_lobe(dir, Vec3::new(0.22, 0.60, -0.78), widen(16.0), 0.52 * peak_damp);
+        * softbox_lobe(dir, Vec3::new(0.22, 0.60, -0.78), widen(5.0), 0.46 * peak_damp);
 
     let spherical_mean = Vec3::new(0.84, 0.82, 0.77);
     let rough_mix = (roughness.sqrt() * 0.96).clamp(0.0, 0.98);
