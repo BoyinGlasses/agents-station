@@ -208,10 +208,10 @@ fn season_bulb_colors(season: SeasonTheme) -> [LinearRgba; 4] {
             LinearRgba::new(2.5, 2.5, 2.7, 1.0),
         ],
         SeasonTheme::Halloween => [
-            LinearRgba::new(2.9, 1.35, 0.25, 1.0),
-            LinearRgba::new(1.85, 0.7, 2.7, 1.0),
-            LinearRgba::new(2.8, 2.0, 0.35, 1.0),
-            LinearRgba::new(2.9, 0.9, 0.25, 1.0),
+            LinearRgba::new(2.9, 1.3, 0.25, 1.0),
+            LinearRgba::new(1.7, 0.6, 2.7, 1.0),
+            LinearRgba::new(2.9, 1.3, 0.25, 1.0),
+            LinearRgba::new(2.0, 2.4, 0.4, 1.0),
         ],
         SeasonTheme::MidAutumn => [
             LinearRgba::new(2.9, 1.5, 0.3, 1.0),
@@ -467,11 +467,11 @@ fn spawn_aquarium(
 
     let cab_m = palette.mat(materials, "#5B4636", 0.7, 0.0);
     let gravel_m = palette.mat(materials, "#E6D3A0", 0.95, 0.0);
-    let water_m = palette.glass(materials, "#56AED6", 0.30);
-    let glass_m = palette.glass(materials, "#D8F2FF", 0.16);
+    let water_m = palette.glass_front(materials, "#4FC3F7", 0.30, 0.10, 0.0);
+    let glass_m = palette.glass_front(materials, "#D8F2FF", 0.16, 0.05, 0.10);
     let frame_m = palette.mat(materials, "#23272E", 0.5, 0.25);
     let light_mat = palette.owned_emissive(materials, "#BFE8FF", 1.2);
-    let bubble_m = palette.glass(materials, "#E8F8FF", 0.72);
+    let bubble_m = palette.glass_front(materials, "#E8F8FF", 0.70, 0.05, 0.0);
     let flake_mat = palette.mat(materials, "#E7A44B", 0.8, 0.0);
 
     let tank_root = commands
@@ -505,7 +505,7 @@ fn spawn_aquarium(
             MeshMaterial3d(gravel_m),
             Transform::from_xyz(0.0, 0.76, 0.0).with_scale(Vec3::new(1.94, 0.06, 0.50)),
         ));
-        // 3 decorative aquarium rocks (`aquarium.js:22`)
+        // 3 decorative faceted aquarium rocks (`aquarium.js:22`)
         for (ox, s, hex) in [
             (-0.6_f32, 0.16_f32, "#8A8F98"),
             (-0.45, 0.11, "#6F747C"),
@@ -514,9 +514,10 @@ fn spawn_aquarium(
             let rm = palette.mat(materials, hex, 0.9, 0.0);
             g.spawn((
                 WorldEntity,
-                Mesh3d(palette.unit_sphere.clone()),
+                Mesh3d(palette.unit_rock.clone()),
                 MeshMaterial3d(rm),
                 Transform::from_xyz(ox, 0.80, -0.05).with_scale(Vec3::new(s * 1.1, s * 0.85, s)),
+                bevy::pbr::NotShadowCaster,
             ));
         }
         // 9 swaying seaweeds pivoted at gravel bed (`aquarium.js:23`)
@@ -549,12 +550,14 @@ fn spawn_aquarium(
             Mesh3d(palette.unit_box.clone()),
             MeshMaterial3d(water_m),
             Transform::from_xyz(0.0, 1.06, 0.0).with_scale(Vec3::new(1.94, 0.66, 0.50)),
+            bevy::pbr::NotShadowCaster,
         ));
         g.spawn((
             WorldEntity,
             Mesh3d(palette.unit_box.clone()),
             MeshMaterial3d(glass_m),
             Transform::from_xyz(0.0, 1.12, 0.0).with_scale(Vec3::new(2.0, 0.80, 0.56)),
+            bevy::pbr::NotShadowCaster,
         ));
         for sx in [-1.0_f32, 1.0] {
             for sz in [-1.0_f32, 1.0] {
@@ -564,6 +567,7 @@ fn spawn_aquarium(
                     MeshMaterial3d(frame_m.clone()),
                     Transform::from_xyz(sx * 0.99, 1.12, sz * 0.27)
                         .with_scale(Vec3::new(0.03, 0.80, 0.03)),
+                    bevy::pbr::NotShadowCaster,
                 ));
             }
         }
@@ -573,6 +577,7 @@ fn spawn_aquarium(
                 Mesh3d(palette.unit_box.clone()),
                 MeshMaterial3d(frame_m.clone()),
                 Transform::from_xyz(0.0, 0.735, sz * 0.27).with_scale(Vec3::new(2.0, 0.03, 0.03)),
+                bevy::pbr::NotShadowCaster,
             ));
         }
         g.spawn((
@@ -580,20 +585,22 @@ fn spawn_aquarium(
             Mesh3d(palette.unit_box.clone()),
             MeshMaterial3d(frame_m),
             Transform::from_xyz(0.0, 1.545, 0.0).with_scale(Vec3::new(2.06, 0.05, 0.60)),
+            bevy::pbr::NotShadowCaster,
         ));
         g.spawn((
             WorldEntity,
             Mesh3d(palette.unit_box.clone()),
             MeshMaterial3d(light_mat),
             Transform::from_xyz(0.0, 1.515, 0.0).with_scale(Vec3::new(1.80, 0.015, 0.06)),
+            bevy::pbr::NotShadowCaster,
         ));
 
-        // 7 swimming fish with parent-child wagging tail (`aquarium.js:36-42`)
+        // 7 swimming fish with parent-child wagging tail (`aquarium.js:36-42`, non-emissive glossy)
         let fish_cols = [
             "#FF8C42", "#FFD166", "#4CC9F0", "#F72585", "#FFFFFF", "#FF6B6B",
         ];
         for _ in 0..7 {
-            let fm = palette.emissive(materials, rng.pick(&fish_cols), 0.45);
+            let fm = palette.mat(materials, rng.pick(&fish_cols), 0.35, 0.0);
             let ph = rng.next_f32() * TAU;
             let speed = 0.35 + rng.next_f32() * 0.35;
             let ax = 0.55 + rng.next_f32() * 0.30;
@@ -728,7 +735,6 @@ fn spawn_string_lights(
     materials: &mut Assets<StandardMaterial>,
     spec: &LayoutSpec,
 ) {
-    let wire_m = palette.mat(materials, "#22252B", 0.7, 0.2);
     let bulb_mats: [Handle<StandardMaterial>; 4] = [
         palette.owned_emissive(materials, "#FFE2A0", 1.8),
         palette.owned_emissive(materials, "#F2A0B8", 1.8),
@@ -743,20 +749,20 @@ fn spawn_string_lights(
         3.4
     };
 
-    // Build exact catenary bulb positions along back wall (`z = z0 + 0.1`) & left wall (`x = x0 + 0.1`)
+    // Exact Oracle `string-lights.js:21-25` wire-free 0.32m spaced catenary bulbs
     let mut back_pts = Vec::new();
     let mut x = b.x0 + 0.3;
     while x <= x_end {
         let f = ((x - b.x0 - 0.3) % 1.6) / 1.6;
         back_pts.push(Vec3::new(x, 3.98 - (f * PI).sin() * 0.16, b.z0 + 0.1));
-        x += 0.48;
+        x += 0.32;
     }
     let mut left_pts = Vec::new();
     let mut z = b.z0 + 0.4;
     while z <= b.z1 - 0.2 {
         let f = ((z - b.z0 - 0.4) % 1.6) / 1.6;
         left_pts.push(Vec3::new(b.x0 + 0.1, 3.98 - (f * PI).sin() * 0.16, z));
-        z += 0.48;
+        z += 0.32;
     }
 
     commands
@@ -772,30 +778,15 @@ fn spawn_string_lights(
         .with_children(|g| {
             let mut idx = 0usize;
             for strand in [&back_pts, &left_pts] {
-                for (i, &p) in strand.iter().enumerate() {
+                for &p in strand {
                     g.spawn((
                         WorldEntity,
                         Mesh3d(palette.unit_sphere.clone()),
                         MeshMaterial3d(bulb_mats[idx % 4].clone()),
                         Transform::from_translation(p).with_scale(Vec3::splat(0.068)),
+                        bevy::pbr::NotShadowCaster,
                     ));
                     idx += 1;
-                    if let Some(&next) = strand.get(i + 1) {
-                        let mid = (p + next) * 0.5;
-                        let diff = next - p;
-                        let len = diff.length();
-                        if len > 1e-3 {
-                            let rot = Quat::from_rotation_arc(Vec3::X, diff / len);
-                            g.spawn((
-                                WorldEntity,
-                                Mesh3d(palette.unit_box.clone()),
-                                MeshMaterial3d(wire_m.clone()),
-                                Transform::from_translation(mid)
-                                    .with_rotation(rot)
-                                    .with_scale(Vec3::new(len, 0.012, 0.012)),
-                            ));
-                        }
-                    }
                 }
             }
         });
@@ -2535,8 +2526,8 @@ mod tests {
                 .query::<&KaraokeLyricBar>()
                 .iter(app.world())
                 .count(),
-            1,
-            "KaraokeBooth must spawn scrolling lyric bar"
+            0,
+            "KaraokeBooth must not spawn invented pink KaraokeLyricBar"
         );
 
         // 3. WallTv + GameTv (256x144 live Image + dynamic ambilight PointLight) + live ArcadeCabinet
@@ -2686,5 +2677,56 @@ mod tests {
         assert_eq!(app.world().resource::<Assets<Mesh>>().len(), 0);
         assert_eq!(app.world().resource::<Assets<StandardMaterial>>().len(), 0);
         assert_eq!(app.world().resource::<Assets<Image>>().len(), 0);
+    }
+
+    #[test]
+    fn aquarium_lid_and_glass_do_not_cast_shadows() {
+        let mut app = crate::tests::minimal_3d_test_app(OfficeLayout::Pro);
+        app.update();
+
+        let (tank_ent, aq_center) = app
+            .world_mut()
+            .query::<(Entity, &AquariumTank)>()
+            .single(app.world())
+            .map(|(e, t)| (e, t.center))
+            .expect("Pro must spawn AquariumTank");
+        let _ = aq_center;
+        let children: Vec<Entity> = app
+            .world()
+            .get::<Children>(tank_ent)
+            .expect("AquariumTank must have children")
+            .iter()
+            .collect();
+
+        let mut lid_no_shadow = false;
+        let mut glass_no_shadow = false;
+        let mut water_front_non_metallic = false;
+        for child in children {
+            let Some(tf) = app.world().get::<Transform>(child) else {
+                continue;
+            };
+            let has_no_shadow = app.world().get::<bevy::pbr::NotShadowCaster>(child).is_some();
+            if (tf.translation.y - 1.545).abs() < 0.02 && tf.scale.x > 1.8 {
+                lid_no_shadow = has_no_shadow;
+            }
+            if (tf.translation.y - 1.12).abs() < 0.02 && (tf.scale.x - 2.0).abs() < 0.05 {
+                glass_no_shadow = has_no_shadow;
+            }
+            if (tf.translation.y - 1.06).abs() < 0.02 && (tf.scale.x - 1.94).abs() < 0.05 {
+                if let Some(m3d) = app.world().get::<MeshMaterial3d<StandardMaterial>>(child)
+                    && let Some(mat) = app.world().resource::<Assets<StandardMaterial>>().get(&m3d.0)
+                {
+                    water_front_non_metallic = has_no_shadow
+                        && mat.metallic.abs() < 1e-4
+                        && !mat.double_sided;
+                }
+            }
+        }
+        assert!(lid_no_shadow, "Aquarium lid must carry NotShadowCaster");
+        assert!(glass_no_shadow, "Aquarium outer glass must carry NotShadowCaster");
+        assert!(
+            water_front_non_metallic,
+            "Aquarium water must be single-sided non-metallic with NotShadowCaster"
+        );
     }
 }
