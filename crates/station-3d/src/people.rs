@@ -1119,9 +1119,9 @@ pub fn step_nav_walkers_system(
             continue;
         }
         let target = walker.waypoints[walker.cursor];
-        // Outdoor walkers obey front crosswalk red lights before stepping onto asphalt
+        // Outdoor walkers obey front crosswalk red lights only when stepping off kerb onto asphalt (`GY = -0.60`)
         if let Some(n) = nav.as_deref()
-            && target.y < -0.1
+            && target.y < -0.50
             && n.crosswalk_signal_red(chibi.base_pos, elapsed)
         {
             chibi.anim = WorkerAnim::Rest;
