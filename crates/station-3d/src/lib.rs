@@ -428,6 +428,32 @@ pub fn unload_full_office_world(
     if let Some(cm) = chibi_meshes {
         cm.purge(meshes, materials, images);
     }
+    commands.queue(|world: &mut World| {
+        if let Some(mut a) = world.get_resource_mut::<Assets<shaders::HoverOutlineMaterial>>() {
+            let ids: Vec<_> = a.ids().collect();
+            for id in ids {
+                a.remove(id);
+            }
+        }
+        if let Some(mut a) = world.get_resource_mut::<Assets<shaders::CupSteamMaterial>>() {
+            let ids: Vec<_> = a.ids().collect();
+            for id in ids {
+                a.remove(id);
+            }
+        }
+        if let Some(mut a) = world.get_resource_mut::<Assets<shaders::ShopInteriorMaterial>>() {
+            let ids: Vec<_> = a.ids().collect();
+            for id in ids {
+                a.remove(id);
+            }
+        }
+        if let Some(mut a) = world.get_resource_mut::<Assets<shaders::VelvetSheenMaterial>>() {
+            let ids: Vec<_> = a.ids().collect();
+            for id in ids {
+                a.remove(id);
+            }
+        }
+    });
     commands.remove_resource::<WorldPalette>();
     commands.remove_resource::<BackdropAssets>();
     commands.remove_resource::<OfficeIbl>();
@@ -1463,5 +1489,62 @@ pub(crate) mod tests {
             .iter(app.world())
             .count();
         assert_eq!(close_pts, 0, "ChibiCloseup must have 0 close-range PointLights");
+    }
+
+    #[test]
+    fn unload_world_clears_custom_shader_material_assets() {
+        let mut app = minimal_3d_test_app(OfficeLayout::Pro);
+        app.world_mut()
+            .resource_mut::<Assets<shaders::HoverOutlineMaterial>>()
+            .add(shaders::HoverOutlineMaterial::default());
+        app.world_mut()
+            .resource_mut::<Assets<shaders::CupSteamMaterial>>()
+            .add(shaders::CupSteamMaterial::default());
+        app.world_mut()
+            .resource_mut::<Assets<shaders::ShopInteriorMaterial>>()
+            .add(shaders::ShopInteriorMaterial {
+                base: StandardMaterial::default(),
+                extension: shaders::ShopGlowExt::default(),
+            });
+        app.world_mut()
+            .resource_mut::<Assets<shaders::VelvetSheenMaterial>>()
+            .add(shaders::VelvetSheenMaterial {
+                base: StandardMaterial::default(),
+                extension: shaders::VelvetSheenExt::default(),
+            });
+
+        let world = app.world_mut();
+        let ents: Vec<Entity> = world
+            .query_filtered::<Entity, With<WorldEntity>>()
+            .iter(world)
+            .collect();
+        let mut pal = world.remove_resource::<WorldPalette>();
+        let mut ba = world.remove_resource::<BackdropAssets>();
+        let ibl = world.remove_resource::<OfficeIbl>();
+        let cm = world.remove_resource::<ChibiMeshCache>();
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    let mut cmds = world.commands();
+                    unload_full_office_world(
+                        &mut cmds,
+                        ents,
+                        pal.as_mut(),
+                        ba.as_mut(),
+                        ibl.as_ref(),
+                        cm.as_ref(),
+                        &mut meshes,
+                        &mut mats,
+                        &mut imgs,
+                    );
+                });
+            });
+        });
+        world.flush();
+
+        assert_eq!(world.resource::<Assets<shaders::HoverOutlineMaterial>>().len(), 0);
+        assert_eq!(world.resource::<Assets<shaders::CupSteamMaterial>>().len(), 0);
+        assert_eq!(world.resource::<Assets<shaders::ShopInteriorMaterial>>().len(), 0);
+        assert_eq!(world.resource::<Assets<shaders::VelvetSheenMaterial>>().len(), 0);
     }
 }
