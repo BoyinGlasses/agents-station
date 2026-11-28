@@ -1,6 +1,8 @@
 use serde::Serialize;
 use std::collections::HashMap;
 
+pub const DEFAULT_AUTO_RESUME_ENABLED: bool = true;
+
 fn valid_uuid_sid(sid: &str) -> bool {
     sid.len() == 36
         && sid
@@ -97,6 +99,24 @@ impl AutoResumeGuard {
             attempts: Some(rec.count),
         }
     }
+
+    pub fn check_after_seat_switch(
+        &mut self,
+        enabled: bool,
+        seat_switched: bool,
+        sid: &str,
+        has_claude_bin: bool,
+        now_ms: u64,
+    ) -> ResumeDecision {
+        if !seat_switched {
+            return ResumeDecision {
+                ok: false,
+                reason: Some("noSeatSwitch"),
+                attempts: None,
+            };
+        }
+        self.check_and_record(enabled, sid, has_claude_bin, now_ms)
+    }
 }
 
 #[cfg(test)]
@@ -115,5 +135,18 @@ mod tests {
         assert_eq!(g.check_and_record(true, sid, true, 3000).reason, Some("rateLimited"));
         // After window resets
         assert!(g.check_and_record(true, sid, true, 2000 + 11 * 60 * 1000).ok);
+    }
+
+    #[test]
+    fn auto_resume_defaults_true_and_uses_resume_sid_only_after_seat_switch() {
+        assert!(DEFAULT_AUTO_RESUME_ENABLED);
+        let mut g = AutoResumeGuard::default();
+        let sid = "12345678-1234-1234-1234-1234567890ab";
+        assert_eq!(
+            g.check_after_seat_switch(true, false, sid, true, 1000).reason,
+            Some("noSeatSwitch")
+        );
+        let ok = g.check_after_seat_switch(true, true, sid, true, 1000);
+        assert!(ok.ok);
     }
 }
