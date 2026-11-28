@@ -5,6 +5,7 @@
 //! pedestrians, and all 4 sidewalk vendor setups (`street-life.js`, `street-riders.js`,
 //! `street-shade.js`, `street-siren.js`, `street-folk.js`).
 
+use crate::audio::{SfxEngine, SfxKind};
 use crate::backdrops::{BackdropAssets, BackdropEntity};
 use crate::camera::FirstPersonController;
 use crate::life::OfficeLifeState;
@@ -12,6 +13,7 @@ use crate::lights::LightingState;
 use crate::palette::WorldEntity;
 use crate::quality::EffectiveQuality;
 use crate::street::city_grid::{CityGridData, STREET_W, signal_color_of, signal_phase};
+use crate::street::scenes_b::StreetClockOverride;
 use crate::street::{CityRng, GY, PAVE_Y, StreetMeshBuilder, spawn_backdrop_uv_quad};
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
@@ -89,6 +91,52 @@ pub fn should_seek_sun_shade(is_night: bool, rain: f32, temp_c: f32, hour: f32) 
     !is_night && rain < 0.05 && temp_c >= 33.0 && (9.0..=16.5).contains(&h)
 }
 
+/// Diurnal traffic density multiplier (`street-life.js::busyAt`): rush-hour peaks at 08:00 & 18:00, quiet at 03:00.
+pub fn busy_at(hour: f32) -> f32 {
+    let h = hour.rem_euclid(24.0);
+    if h < 5.0 {
+        0.14
+    } else if h < 7.0 {
+        0.14 + (h - 5.0) / 2.0 * 0.66
+    } else if h < 9.0 {
+        0.95
+    } else if h < 11.5 {
+        0.68
+    } else if h < 13.5 {
+        0.82
+    } else if h < 16.5 {
+        0.65
+    } else if h < 19.5 {
+        1.0
+    } else if h < 22.0 {
+        0.58 - (h - 19.5) / 2.5 * 0.30
+    } else {
+        0.22
+    }
+}
+
+/// Diurnal pedestrian density multiplier (`street-life.js::walkersAt`).
+pub fn walkers_at(hour: f32) -> f32 {
+    let h = hour.rem_euclid(24.0);
+    if h < 5.0 {
+        0.12
+    } else if h < 7.0 {
+        0.45
+    } else if h < 11.0 {
+        0.72
+    } else if h < 13.5 {
+        0.95
+    } else if h < 17.0 {
+        0.65
+    } else if h < 21.0 {
+        1.0
+    } else if h < 23.0 {
+        0.45
+    } else {
+        0.16
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VehicleKind {
     Vios,
@@ -125,6 +173,20 @@ impl VehicleKind {
         Self::XanhSm,
         Self::Bus,
         Self::Scooter,
+    ];
+
+    pub const REGULAR_CAR_SPECS_11: [VehicleKind; 11] = [
+        Self::Vios,
+        Self::City,
+        Self::Morning,
+        Self::Fortuner,
+        Self::Vf8,
+        Self::Ranger,
+        Self::Xpander,
+        Self::Delivery,
+        Self::Taxi,
+        Self::Vf3,
+        Self::XanhSm,
     ];
 
     pub const CAR_SPECS_13: [VehicleKind; 13] = [
@@ -186,7 +248,7 @@ impl VehicleKind {
             Self::Xpander => &["#F2F2F2", "#B9BEC6", "#6B4F3A", "#2B2F36"],
             Self::Delivery => &["#F2F2F2", "#E0662B", "#2E86DE"],
             Self::Taxi => &["#1E9E4A", "#F5F5F5"],
-            Self::Ambulance => &["#FFFFFF"],
+            Self::Ambulance => &["#D62828"],
             Self::Firetruck => &["#C8102E"],
             Self::Vf3 => &["#F4D03F", "#7EC8E3", "#F2A7B8", "#B8D84A", "#F2F2F2", "#E0662B"],
             Self::XanhSm => &["#22B8BE"],
@@ -218,6 +280,8 @@ pub enum StreetVendorKind {
 
 #[derive(Component, Debug, Clone)]
 pub struct CityVehicle {
+    pub kind: VehicleKind,
+    pub slot_frac: f32,
     pub lane_id: u32,
     pub axis_x: bool,
     pub dir: f32,
@@ -231,14 +295,23 @@ pub struct CityVehicle {
     pub stop_cross: f32,
     pub sig_i: usize,
     pub sig_j: usize,
+    /// All signalized crossings `(coord, sig_i, sig_j)` along this street (`street-life.js`).
+    pub crossings: Vec<(f32, usize, usize)>,
     pub is_scooter: bool,
     pub is_siren: bool,
+    pub siren_active: bool,
+    pub siren_cooldown: f32,
     pub is_bus: bool,
     pub bus_stop_pos: f32,
     pub shade_offset: f32,
     pub temp_c: f32,
     pub wait_timer: f32,
+    pub park_timer: f32,
+    pub overtaking: bool,
 }
+
+#[derive(Component)]
+pub struct RiderBackDecal;
 
 #[derive(Component)]
 pub struct SirenLightPair {
@@ -253,6 +326,7 @@ pub struct NinjaSunSuit;
 
 #[derive(Component)]
 pub struct StreetPedestrian {
+    pub slot_frac: f32,
     pub axis_x: bool,
     pub dir: f32,
     pub side_coord: f32,
@@ -264,10 +338,12 @@ pub struct StreetPedestrian {
     pub cross_i: usize,
     pub cross_j: usize,
     pub cross_line: Option<f32>,
+    pub waiting: bool,
 }
 
 #[derive(Component)]
 pub struct StreetPedLeg {
+    pub parent_ped: Entity,
     pub side: f32,
     pub phase: f32,
 }
@@ -744,8 +820,10 @@ fn spawn_sidewalk_vendors(
         );
     }
     cb.push_box(Vec3::new(0.55, 0.15, 0.0), Vec3::new(0.04, 0.30, 0.04), "#5E6670");
-    cb.push_box(Vec3::new(0.0, 0.58, 0.0), Vec3::new(1.30, 0.55, 0.60), "#C8102E");
-    cb.push_box(Vec3::new(0.0, 0.87, 0.0), Vec3::new(1.36, 0.04, 0.66), "#DCE1E6");
+    // Stainless steel Bánh Mì cart cabinet with red lower stripe
+    cb.push_box(Vec3::new(0.0, 0.58, 0.0), Vec3::new(1.30, 0.55, 0.60), "#D4D9DF");
+    cb.push_box(Vec3::new(0.0, 0.42, 0.0), Vec3::new(1.32, 0.14, 0.62), "#C8102E");
+    cb.push_box(Vec3::new(0.0, 0.87, 0.0), Vec3::new(1.36, 0.04, 0.66), "#E5EAEF");
     for (kx, kz) in [(-0.55_f32, -0.24), (-0.55, 0.24), (0.55, -0.24), (0.55, 0.24)] {
         cb.push_box(Vec3::new(kx, 1.12, kz), Vec3::new(0.025, 0.46, 0.025), "#5E6670");
         cb.push_box(Vec3::new(kx, 1.56, kz * 0.2), Vec3::new(0.03, 0.65, 0.03), "#5E6670");
@@ -1166,7 +1244,7 @@ fn spawn_street_traffic_inner(
             let k = if idx % 10 < 6 {
                 VehicleKind::Scooter
             } else {
-                VehicleKind::CAR_SPECS_13[(idx * 7) % VehicleKind::CAR_SPECS_13.len()]
+                VehicleKind::REGULAR_CAR_SPECS_11[(idx * 7) % VehicleKind::REGULAR_CAR_SPECS_11.len()]
             };
             let span_lo = if ax { x_lo } else { z_lo };
             let span_hi = if ax { x_hi } else { z_hi };
@@ -1213,12 +1291,17 @@ fn spawn_street_traffic_inner(
         } else {
             FRAC_PI_2
         };
-        let min_pos = if idx < hero_specs.len() { -38.0 } else if axis_x { x_lo } else { z_lo };
-        let max_pos = if idx < hero_specs.len() { 38.0 } else if axis_x { x_hi } else { z_hi };
-        let world_pos = if axis_x {
-            Vec3::new(init_pos, GY, lane_coord)
+        let min_pos = if axis_x { x_lo.min(-64.0) } else { z_lo.min(-64.0) };
+        let max_pos = if axis_x { x_hi.max(64.0) } else { z_hi.max(64.0) };
+        let start_pos = if is_siren {
+            if dir > 0.0 { min_pos - 30.0 } else { max_pos + 30.0 }
         } else {
-            Vec3::new(lane_coord, GY, init_pos)
+            init_pos
+        };
+        let world_pos = if axis_x {
+            Vec3::new(start_pos, GY, lane_coord)
+        } else {
+            Vec3::new(lane_coord, GY, start_pos)
         };
         let stop_cross = if axis_x { right_x } else { front_z };
         let (sig_i, sig_j) = if axis_x {
@@ -1226,18 +1309,45 @@ fn spawn_street_traffic_inner(
         } else {
             (nearest_idx(&grid.xs, lane_coord), nearest_idx(&grid.zs, stop_cross))
         };
+        // Collect ALL signalized crossings along this street so vehicles stop at EVERY red/amber intersection
+        let mut crossings: Vec<(f32, usize, usize)> = if axis_x {
+            let j_idx = nearest_idx(&grid.zs, lane_coord);
+            let z_st = grid.zs[j_idx];
+            grid.xs
+                .iter()
+                .enumerate()
+                .filter(|&(_, &x)| !grid.sb.contains(x, z_st))
+                .map(|(i_idx, &x)| (x, i_idx, j_idx))
+                .collect()
+        } else {
+            let i_idx = nearest_idx(&grid.xs, lane_coord);
+            let x_st = grid.xs[i_idx];
+            grid.zs
+                .iter()
+                .enumerate()
+                .filter(|&(_, &z)| !grid.sb.contains(x_st, z))
+                .map(|(j_idx, &z)| (z, i_idx, j_idx))
+                .collect()
+        };
+        if crossings.is_empty() {
+            crossings.push((stop_cross, sig_i, sig_j));
+        }
+        let slot_frac = idx as f32 / target_vehicles.max(1) as f32;
+        let siren_cooldown = if kind == VehicleKind::Ambulance { 1620.0 } else { 2280.0 };
 
         let root = commands
             .spawn((
                 WorldEntity,
                 BackdropEntity,
                 CityVehicle {
+                    kind,
+                    slot_frac,
                     lane_id,
                     axis_x,
                     dir,
                     base_lane_coord: lane_coord,
                     lane_coord,
-                    pos: init_pos,
+                    pos: start_pos,
                     half_len,
                     min_pos,
                     max_pos,
@@ -1245,16 +1355,21 @@ fn spawn_street_traffic_inner(
                     stop_cross,
                     sig_i,
                     sig_j,
+                    crossings,
                     is_scooter,
                     is_siren,
+                    siren_active: false,
+                    siren_cooldown,
                     is_bus,
                     bus_stop_pos: bus_stop_x,
                     shade_offset: if is_scooter { shade_offset } else { 0.0 },
                     temp_c,
                     wait_timer: 0.0,
+                    park_timer: 0.0,
+                    overtaking: false,
                 },
                 Transform::from_translation(world_pos).with_rotation(Quat::from_rotation_y(yaw)),
-                Visibility::Inherited,
+                if is_siren { Visibility::Hidden } else { Visibility::Inherited },
             ))
             .id();
 
@@ -1381,9 +1496,11 @@ fn spawn_street_traffic_inner(
                     .spawn((
                         WorldEntity,
                         BackdropEntity,
+                        RiderBackDecal,
                         Mesh3d(d_q),
                         MeshMaterial3d(decal_mat.clone()),
-                        Transform::from_xyz(if load == BulkyLoadKind::GrabFoodBox { -0.68 } else { -0.32 }, 1.24, 0.25)
+                        Transform::from_xyz(if load == BulkyLoadKind::GrabFoodBox { -0.93 } else { -0.32 }, 1.24, 0.0)
+                            .with_rotation(Quat::from_rotation_y(-FRAC_PI_2))
                             .with_scale(Vec3::new(0.32, 0.16, 1.0)),
                     ))
                     .id();
@@ -1505,6 +1622,7 @@ fn spawn_street_traffic_inner(
                 WorldEntity,
                 BackdropEntity,
                 StreetPedestrian {
+                    slot_frac: p_idx as f32 / target_peds.max(1) as f32,
                     axis_x,
                     dir,
                     side_coord,
@@ -1516,10 +1634,12 @@ fn spawn_street_traffic_inner(
                     cross_i: cx_i,
                     cross_j: cz_j,
                     cross_line,
+                    waiting: false,
                 },
                 Mesh3d(body_meshes[p_idx % body_meshes.len()].clone()),
                 MeshMaterial3d(ped_mat.clone()),
                 Transform::from_translation(world_p).with_rotation(Quat::from_rotation_y(yaw)),
+                Visibility::Inherited,
             ))
             .id();
 
@@ -1528,7 +1648,11 @@ fn spawn_street_traffic_inner(
                 .spawn((
                     WorldEntity,
                     BackdropEntity,
-                    StreetPedLeg { side, phase: p_idx as f32 * 0.85 },
+                    StreetPedLeg {
+                        parent_ped: root,
+                        side,
+                        phase: p_idx as f32 * 0.85,
+                    },
                     Mesh3d(leg_mesh.clone()),
                     MeshMaterial3d(ped_mat.clone()),
                     Transform::from_xyz(0.0, 0.70, side * 0.09),
@@ -1566,142 +1690,64 @@ fn spawn_street_traffic_inner(
     spawn_sidewalk_vendors(commands, meshes, materials, ba, grid, front_z, right_x);
 }
 
+type TrafficVisFlagsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Option<&'static SirenLightPair>,
+        Option<&'static VehicleNightBeam>,
+        Option<&'static NinjaSunSuit>,
+        Option<&'static StreetPedHat>,
+        Option<&'static StreetPedUmbrella>,
+        &'static mut Visibility,
+    ),
+>;
+
 #[derive(SystemParam)]
 pub struct TrafficAnimParams<'w, 's> {
     time: Res<'w, Time>,
     lighting: Option<Res<'w, LightingState>>,
+    clock_override: Option<Res<'w, StreetClockOverride>>,
     life: Option<Res<'w, OfficeLifeState>>,
     fp: Option<Res<'w, FirstPersonController>>,
     traffic_state: Option<Res<'w, StreetTrafficState>>,
-    vehicles: Query<
+    audio: Option<ResMut<'w, SfxEngine>>,
+    sets: ParamSet<
         'w,
         's,
-        (&'static mut CityVehicle, &'static mut Transform),
         (
-            Without<StreetPedestrian>,
-            Without<StreetVendorProp>,
-            Without<StreetPedLeg>,
-            Without<SirenLightPair>,
-            Without<VehicleNightBeam>,
-            Without<NinjaSunSuit>,
-            Without<StreetPedUmbrella>,
-            Without<StreetPedHat>,
-        ),
-    >,
-    sirens: Query<
-        'w,
-        's,
-        (&'static SirenLightPair, &'static mut Visibility),
-        (
-            Without<VehicleNightBeam>,
-            Without<NinjaSunSuit>,
-            Without<StreetPedUmbrella>,
-            Without<StreetPedHat>,
-            Without<StreetVendorProp>,
-        ),
-    >,
-    beams: Query<
-        'w,
-        's,
-        &'static mut Visibility,
-        (
-            With<VehicleNightBeam>,
-            Without<SirenLightPair>,
-            Without<NinjaSunSuit>,
-            Without<StreetPedUmbrella>,
-            Without<StreetPedHat>,
-            Without<StreetVendorProp>,
-        ),
-    >,
-    ninjas: Query<
-        'w,
-        's,
-        &'static mut Visibility,
-        (
-            With<NinjaSunSuit>,
-            Without<SirenLightPair>,
-            Without<VehicleNightBeam>,
-            Without<StreetPedUmbrella>,
-            Without<StreetPedHat>,
-            Without<StreetVendorProp>,
-        ),
-    >,
-    peds: Query<
-        'w,
-        's,
-        (&'static mut StreetPedestrian, &'static mut Transform),
-        (
-            Without<CityVehicle>,
-            Without<StreetVendorProp>,
-            Without<StreetPedLeg>,
-        ),
-    >,
-    ped_legs: Query<
-        'w,
-        's,
-        (&'static StreetPedLeg, &'static mut Transform),
-        (
-            Without<CityVehicle>,
-            Without<StreetPedestrian>,
-            Without<StreetVendorProp>,
-        ),
-    >,
-    ped_hats: Query<
-        'w,
-        's,
-        &'static mut Visibility,
-        (
-            With<StreetPedHat>,
-            Without<SirenLightPair>,
-            Without<VehicleNightBeam>,
-            Without<NinjaSunSuit>,
-            Without<StreetPedUmbrella>,
-            Without<StreetVendorProp>,
-        ),
-    >,
-    ped_umbrellas: Query<
-        'w,
-        's,
-        &'static mut Visibility,
-        (
-            With<StreetPedUmbrella>,
-            Without<SirenLightPair>,
-            Without<VehicleNightBeam>,
-            Without<NinjaSunSuit>,
-            Without<StreetPedHat>,
-            Without<StreetVendorProp>,
-        ),
-    >,
-    vendors: Query<
-        'w,
-        's,
-        (&'static mut StreetVendorProp, &'static mut Transform, &'static mut Visibility),
-        (
-            Without<CityVehicle>,
-            Without<StreetPedestrian>,
-            Without<StreetPedLeg>,
-            Without<SirenLightPair>,
-            Without<VehicleNightBeam>,
-            Without<NinjaSunSuit>,
-            Without<StreetPedUmbrella>,
-            Without<StreetPedHat>,
+            Query<'w, 's, (&'static mut CityVehicle, &'static mut Transform, &'static mut Visibility)>,
+            Query<'w, 's, (&'static mut StreetPedestrian, &'static mut Transform, &'static mut Visibility)>,
+            Query<'w, 's, (&'static StreetPedLeg, &'static mut Transform)>,
+            Query<'w, 's, (&'static mut StreetVendorProp, &'static mut Transform, &'static mut Visibility)>,
+            TrafficVisFlagsQuery<'w, 's>,
         ),
     >,
 }
 
-/// Zero-allocation Update system advancing bumper-gap-sorted traffic, 115/114 ambulance lateral yield,
+/// Zero-allocation Update system advancing bumper-gap-sorted traffic, periodic 25–45 min offstage
+/// 115/114 siren dispatches, multi-crossing red+amber stops, `busy_at`/`walkers_at` diurnal scaling,
 /// night beams, dry-daytime ninja sun-suits & >=33°C shade stops, 64 articulated pedestrians, & vendors.
 pub fn animate_street_traffic_system(
     mut p: TrafficAnimParams,
     mut lane_scratch: Local<Vec<(u32, f32, f32, bool)>>,
+    mut ped_wait_flags: Local<Vec<(f32, bool)>>,
 ) {
     let dt = p.time.delta_secs().min(0.05);
     let t = p.time.elapsed_secs();
     let is_night = p.lighting.as_deref().is_some_and(LightingState::is_night);
     let hour = p
-        .lighting
+        .clock_override
         .as_deref()
-        .map_or(11.0, |l| l.photo_hour.unwrap_or(if is_night { 22.5 } else { 11.0 }));
+        .map(|ov| ov.hour)
+        .or_else(|| {
+            p.lighting
+                .as_deref()
+                .map(|l| l.photo_hour.unwrap_or(if is_night { 22.5 } else { 11.0 }))
+        })
+        .unwrap_or(11.0);
+    let busy_cap = busy_at(hour);
+    let walker_cap = walkers_at(hour);
     let rain = p.life.as_deref().map_or(0.0, |l| l.rain_intensity);
     let temp_c = p.life.as_deref().and_then(|l| l.temp_c).unwrap_or(31.0);
     let walker = p
@@ -1711,143 +1757,219 @@ pub fn animate_street_traffic_system(
         .or_else(|| p.fp.as_deref().and_then(|fp| fp.on_street.then_some(fp.pos)));
     let shade_active = should_seek_sun_shade(is_night, rain, temp_c, hour);
 
-    // Collect (lane_id, signed_pos, half_len, is_siren) into reusable scratch buffer + find siren corridor
+    // 1. Collect active (lane_id, signed_pos, half_len, is_siren) + advance all vehicles
     lane_scratch.clear();
     let mut siren_spot: Option<(bool, Vec2)> = None;
-    for (v, _) in &p.vehicles {
-        lane_scratch.push((v.lane_id, v.pos * v.dir, v.half_len, v.is_siren));
-        if v.is_siren && siren_spot.is_none() {
-            let wp = if v.axis_x {
-                Vec2::new(v.pos, v.lane_coord)
+    let mut trigger_siren_sfx = false;
+    {
+        let mut vehicles = p.sets.p0();
+        for (v, _, _) in vehicles.iter() {
+            let on_road = if v.is_siren {
+                v.siren_active
             } else {
-                Vec2::new(v.lane_coord, v.pos)
+                v.slot_frac <= busy_cap
             };
-            siren_spot = Some((v.axis_x, wp));
+            if !on_road {
+                continue;
+            }
+            lane_scratch.push((v.lane_id, v.pos * v.dir, v.half_len, v.is_siren));
+            if v.is_siren && v.siren_active && siren_spot.is_none() {
+                let wp = if v.axis_x {
+                    Vec2::new(v.pos, v.lane_coord)
+                } else {
+                    Vec2::new(v.lane_coord, v.pos)
+                };
+                siren_spot = Some((v.axis_x, wp));
+            }
+        }
+        lane_scratch.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        });
+
+        for (mut v, mut tf, mut vis) in vehicles.iter_mut() {
+            if v.is_siren {
+                if !v.siren_active {
+                    v.siren_cooldown -= dt;
+                    if v.siren_cooldown <= 0.0 {
+                        v.siren_active = true;
+                        v.pos = if v.dir > 0.0 { v.min_pos } else { v.max_pos };
+                        trigger_siren_sfx = true;
+                    } else {
+                        *vis = Visibility::Hidden;
+                        continue;
+                    }
+                }
+                *vis = Visibility::Inherited;
+            } else if v.slot_frac > busy_cap {
+                *vis = Visibility::Hidden;
+                continue;
+            } else {
+                *vis = Visibility::Inherited;
+            }
+
+            let s_self = v.pos * v.dir;
+            let start = lane_scratch.partition_point(|e| e.0 < v.lane_id);
+            let end = lane_scratch.partition_point(|e| e.0 <= v.lane_id);
+            let mut dist_to_lead: Option<f32> = None;
+            for &(lid, s_other, other_hl, _) in &lane_scratch[start..end] {
+                if lid != v.lane_id {
+                    break;
+                }
+                let gap = s_other - s_self - v.half_len - other_hl;
+                if gap > 0.05 && gap < 32.0 {
+                    dist_to_lead = Some(dist_to_lead.map_or(gap, |g| g.min(gap)));
+                    break;
+                }
+            }
+
+            let mut target_lane = v.base_lane_coord;
+            let mut siren_cap = v.speed;
+            v.overtaking = false;
+            if !v.is_siren
+                && let Some((s_ax, s_wp)) = siren_spot
+                && s_ax == v.axis_x
+            {
+                let self_wp = if v.axis_x {
+                    Vec2::new(v.pos, v.base_lane_coord)
+                } else {
+                    Vec2::new(v.base_lane_coord, v.pos)
+                };
+                if self_wp.distance(s_wp) < 28.0 {
+                    let kerb_push = if v.axis_x { v.dir * 0.55 } else { -v.dir * 0.55 };
+                    target_lane = v.base_lane_coord + kerb_push;
+                    siren_cap = v.speed * 0.35;
+                }
+            } else if !v.is_siren
+                && !v.is_bus
+                && dist_to_lead.is_some_and(|g| (2.0..5.2).contains(&g))
+                && v.park_timer <= 0.0
+            {
+                let pass_shift = if v.axis_x { -v.dir * 0.38 } else { v.dir * 0.38 };
+                target_lane = v.base_lane_coord + pass_shift;
+                v.overtaking = true;
+            }
+            v.lane_coord += (target_lane - v.lane_coord) * (dt * 4.5).clamp(0.0, 1.0);
+
+            let eff_shade = if v.is_scooter && shade_active {
+                if v.shade_offset > 0.0 {
+                    v.shade_offset
+                } else if temp_c >= 33.0 {
+                    3.2
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+
+            let mut red_stop_dist: Option<f32> = None;
+            if !v.is_siren {
+                for &(cross_coord, ci, cj) in &v.crossings {
+                    let stop_line = cross_coord - v.dir * (4.8 + eff_shade);
+                    let d_stop = (stop_line - v.pos) * v.dir - v.half_len;
+                    if !(-0.2..18.0).contains(&d_stop) {
+                        continue;
+                    }
+                    let sig = signal_color_of(signal_phase(ci, cj, t, v.axis_x));
+                    if matches!(sig, SignalColor::Red | SignalColor::Amber) {
+                        let clamped = d_stop.max(0.0);
+                        red_stop_dist = Some(red_stop_dist.map_or(clamped, |prev| prev.min(clamped)));
+                    }
+                }
+            }
+            if let Some(w_pos) = walker {
+                let self_along =
+                    if v.axis_x { w_pos.x - v.pos } else { w_pos.y - v.pos } * v.dir - v.half_len;
+                let across = if v.axis_x {
+                    (w_pos.y - v.lane_coord).abs()
+                } else {
+                    (w_pos.x - v.lane_coord).abs()
+                };
+                if across < 1.6 && (0.0..12.0).contains(&self_along) {
+                    dist_to_lead = Some(dist_to_lead.map_or(self_along - 0.8, |g| g.min(self_along - 0.8)));
+                }
+            }
+
+            let mut cur_speed = compute_safe_vehicle_speed(siren_cap, dist_to_lead, red_stop_dist);
+            if v.is_bus {
+                let dist_bus = (v.bus_stop_pos - v.pos).abs();
+                if dist_bus < 0.40 && v.wait_timer < 4.0 {
+                    v.wait_timer += dt;
+                    cur_speed = 0.0;
+                } else if dist_bus > 2.2 {
+                    v.wait_timer = 0.0;
+                }
+            }
+
+            v.pos += v.dir * cur_speed * dt;
+            if v.is_siren {
+                if (v.dir > 0.0 && v.pos > v.max_pos) || (v.dir < 0.0 && v.pos < v.min_pos) {
+                    v.siren_active = false;
+                    v.siren_cooldown = 1800.0;
+                    *vis = Visibility::Hidden;
+                }
+            } else if v.pos > v.max_pos {
+                v.pos = v.min_pos;
+            } else if v.pos < v.min_pos {
+                v.pos = v.max_pos;
+            }
+            if v.axis_x {
+                tf.translation.x = v.pos;
+                tf.translation.z = v.lane_coord;
+            } else {
+                tf.translation.x = v.lane_coord;
+                tf.translation.z = v.pos;
+            }
         }
     }
-    lane_scratch.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-    });
-
-    for (mut v, mut tf) in &mut p.vehicles {
-        let s_self = v.pos * v.dir;
-        // Find nearest vehicle strictly ahead in the same lane from sorted slice
-        let start = lane_scratch.partition_point(|e| e.0 < v.lane_id);
-        let end = lane_scratch.partition_point(|e| e.0 <= v.lane_id);
-        let mut dist_to_lead: Option<f32> = None;
-        for &(lid, s_other, other_hl, _) in &lane_scratch[start..end] {
-            if lid != v.lane_id {
-                break;
-            }
-            let gap = s_other - s_self - v.half_len - other_hl;
-            if gap > 0.05 && gap < 32.0 {
-                dist_to_lead = Some(dist_to_lead.map_or(gap, |g| g.min(gap)));
-                break;
-            }
-        }
-
-        // Pull over laterally when a siren approaches on the same street
-        let mut target_lane = v.base_lane_coord;
-        let mut siren_cap = v.speed;
-        if !v.is_siren
-            && let Some((s_ax, s_wp)) = siren_spot
-            && s_ax == v.axis_x
-        {
-            let self_wp = if v.axis_x {
-                Vec2::new(v.pos, v.base_lane_coord)
-            } else {
-                Vec2::new(v.base_lane_coord, v.pos)
-            };
-            if self_wp.distance(s_wp) < 28.0 {
-                let kerb_push = if v.axis_x { v.dir * 0.55 } else { -v.dir * 0.55 };
-                target_lane = v.base_lane_coord + kerb_push;
-                siren_cap = v.speed * 0.35;
-            }
-        }
-        v.lane_coord += (target_lane - v.lane_coord) * (dt * 4.5).clamp(0.0, 1.0);
-
-        let eff_shade = if v.is_scooter && shade_active {
-            if v.shade_offset > 0.0 { v.shade_offset } else if temp_c >= 33.0 { 3.2 } else { 0.0 }
-        } else {
-            0.0
-        };
-
-        let mut red_stop_dist = None;
-        if !v.is_siren {
-            let stop_line = v.stop_cross - v.dir * (4.8 + eff_shade);
-            let d_stop = (stop_line - v.pos) * v.dir - v.half_len;
-            let sig = signal_color_of(signal_phase(v.sig_i, v.sig_j, t, v.axis_x));
-            if sig == SignalColor::Red && d_stop >= -0.2 && d_stop < 18.0 {
-                red_stop_dist = Some(d_stop.max(0.0));
-            }
-        }
-        if let Some(w_pos) = walker {
-            let self_along = if v.axis_x { w_pos.x - v.pos } else { w_pos.y - v.pos } * v.dir - v.half_len;
-            let across = if v.axis_x { (w_pos.y - v.lane_coord).abs() } else { (w_pos.x - v.lane_coord).abs() };
-            if across < 1.6 && (0.0..12.0).contains(&self_along) {
-                dist_to_lead = Some(dist_to_lead.map_or(self_along - 0.8, |g| g.min(self_along - 0.8)));
-            }
-        }
-
-        let mut cur_speed = compute_safe_vehicle_speed(siren_cap, dist_to_lead, red_stop_dist);
-        if v.is_bus {
-            let dist_bus = (v.bus_stop_pos - v.pos).abs();
-            if dist_bus < 0.40 && v.wait_timer < 4.0 {
-                v.wait_timer += dt;
-                cur_speed = 0.0;
-            } else if dist_bus > 2.2 {
-                v.wait_timer = 0.0;
-            }
-        }
-
-        v.pos += v.dir * cur_speed * dt;
-        if v.pos > v.max_pos {
-            v.pos = v.min_pos;
-        } else if v.pos < v.min_pos {
-            v.pos = v.max_pos;
-        }
-        if v.axis_x {
-            tf.translation.x = v.pos;
-            tf.translation.z = v.lane_coord;
-        } else {
-            tf.translation.x = v.lane_coord;
-            tf.translation.z = v.pos;
-        }
+    if trigger_siren_sfx
+        && let Some(eng) = p.audio.as_deref_mut()
+    {
+        eng.play_sfx(SfxKind::Siren);
     }
 
+    // 2. Toggle siren lights, night headlight beams, dry-daytime ninja sun-suits, hats & umbrellas
     let flip = ((t * 3.0) as u32) % 2 == 0;
-    for (siren, mut vis) in &mut p.sirens {
-        *vis = if (siren.is_red && flip) || (!siren.is_red && !flip) {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-    }
-
     let night_vis = if is_night { Visibility::Inherited } else { Visibility::Hidden };
-    for mut vis in &mut p.beams {
-        *vis = night_vis;
-    }
-
     let ninja_vis = if !is_night && rain < 0.05 { Visibility::Inherited } else { Visibility::Hidden };
-    for mut vis in &mut p.ninjas {
-        *vis = ninja_vis;
-    }
-
     let raining = rain > 0.05;
-    for mut vis in &mut p.ped_umbrellas {
-        *vis = if raining { Visibility::Inherited } else { Visibility::Hidden };
-    }
-    for mut vis in &mut p.ped_hats {
-        *vis = if !raining { Visibility::Inherited } else { Visibility::Hidden };
+    for (siren, beam, ninja, hat, umb, mut vis) in p.sets.p4().iter_mut() {
+        if let Some(s) = siren {
+            *vis = if (s.is_red && flip) || (!s.is_red && !flip) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+        } else if beam.is_some() {
+            *vis = night_vis;
+        } else if ninja.is_some() {
+            *vis = ninja_vis;
+        } else if umb.is_some() {
+            *vis = if raining { Visibility::Inherited } else { Visibility::Hidden };
+        } else if hat.is_some() {
+            *vis = if !raining { Visibility::Inherited } else { Visibility::Hidden };
+        }
     }
 
-    for (mut ped, mut tf) in &mut p.peds {
+    // 3. Advance pedestrians & track waiting entities so legs freeze at red lights
+    ped_wait_flags.clear();
+    for (mut ped, mut tf, mut vis) in p.sets.p1().iter_mut() {
+        if ped.slot_frac > walker_cap {
+            *vis = Visibility::Hidden;
+            ped.waiting = true;
+            ped_wait_flags.push((ped.phase, true));
+            continue;
+        }
+        *vis = Visibility::Inherited;
         let waiting = ped.cross_line.is_some_and(|line| {
             let d = (line - ped.pos).abs();
-            d < 0.9 && signal_color_of(signal_phase(ped.cross_i, ped.cross_j, t, !ped.axis_x)) != SignalColor::Green
+            d < 0.9
+                && signal_color_of(signal_phase(ped.cross_i, ped.cross_j, t, !ped.axis_x))
+                    != SignalColor::Green
         });
+        ped.waiting = waiting;
+        ped_wait_flags.push((ped.phase, waiting));
         if !waiting {
             ped.pos += ped.dir * ped.speed * dt;
             if ped.pos > ped.max_pos {
@@ -1874,13 +1996,22 @@ pub fn animate_street_traffic_system(
         tf.rotation = Quat::from_rotation_y(yaw);
     }
 
-    for (leg, mut tf) in &mut p.ped_legs {
-        let swing = (t * 7.5 + leg.phase).sin() * 0.45 * leg.side;
+    // Freeze legs for waiting/hidden pedestrians (`StreetPedLeg`)
+    for (leg, mut tf) in p.sets.p2().iter_mut() {
+        let waiting = ped_wait_flags
+            .iter()
+            .find(|(ph, _)| (*ph - leg.phase).abs() < 1e-4)
+            .is_some_and(|(_, w)| *w);
+        let swing = if waiting {
+            0.0
+        } else {
+            (t * 7.5 + leg.phase).sin() * 0.45 * leg.side
+        };
         tf.rotation = Quat::from_rotation_z(swing);
     }
 
     let dry = rain < 0.05;
-    for (mut ven, mut tf, mut vis) in &mut p.vendors {
+    for (mut ven, mut tf, mut vis) in p.sets.p3().iter_mut() {
         let h = hour.rem_euclid(24.0);
         let active = match ven.kind {
             StreetVendorKind::BanhMiCart => (6.0..10.5).contains(&h) || (15.0..20.5).contains(&h),
@@ -2020,5 +2151,211 @@ mod tests {
         assert!(!should_seek_sun_shade(true, 0.0, 35.0, 22.0), "must NEVER seek sun shade at night");
         assert!(!should_seek_sun_shade(false, 0.5, 35.0, 13.0), "must NEVER seek sun shade in rain");
         assert!(should_seek_sun_shade(false, 0.0, 34.5, 13.0));
+    }
+
+    #[test]
+    fn ambulance_stays_offstage_between_siren_runs_and_keeps_red_paint() {
+        assert_eq!(
+            VehicleKind::Ambulance.paints(),
+            &["#D62828"],
+            "Ambulance must keep #D62828 kit stripe paint (never painted white)"
+        );
+
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut brands = BrandRegistry::new(assets_dir);
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(BackdropAssets::default());
+
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut ba: Mut<BackdropAssets>| {
+                        let mut cmds = world.commands();
+                        let grid = spawn_city_grid(&mut cmds, &mut meshes, &mut mats, &mut imgs, &mut ba, &spec, false);
+                        let signs_mat = ba.mat(&mut mats, "#FFFFFF", 0.5, 0.0);
+                        spawn_street_traffic_with_quality(
+                            &mut cmds, &mut meshes, &mut mats, &mut imgs, &mut ba, &mut brands,
+                            &grid, signs_mat, 31.0, EffectiveQuality::Medium, false,
+                        );
+                    });
+                });
+            });
+        });
+        world.flush();
+
+        let sirens: Vec<(&CityVehicle, &Visibility)> = world
+            .query::<(&CityVehicle, &Visibility)>()
+            .iter(&world)
+            .filter(|(v, _)| v.is_siren)
+            .collect();
+        assert_eq!(sirens.len(), 2, "only the 2 emergency vehicles (115/114) should be sirens");
+        for (v, vis) in sirens {
+            assert!(!v.siren_active, "siren vehicles must stay offstage between 25-45 min runs");
+            assert_eq!(*vis, Visibility::Hidden, "offstage siren vehicles must be hidden");
+            assert!(
+                (1500.0..=2700.0).contains(&v.siren_cooldown),
+                "siren cooldown must be 25-45 min, got {}",
+                v.siren_cooldown
+            );
+        }
+    }
+
+    #[test]
+    fn vehicles_stop_at_multiple_red_crossings_and_scale_with_hour() {
+        assert!(busy_at(18.0) > 0.9, "rush hour 18:00 must be near peak density");
+        assert!(busy_at(3.0) < 0.25, "03:00 AM traffic must scale way down");
+        assert!(walkers_at(19.0) > walkers_at(3.0) * 4.0);
+
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut brands = BrandRegistry::new(assets_dir);
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<StandardMaterial>::default())
+            .insert_resource(Assets::<Image>::default())
+            .insert_resource(BackdropAssets::default())
+            .insert_resource(StreetClockOverride {
+                hour: 3.0,
+                weekday: chrono::Weekday::Wed,
+                is_lunar_1_or_15: false,
+            })
+            .add_systems(Update, animate_street_traffic_system);
+
+        app.world_mut().resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut ba: Mut<BackdropAssets>| {
+                        let mut cmds = world.commands();
+                        let grid = spawn_city_grid(&mut cmds, &mut meshes, &mut mats, &mut imgs, &mut ba, &spec, false);
+                        let signs_mat = ba.mat(&mut mats, "#FFFFFF", 0.5, 0.0);
+                        spawn_street_traffic_with_quality(
+                            &mut cmds, &mut meshes, &mut mats, &mut imgs, &mut ba, &mut brands,
+                            &grid, signs_mat, 31.0, EffectiveQuality::Medium, false,
+                        );
+                    });
+                });
+            });
+        });
+        app.update();
+
+        let multi_cross_count = app
+            .world_mut()
+            .query::<&CityVehicle>()
+            .iter(app.world())
+            .filter(|v| v.crossings.len() >= 3 && v.min_pos <= -62.0 && v.max_pos >= 62.0)
+            .count();
+        assert!(multi_cross_count >= 50, "vehicles must track multiple crossings & wrap beyond ±62m");
+
+        let vis_3am = app
+            .world_mut()
+            .query::<(&CityVehicle, &Visibility)>()
+            .iter(app.world())
+            .filter(|(_, vis)| **vis == Visibility::Inherited)
+            .count();
+
+        app.world_mut().resource_mut::<StreetClockOverride>().hour = 18.0;
+        app.update();
+        let vis_6pm = app
+            .world_mut()
+            .query::<(&CityVehicle, &Visibility)>()
+            .iter(app.world())
+            .filter(|(_, vis)| **vis == Visibility::Inherited)
+            .count();
+        assert!(
+            vis_6pm > vis_3am * 3,
+            "18:00 rush hour ({vis_6pm}) must have >3x active vehicles vs 03:00 AM ({vis_3am})"
+        );
+    }
+
+    #[test]
+    fn grab_back_decal_faces_rider_back_and_waiting_pedestrians_stop_legs() {
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut brands = BrandRegistry::new(assets_dir);
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<StandardMaterial>::default())
+            .insert_resource(Assets::<Image>::default())
+            .insert_resource(BackdropAssets::default())
+            .add_systems(Update, animate_street_traffic_system);
+
+        app.world_mut().resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut ba: Mut<BackdropAssets>| {
+                        let mut cmds = world.commands();
+                        let grid = spawn_city_grid(&mut cmds, &mut meshes, &mut mats, &mut imgs, &mut ba, &spec, false);
+                        let signs_mat = ba.mat(&mut mats, "#FFFFFF", 0.5, 0.0);
+                        spawn_street_traffic_with_quality(
+                            &mut cmds, &mut meshes, &mut mats, &mut imgs, &mut ba, &mut brands,
+                            &grid, signs_mat, 31.0, EffectiveQuality::Medium, false,
+                        );
+                    });
+                });
+            });
+        });
+        app.world_mut().flush();
+
+        // Check every RiderBackDecal sits centered at z = 0.0 facing -X (`-FRAC_PI_2`)
+        let decals: Vec<Transform> = app
+            .world_mut()
+            .query_filtered::<&Transform, With<RiderBackDecal>>()
+            .iter(app.world())
+            .copied()
+            .collect();
+        assert!(!decals.is_empty(), "must spawn Grab/XanhSM RiderBackDecal quads");
+        for tf in decals {
+            assert!(tf.translation.z.abs() < 1e-4, "back decal must center on z=0, got {}", tf.translation.z);
+            let fwd = tf.rotation * Vec3::Z;
+            assert!(
+                fwd.x < -0.95,
+                "back decal normal (+Z local) must face rider back (-X), got {fwd:?}"
+            );
+        }
+
+        // Force a crossing pedestrian right at its kerb during red light and verify legs freeze
+        let ped_ent = app
+            .world_mut()
+            .query::<(Entity, &mut StreetPedestrian)>()
+            .iter_mut(app.world_mut())
+            .find_map(|(e, mut ped)| {
+                let line = ped.cross_line?;
+                ped.pos = line;
+                ped.slot_frac = 0.0;
+                Some(e)
+            })
+            .expect("must have crossing pedestrian");
+        // Advance time until that pedestrian's crossing signal is not green
+        for step in 0..25 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs(1));
+            app.update();
+            let waiting = app.world().get::<StreetPedestrian>(ped_ent).unwrap().waiting;
+            if waiting {
+                let legs: Vec<Quat> = app
+                    .world_mut()
+                    .query::<(&StreetPedLeg, &Transform)>()
+                    .iter(app.world())
+                    .filter(|(l, _)| l.parent_ped == ped_ent)
+                    .map(|(_, tf)| tf.rotation)
+                    .collect();
+                assert_eq!(legs.len(), 2);
+                for rot in legs {
+                    assert!(
+                        rot.angle_between(Quat::IDENTITY) < 1e-4,
+                        "waiting pedestrian leg must freeze at 0 swing (step {step}), got {rot:?}"
+                    );
+                }
+                return;
+            }
+        }
+        panic!("pedestrian never encountered a non-green signal across 25s cycle");
     }
 }
