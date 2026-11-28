@@ -156,6 +156,12 @@ pub struct CountryWater {
 pub struct CountryVillageGate;
 
 #[derive(Component)]
+pub struct CountryPaddyDikes;
+
+#[derive(Component)]
+pub struct CountryRiceClumps;
+
+#[derive(Component)]
 pub struct CountryBuffalo {
     pub head_pivot: Entity,
     pub phase: f32,
@@ -214,6 +220,11 @@ pub struct BeachWave {
 
 #[derive(Component)]
 pub struct BeachPalmMeta {
+    pub count: usize,
+}
+
+#[derive(Component)]
+pub struct BeachUmbrellaMeta {
     pub count: usize,
 }
 
@@ -367,16 +378,6 @@ fn draw_field_furrow_tex() -> RgbaSurface {
     for x in (0..64).step_by(8) {
         c.fill_rect(x as f32, 0.0, 3.0, 64.0, [214, 214, 214, 255]);
     }
-    c.into_surface()
-}
-
-fn draw_village_gate_sign(_fonts: &mut FontEngine) -> RgbaSurface {
-    // Traditional crimson & gold village gate crest medallion without "LÀNG VĂN HÓA" text
-    let mut c = Canvas2d::new(256, 64);
-    c.fill([168, 42, 34, 255]);
-    c.fill_rect(4.0, 4.0, 248.0, 56.0, [218, 178, 72, 255]);
-    c.fill_rect(8.0, 8.0, 240.0, 48.0, [148, 34, 28, 255]);
-    c.stroke_rect(14.0, 14.0, 228.0, 36.0, 2.0, [238, 198, 92, 255]);
     c.into_surface()
 }
 
@@ -728,19 +729,77 @@ fn push_horizontal_ring(
     }
 }
 
-/// Hollow open-top curved hemispherical *thuyền thúng* basket boat (`beach.js:48-53`).
+/// Hollow open-top smooth hemispherical *thuyền thúng* basket boat (`beach.js:48-53`).
 fn push_basket_boat(b: &mut StreetMeshBuilder, x: f32, y: f32, z: f32) {
-    // Stepped hemispherical curved exterior & tarred interior hull walls (zero top cap!)
-    let bands = [(0.56_f32, 0.78, 0.12, 0.16), (0.78, 0.98, 0.26, 0.18), (0.98, 1.10, 0.44, 0.18)];
-    for (r0, r1, y_off, h) in bands {
-        b.push_cyl_open(Vec3::new(x, y + y_off, z), r1, r0, h, 16, "#5B4532", "#443223");
+    let r = 1.1_f32;
+    let segs = 16usize;
+    let rings = 8usize;
+    let rim_y = y + 0.56;
+    let out_col = linear_rgba("#5B4532");
+    let in_col = linear_rgba("#443223");
+    let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    for ri in 0..rings {
+        let t0 = FRAC_PI_2 + (ri as f32 / rings as f32) * FRAC_PI_2;
+        let t1 = FRAC_PI_2 + ((ri + 1) as f32 / rings as f32) * FRAC_PI_2;
+        let (st0, ct0) = t0.sin_cos();
+        let (st1, ct1) = t1.sin_cos();
+        let tm = (t0 + t1) * 0.5;
+        let (stm, ctm) = tm.sin_cos();
+        for si in 0..segs {
+            let p0 = (si as f32 / segs as f32) * TAU;
+            let p1 = ((si + 1) as f32 / segs as f32) * TAU;
+            let (sp0, cp0) = p0.sin_cos();
+            let (sp1, cp1) = p1.sin_cos();
+            let pm = (p0 + p1) * 0.5;
+            let (spm, cpm) = pm.sin_cos();
+            let a = Vec3::new(x + st0 * cp0 * r, rim_y + ct0 * r * 0.5, z + st0 * sp0 * r);
+            let bb = Vec3::new(x + st0 * cp1 * r, rim_y + ct0 * r * 0.5, z + st0 * sp1 * r);
+            let c = Vec3::new(x + st1 * cp1 * r, rim_y + ct1 * r * 0.5, z + st1 * sp1 * r);
+            let d = Vec3::new(x + st1 * cp0 * r, rim_y + ct1 * r * 0.5, z + st1 * sp0 * r);
+            let n_out = Vec3::new(stm * cpm, ctm * 2.0, stm * spm).normalize_or_zero();
+            b.push_quad(a, d, c, bb, n_out, uv, out_col);
+            b.push_quad(a, bb, c, d, -n_out, uv, in_col);
+        }
     }
-    // Dark tarred interior bottom floor inside the open bowl
-    b.push_cyl(Vec3::new(x, y + 0.08, z), 0.58, 0.56, 0.05, 16, "#2D2118");
-    // Blue woven gunwale rim framing the open top
-    push_horizontal_ring(b, Vec3::new(x, y + 0.54, z), 1.10, 0.08, 18, "#2E6FA8");
-    // Wooden thwart seat plank visibly spanning the open dark bowl
-    b.push_box(Vec3::new(x, y + 0.48, z), Vec3::new(1.94, 0.06, 0.24), "#96724D");
+    // Dark tarred interior bottom floor inside the open bowl (`beach.js:50`)
+    b.push_cyl(Vec3::new(x, y + 0.30, z), 1.0, 1.0, 0.05, 16, "#3E2F22");
+    // Blue woven gunwale torus rim framing the open top (`beach.js:51`)
+    push_horizontal_ring(b, Vec3::new(x, rim_y, z), 1.10, 0.08, 22, "#2E6FA8");
+    // Wooden thwart seat plank spanning the bowl (`beach.js:52`)
+    b.push_box(Vec3::new(x, y + 0.50, z), Vec3::new(1.70, 0.06, 0.18), "#7A5A3E");
+}
+
+/// Flattened `0.55` Y-scale tapered boat hull along X (`beach.js:80`).
+fn push_flattened_boat_hull(
+    b: &mut StreetMeshBuilder,
+    y_center: f32,
+    r_bow: f32,
+    r_stern: f32,
+    len: f32,
+    y_scale: f32,
+    segs: usize,
+    hex: &str,
+) {
+    let hl = len * 0.5;
+    let col = linear_rgba(hex);
+    let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    for i in 0..segs {
+        let a0 = (i as f32 / segs as f32) * TAU;
+        let a1 = ((i + 1) as f32 / segs as f32) * TAU;
+        let (s0, c0) = a0.sin_cos();
+        let (s1, c1) = a1.sin_cos();
+        let p0 = Vec3::new(hl, y_center + s0 * r_bow * y_scale, c0 * r_bow);
+        let p1 = Vec3::new(hl, y_center + s1 * r_bow * y_scale, c1 * r_bow);
+        let p2 = Vec3::new(-hl, y_center + s1 * r_stern * y_scale, c1 * r_stern);
+        let p3 = Vec3::new(-hl, y_center + s0 * r_stern * y_scale, c0 * r_stern);
+        let n = (p1 - p0).cross(p3 - p0).normalize_or_zero();
+        b.push_quad(p0, p1, p2, p3, n, uv, col);
+        // Bow & stern end caps
+        let bow_c = Vec3::new(hl, y_center, 0.0);
+        b.push_quad(bow_c, p1, p0, bow_c, Vec3::X, uv, col);
+        let stern_c = Vec3::new(-hl, y_center, 0.0);
+        b.push_quad(stern_c, p3, p2, stern_c, Vec3::NEG_X, uv, col);
+    }
 }
 
 /// Outward-wound vertex-colored golden wet/dry shoreline strip (`beach.js:18-27`).
@@ -969,7 +1028,7 @@ pub fn spawn_countryside_backdrop(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
     ba: &mut BackdropAssets,
-    fonts: &mut FontEngine,
+    _fonts: &mut FontEngine,
     spec: &LayoutSpec,
     night: bool,
 ) {
@@ -1086,21 +1145,15 @@ pub fn spawn_countryside_backdrop(
             // Small side arch shoulders
             piece(&mut solid, 0.65, 0.65, 0.88, k * 1.35, 3.35, "#D8CBB0");
         }
-        piece(&mut solid, 5.6, 0.75, 1.0, 0.0, 4.0, "#D8CBB0");
-        push_prism(&mut solid, Vec3::new(gx, GY + 4.36, gz), 1.75, 1.15, 6.6, roof_rot, "#B5533C");
+        piece(&mut solid, 5.6, 0.70, 1.0, 0.0, 4.0, "#D8CBB0");
+        push_prism(&mut solid, Vec3::new(gx, GY + 4.35, gz), 1.60, 1.10, 6.6, roof_rot, "#B5533C");
 
-        let sign_mat = ba.textured(images, materials, draw_village_gate_sign(fonts), false, 0.45);
-        let sign_quad = ba.uv_rect_quad(meshes, 0.0, 0.0, 1.0, 1.0);
-        let sign_n = gate_rot * Vec3::Z;
+        // Clean cổng làng marker (matches Oracle `countryside.js:34-37` — zero invented text plaque)
         commands.spawn((
             WorldEntity,
             BackdropEntity,
             CountryVillageGate,
-            Mesh3d(sign_quad),
-            MeshMaterial3d(sign_mat),
-            Transform::from_translation(Vec3::new(gx, GY + 4.0, gz) + sign_n * 0.52)
-                .with_rotation(gate_rot)
-                .with_scale(Vec3::new(3.1, 0.62, 1.0)),
+            Transform::from_xyz(gx, GY + 4.0, gz).with_rotation(gate_rot),
         ));
     }
 
@@ -1120,6 +1173,7 @@ pub fn spawn_countryside_backdrop(
         })
     };
 
+    let mut rice_clumps = StreetMeshBuilder::default();
     let mut emitted_dikes: HashSet<(bool, i32, i32)> = HashSet::new();
     let mut gx_idx = 0i32;
     let mut gx = -100.0_f32;
@@ -1185,13 +1239,13 @@ pub fn spawn_countryside_backdrop(
                                 c_rgba,
                             );
                         }
-                        // 26 rice clump tufts on nearby paddies (`countryside.js:54`)
+                        // 26 rice clump tufts on nearby paddies (`countryside.js:54`, non-shadow-casting)
                         if kind < 0.92 && (cx - 2.0).hypot(cz - 2.0) < 46.0 {
                             for _ in 0..26 {
                                 let rx = cx + rng.range(-hx + 0.4, hx - 0.4);
                                 let rz = cz + rng.range(-hz + 0.4, hz - 0.4);
                                 let rh = rng.range(0.38, 0.62);
-                                greens.push_cyl(Vec3::new(rx, GY + 0.07 + rh * 0.5, rz), 0.02, 0.13, rh, 5, col);
+                                rice_clumps.push_cyl(Vec3::new(rx, GY + 0.07 + rh * 0.5, rz), 0.02, 0.13, rh, 5, col);
                             }
                         }
                     }
@@ -1226,18 +1280,33 @@ pub fn spawn_countryside_backdrop(
             ..default()
         },
     );
-    crops.spawn(commands, meshes, ba, crop_mat);
+    if let Some(ce) = crops.spawn(commands, meshes, ba, crop_mat) {
+        commands.entity(ce).insert(bevy::pbr::NotShadowCaster);
+    }
 
     let flood_img = ba.upload_repeating_image(images, draw_water_tex("#9CC6D6", "#E8F6FA", 714));
     let flood_mat = ba.textured_tiled(materials, flood_img, Vec2::splat(0.05), "#FFFFFF", 0.08);
     if let Some(fe) = floods.spawn(commands, meshes, ba, flood_mat) {
-        commands.entity(fe).insert(CountryWater {
-            scroll_speed: Vec2::new(0.004, 0.0),
-        });
+        commands.entity(fe).insert((
+            CountryWater {
+                scroll_speed: Vec2::new(0.004, 0.0),
+            },
+            bevy::pbr::NotShadowCaster,
+        ));
     }
 
     let dike_mat = ba.mat(materials, "#FFFFFF", 0.95, 0.0);
-    dikes.spawn(commands, meshes, ba, dike_mat);
+    if let Some(de) = dikes.spawn(commands, meshes, ba, dike_mat) {
+        commands
+            .entity(de)
+            .insert((CountryPaddyDikes, bevy::pbr::NotShadowCaster));
+    }
+    let clump_mat = ba.mat(materials, "#FFFFFF", 0.90, 0.0);
+    if let Some(re) = rice_clumps.spawn(commands, meshes, ba, clump_mat) {
+        commands
+            .entity(re)
+            .insert((CountryRiceClumps, bevy::pbr::NotShadowCaster));
+    }
 
     // 6. Villages: red-tile cottages, pastel town houses, bamboo groves, banana & areca palms, haystacks
     let push_house = |rng: &mut CityRng,
@@ -1697,6 +1766,7 @@ pub fn spawn_countryside_backdrop(
         },
     );
     let mut kids_b = StreetMeshBuilder::default();
+    let mut chibi_kids: Vec<(usize, f32, f32, &'static str)> = Vec::new();
     for (idx, &(ks, kd, col)) in [(-34.0_f32, -20.0_f32, "#E8473F"), (30.0, -34.0, "#F2B33D"), (-6.0, -46.0, "#3E8EDE")]
         .iter()
         .enumerate()
@@ -1705,6 +1775,7 @@ pub fn spawn_countryside_backdrop(
         if !tall_ok(excl, kx, kz, 2.0) {
             continue;
         }
+        chibi_kids.push((idx, kx, kz, col));
         // `0.6x` sculpted Chibi proportions (eyes + blush cheeks + plain/bob/ponytail hair + raised hand)
         let rot = Quat::from_rotation_y(-PI * 0.75);
         let sc = 0.6_f32;
@@ -1764,7 +1835,70 @@ pub fn spawn_countryside_backdrop(
         ));
     }
     let kids_mat = ba.mat(materials, "#FFFFFF", 0.75, 0.0);
-    kids_b.spawn(commands, meshes, ba, kids_mat);
+    let fallback_kids_ent = kids_b.spawn(commands, meshes, ba, kids_mat);
+    if !chibi_kids.is_empty() {
+        commands.queue(move |world: &mut World| {
+            if !world.contains_resource::<crate::chibi_meshes::ChibiMeshCache>()
+                || !world.contains_resource::<crate::palette::WorldPalette>()
+            {
+                return;
+            }
+            if let Some(fb) = fallback_kids_ent {
+                let _ = world.despawn(fb);
+            }
+            let styles = [
+                crate::chibi_meshes::HairStyle::Plain,
+                crate::chibi_meshes::HairStyle::Bob,
+                crate::chibi_meshes::HairStyle::Ponytail,
+            ];
+            let spawned: Vec<Entity> = world.resource_scope(
+                |world, cache: Mut<crate::chibi_meshes::ChibiMeshCache>| {
+                    world.resource_scope(|world, mut pal: Mut<crate::palette::WorldPalette>| {
+                        world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                            let mut cmds = world.commands();
+                            let mut roots = Vec::with_capacity(chibi_kids.len());
+                            for (idx, kx, kz, col) in chibi_kids {
+                                let mut cfg = crate::chibi::ChibiConfig::for_agent(
+                                    "kid",
+                                    &format!("kid-{idx}"),
+                                    idx + 17,
+                                );
+                                cfg.shirt = col;
+                                cfg.hair = "#2B2420";
+                                cfg.pants = "#2F3B52";
+                                cfg.hair_style = styles[idx % styles.len()];
+                                cfg.accessory = None;
+                                cfg.has_lanyard = false;
+                                cfg.has_coat = false;
+                                cfg.has_outerwear = false;
+                                let root = crate::chibi::spawn_chibi(
+                                    &mut cmds,
+                                    &cache,
+                                    &mut pal,
+                                    &mut mats,
+                                    &cfg,
+                                    Vec3::new(kx, GY, kz),
+                                    -PI * 0.75,
+                                    crate::chibi::WorkerAnim::Wait,
+                                    idx as f32 * 1.1,
+                                    false,
+                                );
+                                cmds.entity(root).insert((
+                                    BackdropEntity,
+                                    Transform::from_xyz(kx, GY, kz)
+                                        .with_rotation(Quat::from_rotation_y(-PI * 0.75))
+                                        .with_scale(Vec3::splat(0.6)),
+                                ));
+                                roots.push(root);
+                            }
+                            roots
+                        })
+                    })
+                },
+            );
+            let _ = spawned;
+        });
+    }
 
     // 12. 260 night fireflies drifting & pulsing over fields and bamboo (`countryside.js:162-179`)
     let mut ff_base = Vec::with_capacity(COUNTRY_FIREFLY_COUNT);
@@ -1936,12 +2070,9 @@ pub fn spawn_beach_backdrop(
     let mut hut_lights = StreetMeshBuilder::default();
     let on_sand = |x: f32, z: f32, pad: f32| -> bool { (x + z) > shore_d(x - z) + pad };
 
-    // 4. 70 curved leaning coconut palms on sand clear of the office/terrace (`beach.js:37`)
+    // 4. Oracle `beach.js:37` 70-sample coconut palm acceptance (~35 palms clear of office/terrace)
     let mut placed_palms = 0usize;
-    for _ in 0..600 {
-        if placed_palms >= BEACH_PALM_COUNT {
-            break;
-        }
+    for _ in 0..BEACH_PALM_COUNT {
         let ps = rng.range(-120.0, 120.0);
         let pd = rng.range(-26.0, 60.0);
         let (x, z) = sd_to_xz(ps, pd);
@@ -1975,22 +2106,24 @@ pub fn spawn_beach_backdrop(
         }
         solid.push_cyl(Vec3::new(x + 0.4, GY + 0.02, z + 2.4), 0.60, 0.60, 0.03, 12, towel_c);
     };
+    let mut placed_umbrellas = 0usize;
     let mut us = -80.0_f32;
     while us <= 80.0 {
         let ud = shore_d(us) + rng.range(6.0, 12.0);
         let (x, z) = sd_to_xz(us, ud);
         if on_sand(x, z, 4.0) && tall_ok(excl, x, z, 3.0) {
             push_umbrella(&mut solid, &mut rng, x, z);
+            placed_umbrellas += 1;
         }
         us += rng.range(7.0, 11.0);
     }
-    // Flanking beach lounge umbrellas on open sand beside the terrace (clear of office/terrace)
-    for &(fs, fd) in &[(-24.0_f32, 8.0_f32), (28.0, 2.0), (26.0, 14.0), (-18.0, 22.0)] {
-        let (x, z) = sd_to_xz(fs, fd);
-        if on_sand(x, z, 4.0) && !near_office(excl, x, z, 3.2) {
-            push_umbrella(&mut solid, &mut rng, x, z);
-        }
-    }
+    commands.spawn((
+        WorldEntity,
+        BackdropEntity,
+        BeachUmbrellaMeta {
+            count: placed_umbrellas,
+        },
+    ));
 
     // 6. *Thuyền thúng* round woven Vietnamese basket boats on wet sand & shallows (`beach.js:48-54`)
     let mut bs = -70.0_f32;
@@ -2061,17 +2194,11 @@ pub fn spawn_beach_backdrop(
         materials,
         StandardMaterial {
             base_color: if night {
-                Color::BLACK
+                Color::linear_rgb(3.0, 2.7, 1.8)
             } else {
                 srgb_hex("#FFF6D8")
             },
-            emissive: if night {
-                LinearRgba::new(3.0, 2.7, 1.8, 1.0)
-            } else {
-                LinearRgba::new(0.4, 0.35, 0.25, 1.0)
-            },
-            perceptual_roughness: 0.3,
-            unlit: false,
+            unlit: true,
             ..default()
         },
     );
@@ -2132,23 +2259,15 @@ pub fn spawn_beach_backdrop(
         push_karst(&mut greens, x, z, r, h, col);
     }
 
-    // 10. 6 bobbing wooden fishing boats with blue hull, red band, white cabin & red Vietnam flags
+    // 10. 6 bobbing wooden fishing boats with `0.55` Y-flattened blue hull, red band, white cabin & flag (`beach.js:80-83`)
     let mut boat_b = StreetMeshBuilder::default();
-    boat_b.push_cyl_rot(
-        Vec3::new(0.0, 0.40, 0.0),
-        0.95,
-        0.65,
-        5.4,
-        8,
-        Quat::from_rotation_z(FRAC_PI_2),
-        "#2F6FB3",
-    );
-    boat_b.push_box(Vec3::new(0.0, 0.92, 0.0), Vec3::new(5.1, 0.16, 1.72), "#C8383A");
-    boat_b.push_box(Vec3::new(-0.6, 1.48, 0.0), Vec3::new(1.4, 0.90, 1.20), "#F1EDE4");
+    push_flattened_boat_hull(&mut boat_b, 0.40, 1.10, 0.70, 5.6, 0.55, 8, "#2F6FB3");
+    boat_b.push_box(Vec3::new(0.0, 0.95, 0.0), Vec3::new(5.3, 0.15, 1.75), "#C8383A");
+    boat_b.push_box(Vec3::new(-0.6, 1.50, 0.0), Vec3::new(1.4, 0.90, 1.20), "#F1EDE4");
     boat_b.push_cyl(Vec3::new(-0.6, 2.30, 0.0), 0.03, 0.03, 1.20, 5, "#6B4F35");
     // Red Vietnam flag + tiny gold star accent
-    boat_b.push_box(Vec3::new(-0.6, 2.68, 0.34), Vec3::new(0.04, 0.42, 0.64), "#D9302C");
-    boat_b.push_box(Vec3::new(-0.6, 2.68, 0.34), Vec3::new(0.05, 0.12, 0.12), "#F7D336");
+    boat_b.push_box(Vec3::new(-0.6, 2.60, 0.30), Vec3::new(0.04, 0.40, 0.60), "#D9302C");
+    boat_b.push_box(Vec3::new(-0.6, 2.60, 0.30), Vec3::new(0.05, 0.12, 0.12), "#F7D336");
     let boat_mesh = ba.add_mesh(meshes, boat_b.build());
     let boat_mat = ba.mat(materials, "#FFFFFF", 0.62, 0.05);
     let boat_light_mesh = ba.add_mesh(meshes, Mesh::from(Sphere::new(0.14)));
@@ -2569,11 +2688,12 @@ pub fn animate_countryside_and_beach_system(
             }
             for mh in &night_mats.beach_lamp_q {
                 if let Some(m) = mats.get_mut(&mh.0) {
-                    m.emissive = if is_night {
-                        LinearRgba::new(3.0, 2.7, 1.8, 1.0)
+                    m.base_color = if is_night {
+                        Color::linear_rgb(3.0, 2.7, 1.8)
                     } else {
-                        LinearRgba::new(0.4, 0.35, 0.25, 1.0)
+                        srgb_hex("#FFF6D8")
                     };
+                    m.unlit = true;
                 }
             }
         }
@@ -2826,7 +2946,11 @@ mod tests {
             .query::<&BeachPalmMeta>()
             .single(app.world())
             .expect("Beach must record palm count");
-        assert_eq!(palm_meta.count, BEACH_PALM_COUNT, "Beach must place 70 coconut palms");
+        assert!(
+            (20..=50).contains(&palm_meta.count),
+            "Beach 70-sample palm acceptance must yield ~35 palms, got {}",
+            palm_meta.count
+        );
 
         let boats: Vec<Vec3> = app
             .world_mut()
@@ -2924,6 +3048,132 @@ mod tests {
             dikes.len(),
             (4 + 1) * 3 + 4 * (3 + 1),
             "shared grid edges must spawn once, never duplicated"
+        );
+    }
+
+    #[test]
+    fn countryside_dikes_and_rice_do_not_cast_shadows() {
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut fonts = FontEngine::from_assets_dir(&assets_dir);
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(BackdropAssets::default());
+
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut ba: Mut<BackdropAssets>| {
+                        let mut cmds = world.commands();
+                        spawn_countryside_backdrop(
+                            &mut cmds,
+                            &mut meshes,
+                            &mut mats,
+                            &mut imgs,
+                            &mut ba,
+                            &mut fonts,
+                            &spec,
+                            false,
+                        );
+                    });
+                });
+            });
+        });
+        world.flush();
+
+        // Clean cổng làng must NOT spawn an invented sign plaque mesh
+        let gate_has_plaque = world
+            .query_filtered::<Entity, (With<CountryVillageGate>, With<Mesh3d>)>()
+            .iter(&world)
+            .count();
+        assert_eq!(
+            gate_has_plaque, 0,
+            "cổng làng village gate must not spawn an invented sign plaque quad"
+        );
+
+        // Paddy dikes & rice clump meshes must carry NotShadowCaster (zero black grid shadow banding)
+        assert_eq!(
+            world
+                .query_filtered::<Entity, (With<CountryPaddyDikes>, With<bevy::pbr::NotShadowCaster>)>()
+                .iter(&world)
+                .count(),
+            1,
+            "CountryPaddyDikes must carry NotShadowCaster"
+        );
+        assert_eq!(
+            world
+                .query_filtered::<Entity, (With<CountryRiceClumps>, With<bevy::pbr::NotShadowCaster>)>()
+                .iter(&world)
+                .count(),
+            1,
+            "CountryRiceClumps must carry NotShadowCaster"
+        );
+    }
+
+    #[test]
+    fn beach_places_oracle_palm_count_without_extra_terrace_umbrellas() {
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(BackdropAssets::default());
+
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut ba: Mut<BackdropAssets>| {
+                        let mut cmds = world.commands();
+                        spawn_beach_backdrop(
+                            &mut cmds,
+                            &mut meshes,
+                            &mut mats,
+                            &mut imgs,
+                            &mut ba,
+                            &spec,
+                            false,
+                        );
+                    });
+                });
+            });
+        });
+        world.flush();
+
+        let palm_meta = world
+            .query::<&BeachPalmMeta>()
+            .single(&world)
+            .expect("BeachPalmMeta must exist");
+        assert!(
+            (20..=50).contains(&palm_meta.count),
+            "Beach 70-sample palm acceptance must yield ~35 palms (20..=50), got {}",
+            palm_meta.count
+        );
+        let umb_meta = world
+            .query::<&BeachUmbrellaMeta>()
+            .single(&world)
+            .expect("BeachUmbrellaMeta must exist");
+        assert!(
+            (6..=20).contains(&umb_meta.count),
+            "Beach shoreline umbrellas without 4 invented terrace umbrellas must be 6..=20, got {}",
+            umb_meta.count
+        );
+
+        let lamp_mh = world
+            .query_filtered::<&MeshMaterial3d<StandardMaterial>, With<BeachLighthouseLamp>>()
+            .single(&world)
+            .expect("BeachLighthouseLamp must exist")
+            .0
+            .clone();
+        let lamp_mat = world
+            .resource::<Assets<StandardMaterial>>()
+            .get(&lamp_mh)
+            .expect("lighthouse lamp material");
+        assert!(
+            lamp_mat.unlit,
+            "Beach lighthouse lamp must be bright unlit (#FFF6D8) in daytime"
         );
     }
 }
