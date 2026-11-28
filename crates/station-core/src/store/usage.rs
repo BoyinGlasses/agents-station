@@ -118,6 +118,19 @@ impl UsageScanner {
             .or_else(|| Self::find_transcript(sid, claude_dir))?;
         let mut cur = self.sessions.remove(sid).unwrap_or_default();
         self.scan_file(&mut cur, &path, true);
+        if let Some(parent) = path.parent() {
+            let sub_dir = parent.join(sid).join("subagents");
+            if let Ok(rd) = std::fs::read_dir(&sub_dir) {
+                for entry in rd.flatten().take(64) {
+                    let sp = entry.path();
+                    if sp.is_file()
+                        && sp.extension().and_then(|e| e.to_str()) == Some("jsonl")
+                    {
+                        self.scan_file(&mut cur, &sp, false);
+                    }
+                }
+            }
+        }
         let out = cur.clone();
         self.sessions.insert(sid.to_owned(), cur);
         Some(out)
@@ -173,6 +186,19 @@ impl UsageScanner {
         let mut changed = false;
         let cur = self.files.get_mut(path).unwrap();
         for line in lines {
+            if is_main && line.contains("[Request interrupted by user") {
+                if let Ok(rec) = serde_json::from_str::<Value>(&line) {
+                    let ts = rec
+                        .get("timestamp")
+                        .and_then(Value::as_str)
+                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                        .map(|dt| dt.timestamp_millis().max(0) as u64)
+                        .unwrap_or_else(crate::state::sessions::now_ms);
+                    u.interrupted = Some(ts);
+                    changed = true;
+                }
+                continue;
+            }
             if !line.contains("\"usage\"") || !line.contains("\"assistant\"") {
                 continue;
             }
@@ -294,5 +320,37 @@ mod tests {
         assert!((u.cost - 4.0).abs() < 1e-6, "cost={}", u.cost);
         assert_eq!(u.out, 200_000);
         assert_eq!(ctx_max(&u), 1_000_000);
+    }
+
+    #[test]
+    fn sums_subagent_jsonl_and_detects_user_interrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("projects").join("repo");
+        let sub_dir = proj.join("s2").join("subagents");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        let main_file = proj.join("s2.jsonl");
+        std::fs::write(
+            &main_file,
+            [
+                r#"{"type":"assistant","message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":1000000,"output_tokens":0,"cache_read_input_tokens":0}}}"#,
+                r#"{"type":"user","timestamp":"2026-11-28T01:00:00Z","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#,
+            ]
+            .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        std::fs::write(
+            sub_dir.join("agent-a1.jsonl"),
+            r#"{"type":"assistant","message":{"id":"sm1","model":"claude-sonnet-5-5","usage":{"input_tokens":500000,"output_tokens":0,"cache_read_input_tokens":0}}}"#
+                .to_owned()
+                + "\n",
+        )
+        .unwrap();
+
+        let mut scanner = UsageScanner::new();
+        let u = scanner.scan_session("s2", Some(&main_file), dir.path()).unwrap();
+        // Main = $2.00 + Subagent = $1.00 => $3.00 total
+        assert!((u.cost - 3.0).abs() < 1e-6, "cost must include subagents/*.jsonl, got {}", u.cost);
+        assert!(u.interrupted.is_some(), "must detect [Request interrupted by user");
     }
 }
