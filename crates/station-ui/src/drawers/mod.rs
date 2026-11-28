@@ -47,7 +47,10 @@ pub fn draw_active_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I18nS
         ActiveDrawer::Accounts => accounts::draw_accounts_drawer(ctx, state, i18n),
         ActiveDrawer::PhoneQr => modals::draw_phone_modal(ctx, state, i18n),
         ActiveDrawer::AddHarness => modals::draw_add_harness_modal(ctx, state, i18n),
-        ActiveDrawer::Settings => modals::draw_settings_modal(ctx, state, i18n),
+        ActiveDrawer::Settings => {
+            state.open_popover = Some(TopBarPopover::Settings);
+            state.active_drawer = ActiveDrawer::None;
+        }
         ActiveDrawer::Timeline => modals::draw_timeline_modal(ctx, state, i18n),
     }
 }

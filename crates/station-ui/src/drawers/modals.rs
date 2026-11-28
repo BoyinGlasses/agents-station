@@ -959,40 +959,6 @@ pub fn draw_add_harness_modal(ctx: &egui::Context, state: &mut UiState, i18n: &I
     }
 }
 
-/// Fully localized `Settings` drawer (100% `I18nStore`).
-pub fn draw_settings_modal(ctx: &egui::Context, state: &mut UiState, i18n: &I18nStore) {
-    if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        state.active_drawer = ActiveDrawer::None;
-        return;
-    }
-
-    let mut open = true;
-    egui::Window::new(heading_bold(i18n.tr("ui.topBar.settings"), 14.0).color(INK))
-        .id(egui::Id::new("station_settings_drawer"))
-        .open(&mut open)
-        .anchor(egui::Align2::RIGHT_TOP, vec2(-14.0, 62.0))
-        .default_width(370.0)
-        .max_height(540.0)
-        .collapsible(false)
-        .resizable(false)
-        .frame(
-            egui::Frame::window(&ctx.style())
-                .fill(SIDE)
-                .stroke(Stroke::new(1.1_f32, LINE_2))
-                .corner_radius(CornerRadius::same(14))
-                .inner_margin(Margin::symmetric(14, 12)),
-        )
-        .show(ctx, |ui| {
-            egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
-                crate::shell::topbar::draw_settings_content(ui, state, i18n);
-            });
-        });
-
-    if !open {
-        state.active_drawer = ActiveDrawer::None;
-    }
-}
-
 /// Computes the 15-second lead-in replay target timestamp (ms) when clicking a timeline span.
 pub fn span_click_seek_target_ms(span_start_ms: i64) -> i64 {
     span_start_ms.saturating_sub(15_000)
