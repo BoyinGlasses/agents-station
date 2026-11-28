@@ -1078,20 +1078,6 @@
       "wait": "needs approval",
       "rest": "resting"
     },
-    "station": {
-      "dining": "dining room",
-      "board": "whiteboard",
-      "library": "library",
-      "desk": "desk",
-      "server": "server room",
-      "globe": "window",
-      "coffee": "coffee corner",
-      "meeting": "meeting room",
-      "director": "director's office",
-      "wc": "restroom",
-      "tests": "test board",
-      "post": "post box"
-    },
     "generic": {
       "prompt": "a new task",
       "read": "a file",
@@ -5577,6 +5563,23 @@
     "loadEarlier": "Load {n} earlier messages",
     "demoOn": "Office demo cast activated",
     "demoOff": "Returned to live session state",
-    "weatherSet": "City set to {city}"
+    "weatherSet": "City set to {city}",
+    "photostripTag": "Agents Station · {n} live",
+    "whereabouts": {
+      "lunch": "Out for lunch",
+      "pantry": "At pantry",
+      "street": "Step out (street)",
+      "nhau": "Quán nhậu",
+      "atm": "ATM queue",
+      "photobooth": "Photo booth",
+      "pickleball": "Pickleball court",
+      "evSwap": "V-Green swap",
+      "billiards": "Billiards table",
+      "foosball": "Foosball table",
+      "karaoke": "Karaoke booth",
+      "arcade": "Arcade cabinet",
+      "meeting": "Meeting table",
+      "chore": "Office chore"
+    }
   }
 }

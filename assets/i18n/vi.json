@@ -976,20 +976,6 @@
       "wait": "chờ duyệt",
       "rest": "đang nghỉ"
     },
-    "station": {
-      "dining": "phòng ăn",
-      "board": "bảng trắng",
-      "library": "thư viện",
-      "desk": "bàn làm việc",
-      "server": "phòng máy",
-      "globe": "cửa sổ",
-      "coffee": "góc cà phê",
-      "meeting": "phòng họp",
-      "director": "phòng giám đốc",
-      "wc": "nhà vệ sinh",
-      "tests": "bảng đèn test",
-      "post": "hộp thư"
-    },
     "generic": {
       "prompt": "việc mới",
       "read": "một file",
@@ -5268,6 +5254,23 @@
     "loadEarlier": "Tải thêm {n} tin nhắn cũ hơn",
     "demoOn": "Đã bật chế độ demo văn phòng",
     "demoOff": "Đã quay lại phiên làm việc thực",
-    "weatherSet": "Đã đổi thành phố sang {city}"
+    "weatherSet": "Đã đổi thành phố sang {city}",
+    "photostripTag": "Agents Station · {n} đang chạy",
+    "whereabouts": {
+      "lunch": "Ra ngoài ăn trưa",
+      "pantry": "Ở pantry",
+      "street": "Ra phố hóng gió",
+      "nhau": "Quán nhậu",
+      "atm": "Xếp hàng ATM",
+      "photobooth": "Chụp photobooth",
+      "pickleball": "Sân pickleball",
+      "evSwap": "Đổi pin V-Green",
+      "billiards": "Bàn bida",
+      "foosball": "Bàn bi lắc",
+      "karaoke": "Phòng karaoke",
+      "arcade": "Máy thùng arcade",
+      "meeting": "Bàn họp",
+      "chore": "Việc văn phòng"
+    }
   }
 }

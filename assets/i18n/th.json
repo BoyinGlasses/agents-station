@@ -723,6 +723,7 @@
     "opened": "เปิด {app} แล้ว",
     "openFailed": "เปิดไม่ได้",
     "unreachable": "ติดต่อ My Office ไม่ได้",
+    "sessionGone": "session นี้ไม่ได้เปิดอยู่แล้ว (เซิร์ฟเวอร์รีสตาร์ท หรือปิด session ไปแล้ว)",
     "openWindow": "เปิดหน้าต่าง",
     "openWindowTerminal": "เปิดหน้าต่าง terminal",
     "openWindowIde": "เปิดหน้าต่าง IDE",
@@ -878,8 +879,7 @@
       "tell": "บอก Claude",
       "told": "บอก Claude แล้ว",
       "tellNote": "Claude ไม่รู้ว่าไฟล์ของมันถูกคืนค่า: บอกมันด้วย มันจะได้อ่านใหม่ก่อนทำต่อ"
-    },
-    "sessionGone": "เซสชันนี้ปิดไปแล้ว (เซิร์ฟเวอร์รีสตาร์ทหรือเซสชันถูกปิด)"
+    }
   },
   "activity": {
     "image": {
@@ -1077,20 +1077,6 @@
       "work": "กำลังทำงาน",
       "wait": "รออนุมัติ",
       "rest": "พักอยู่"
-    },
-    "station": {
-      "dining": "ห้องอาหาร",
-      "board": "ไวต์บอร์ด",
-      "library": "ห้องสมุด",
-      "desk": "โต๊ะ",
-      "server": "ห้องเซิร์ฟเวอร์",
-      "globe": "หน้าต่าง",
-      "coffee": "มุมกาแฟ",
-      "meeting": "ห้องประชุม",
-      "director": "ห้องผู้อำนวยการ",
-      "wc": "ห้องน้ำ",
-      "tests": "บอร์ดเทสต์",
-      "post": "ตู้ไปรษณีย์"
     },
     "generic": {
       "prompt": "งานใหม่",
@@ -3810,6 +3796,7 @@
       "newBody": "Cloudflare ดึงที่อยู่เก่าคืน ที่อยู่ใหม่: {url}"
     },
     "move": {
+      "resumePrompt": "Carry on with the work in progress (the last turn was cut off because the previous account ran out).",
       "notOpen": "session นี้ไม่ได้เปิดอยู่แล้ว",
       "noAccount": "หาบัญชีนั้นไม่เจอ",
       "same": "session นี้อยู่บน {to} อยู่แล้ว",
@@ -3818,8 +3805,7 @@
       "noScript": "ใส่สคริปต์บัญชีใน editor ไม่ได้ การ์ดแพลน Claude มีวิธีทำเอง",
       "failed": "หยุด session เพื่อย้ายไม่ได้ ลองใหม่ภายหลัง",
       "terminal": "session นี้รันใน terminal: พิมพ์ /exit ที่นั่น แล้วรันคำสั่งด้านล่างเพื่อทำต่อด้วย {to}",
-      "done": "ย้าย “{name}” ไป {to} แล้ว เขียนในแชตของมันเพื่อทำต่อ",
-      "resumePrompt": "ทำงานที่ค้างอยู่ต่อเลย (เทิร์นก่อนหน้าถูกตัดเพราะบัญชีเดิมใช้งานครบโควตา)"
+      "done": "ย้าย “{name}” ไป {to} แล้ว เขียนในแชตของมันเพื่อทำต่อ"
     },
     "account": {
       "noCli": "หา Claude Code บนเครื่องนี้ไม่เจอ",
@@ -3832,7 +3818,7 @@
     "models": {
       "unreadable": "อ่าน ~/.claude/settings.json ไม่ได้ (อาจมีคอมเมนต์อยู่) ตั้งโมเดลในไฟล์นั้นเอง",
       "failed": "เขียนตั้งค่าของ Claude Code ไม่ได้",
-      "splitNote": "## งานขนาดใหญ่: แบ่งส่วนให้ subagent ช่วยทำ\nเมื่องานมีหลายส่วนที่ทำแยกกันได้ (อ่านหรือค้นหาหลายจุด แก้ไขไฟล์คนละส่วนกัน) ให้มอบหมายแต่ละส่วนให้ subagent ผ่านเครื่องมือ Agent แล้วรันพร้อมกัน เซสชันหลักนี้เป็นตัวประสานงาน: แบ่งงาน เขียนบรีฟพร้อมบริบทที่จำเป็นให้แต่ละ subagent รวบรวมผลและตรวจสอบให้เรียบร้อยก่อนสรุปว่าเสร็จ ส่วนงานเล็กหรือที่ต้องใช้บริบทต่อเนื่องเส้นเดียวให้ทำเอง"
+      "splitNote": "## Big tasks: hand parts to subagents\nWhen a task has several independent parts (reading or researching in many places, edits that don't touch each other), give each part to a subagent with the Agent tool, and run the independent ones in parallel. This session coordinates: it splits the work, writes each subagent a brief with the context it needs, puts the results together and checks them before saying it is done. Small tasks, or ones that need one unbroken line of context, it does itself."
     },
     "ai": {
       "noAccount": "บัญชีนั้นไม่อยู่ในรายการแล้ว",
@@ -3902,36 +3888,36 @@
       "gone": "งานนี้ไม่อยู่บนบอร์ดแล้ว"
     },
     "loop": {
+      "deny": "My Office blocked this call: it has already run {n} times and failed with the same error each time, so running it again unchanged will fail the same way. Try a different approach, or stop and ask the user.",
+      "stopReason": "Stopped from My Office by the user.",
+      "hintFor": "A hint from the user, sent from My Office: {hint}",
       "pushTitle": "⛔ {name} ดูเหมือนจะติดอยู่",
       "resting": "{name} พักอยู่แล้ว: ไม่มีอะไรให้หยุด",
-      "gone": "session นี้ปิดไปแล้ว",
-      "deny": "My Office บล็อกการเรียกนี้: รันซ้ำ {n} ครั้งแล้วเจอข้อผิดพลาดเดิมทุกครั้ง หากรันเหมือนเดิมก็จะล้มเหลวอีก ลองเปลี่ยนวิธี หรือหยุดเพื่อถามผู้ใช้",
-      "stopReason": "ผู้ใช้สั่งหยุดจาก My Office",
-      "hintFor": "คำแนะนำจากผู้ใช้ ส่งมาจาก My Office: {hint}"
+      "gone": "session นี้ปิดไปแล้ว"
     },
     "ci": {
       "pushTitle": "🔴 {repo}: CI แดง",
       "pushBody": "{wf} บน {branch} เพิ่งล้มเหลว เปิดแชตกลุ่มแล้วแตะ \"แก้เลย\" ให้ Claude แก้",
+      "fix": "CI \"{wf}\" on branch {branch} just went red: {url}\nRead the failing step's log (gh run view {run} --log-failed), find the cause, fix it, then run that same check here. When done, tell me why it failed and what you changed. Don't push until I say so.",
       "gone": "การ์ด CI นี้ไม่อยู่แล้ว",
-      "notRed": "CI นี้ไม่แดงแล้ว",
-      "fix": "CI \"{wf}\" บน branch {branch} เพิ่งล้มเหลว (แดง): {url}\nอ่าน log ของขั้นตอนที่ล้มเหลว (gh run view {run} --log-failed) หาสาเหตุ แก้ไข แล้วรันตรวจสอบเดิมซ้ำที่นี่ เมื่อเสร็จแล้วบอกเหตุผลที่พังและสิ่งที่แก้ อย่าเพิ่ง push จนกว่าฉันจะบอก"
+      "notRed": "CI นี้ไม่แดงแล้ว"
     },
     "overlap": {
-      "someone": "process อื่น",
-      "file": "[My Office] อีกเซสชันบนเครื่องนี้ “{name}” เพิ่งแก้ไฟล์นี้เมื่อ {time} โปรดอ่านไฟล์นี้อีกครั้งก่อนแก้ไขและอย่าเขียนทับงานของเซสชันนั้น หากงานชนกันให้หยุดแล้วถามผู้ใช้",
-      "port": "[My Office] พอร์ต {port} ถูกใช้งานโดย {holder} ซึ่งอาจเป็นของเซสชันอื่นหรือผู้ใช้: อย่าหยุดหรือฆ่าโพรเซสนั้นเอง ให้ใช้พอร์ตอื่นหรือถามผู้ใช้",
-      "holder": "{label} (รันมา {up})",
-      "holderOf": "{label} จาก {owner} (รันมา {up})"
+      "file": "[My Office] Another session on this computer, “{name}”, edited this file at {time}. Read the file again right before editing it and don't overwrite that session's changes; if the two pieces of work clash, stop and ask the user.",
+      "port": "[My Office] Port {port} is held by {holder}. It may be another session's or the user's: don't stop or kill that process yourself; use another port, or ask the user.",
+      "holder": "{label} (running {up})",
+      "holderOf": "{label} from {owner} (running {up})",
+      "someone": "process อื่น"
     },
     "pins": {
+      "context": "[My Office] This conversation was just compacted. The user pinned the following for it; keep following them:",
       "noSid": "ยังไม่รู้ id ของบทสนทนานี้: ส่งข้อความหามันก่อน",
-      "full": "ปักหมุดไว้ {n} รายการแล้ว: ลบออกหนึ่งอันก่อน",
-      "context": "[My Office] บทสนทนานี้เพิ่งถูกบีบอัด (compact) ผู้ใช้ปักหมุดข้อมูลต่อไปนี้ไว้ ให้ทำตามต่อเนื่อง:"
+      "full": "ปักหมุดไว้ {n} รายการแล้ว: ลบออกหนึ่งอันก่อน"
     },
     "undo": {
       "busy": "{name} กำลังทำงาน: รอให้เสร็จก่อนค่อยย้อน",
       "nothing": "ไม่มีอะไรให้ย้อนแล้ว",
-      "tell": "[My Office] ผู้ใช้เพิ่งย้อนการแก้ไฟล์ของเทิร์นก่อนหน้า ไฟล์เหล่านี้กลับไปเป็นสภาพเดิมแล้ว: {files} โปรดอ่านใหม่อีกครั้งก่อนทำต่อ และอย่าแก้ซ้ำเว้นแต่ผู้ใช้สั่ง"
+      "tell": "[My Office] The user just undid the previous turn's file changes; these files are back as they were before it: {files}. Read them again before going on, and don't redo those changes unless asked."
     },
     "deny": {
       "over": "คำขอนี้ไม่ได้รออยู่แล้ว: Claude ไปต่อแล้ว"
@@ -3942,6 +3928,9 @@
         "other": "☕ {name} จะเย็นในอีก {n} นาที"
       },
       "nudgeBody": "มันรอคำตอบของคุณอยู่ ตอบตอนนี้จะทำต่อได้ถูกๆ ถ้าเย็นแล้ว ข้อความถัดไปจะอ่านใหม่ ~{tokens}k token"
+    },
+    "steer": {
+      "note": "[The user, cutting in through My Office (from their phone) while you work]\n{text}"
     },
     "push": {
       "permTitle": "⚠️ {name} รอคุณอนุมัติ (ภายใน 45 วิ)",
@@ -3968,6 +3957,11 @@
         "other": "PIN ผิด เหลืออีก {n} ครั้ง"
       },
       "needed": "ต้องใส่ PIN"
+    },
+    "perm": {
+      "denied": "The user denied this in My Office.",
+      "planRevise": "The user has not approved the plan and wants it revised.",
+      "planReviseWhy": "The user has not approved the plan and wants it revised: {why}"
     },
     "rule": {
       "session": "ใน session นี้",
@@ -4017,6 +4011,12 @@
       "noPid": "ไม่รู้ process ของ session นี้",
       "noApp": "หาแอปที่รัน session นี้ไม่เจอ",
       "failed": "เปิดหน้าต่างไม่ได้"
+    },
+    "console": {
+      "noBuild": "[my-office] ยังไม่มีไฟล์ build: รัน `npm run build` หนึ่งครั้งแล้วเริ่มใหม่",
+      "listening": "[my-office] http://localhost:{port}  ·  มือถือ: {phone}",
+      "lanOff": "ปิดอยู่ (เริ่มด้วย --lan เพื่อเปิด)",
+      "noLan": "(ไม่พบเครือข่าย LAN)"
     },
     "sys": {
       "grew": "RAM เพิ่มขึ้น {size} ใน {time}",
@@ -4104,20 +4104,6 @@
           "other": "ปิด {n} session ที่ว่างนานกว่า {hours} ชม. ({names}) คืนได้ประมาณ {size} ประวัติยังอยู่ เปิดใหม่ได้ด้วย /resume"
         }
       }
-    },
-    "steer": {
-      "note": "[ผู้ใช้แทรกคำสั่งผ่าน My Office (จากมือถือ) ระหว่างที่คุณกำลังทำงาน]\n{text}"
-    },
-    "perm": {
-      "denied": "ผู้ใช้ปฏิเสธคำสั่งนี้ใน My Office",
-      "planRevise": "ผู้ใช้ยังไม่อนุมัติแผนและต้องการให้ปรับปรุงใหม่",
-      "planReviseWhy": "ผู้ใช้ยังไม่อนุมัติแผนและต้องการให้ปรับปรุงใหม่: {why}"
-    },
-    "console": {
-      "noBuild": "[my-office] ยังไม่มีไฟล์ build: รัน `npm run build` หนึ่งครั้งแล้วค่อยเปิดใหม่",
-      "listening": "[my-office] http://localhost:{port}  ·  มือถือ: {phone}",
-      "lanOff": "ปิดอยู่ (รันพร้อม --lan เพื่อเปิดใช้งาน)",
-      "noLan": "(ไม่พบ IP ใน LAN)"
     }
   },
   "cli": {
@@ -4210,8 +4196,8 @@
       "fiveHour": "5ชม. {pct}",
       "week": "7วัน {pct}"
     },
-    "error": "ข้อผิดพลาด: {message}",
-    "usage": "การใช้งาน: my-office [start [--lan] | install [--service] [--lan] [--no-approve] [--no-status] [--no-otel] [--no-otel-names] [--no-panel] [--no-menubar] | uninstall | doctor | pin [--new]] [--settings <path>]"
+    "usage": "วิธีใช้: my-office [start [--lan] | install [--service] [--lan] [--no-approve] [--no-status] [--no-otel] [--no-otel-names] [--no-panel] [--no-menubar] | uninstall | doctor | pin [--new]] [--settings <path>]",
+    "error": "ข้อผิดพลาด: {message}"
   },
   "tips": {
     "next": "ถัดไป",
@@ -4773,6 +4759,8 @@
       "none": "ยังไม่มีบทสนทนาเปิดอยู่"
     },
     "task": {
+      "model": "รหัสโมเดล (ว่าง: ค่าเริ่มต้นของ CLI)",
+      "badModel": "รหัสโมเดลไม่ถูกต้องหรือไม่รองรับ",
       "selectModel": "เลือกโมเดล",
       "modelLoading": "กำลังโหลดโมเดล…",
       "modelFailed": "โหลดโมเดลไม่สำเร็จ ป้อน ID หรือลองอีกครั้ง",
@@ -4814,12 +4802,10 @@
         "busy": "รันอยู่ 3 อันแล้ว รอให้อันหนึ่งเสร็จก่อน",
         "tooMany": "ชั่วโมงนี้สั่งงานเยอะแล้ว ลองใหม่ทีหลัง",
         "noClaude": "ไม่มี Claude Code บนเครื่อง",
+        "noAgent": "ไม่พบ CLI ของ agent",
         "noDir": "โฟลเดอร์หายไปแล้ว",
-        "empty": "ไม่ได้เขียนอะไร",
-        "noAgent": "ไม่พบคำสั่ง agent CLI บนเครื่อง"
-      },
-      "model": "รหัสโมเดล (เว้นว่าง = ค่าเริ่มต้นของ CLI)",
-      "badModel": "รหัสโมเดลไม่ถูกต้องหรือไม่รองรับ"
+        "empty": "ไม่ได้เขียนอะไร"
+      }
     },
     "coach": {
       "label": "ตัวช่วยเขียน prompt",
@@ -5577,6 +5563,23 @@
     "loadEarlier": "โหลดข้อความก่อนหน้าอีก {n} รายการ",
     "demoOn": "เปิดโหมดเดโมออฟฟิศแล้ว",
     "demoOff": "กลับสู่สถานะเซสชันจริงแล้ว",
-    "weatherSet": "ตั้งค่าเมืองเป็น {city} แล้ว"
+    "weatherSet": "ตั้งค่าเมืองเป็น {city} แล้ว",
+    "photostripTag": "Agents Station · ทำงานอยู่ {n}",
+    "whereabouts": {
+      "lunch": "ออกไปพักเที่ยง",
+      "pantry": "อยู่ที่มุมแพนทรี",
+      "street": "ออกไปเดินเล่นข้างนอก",
+      "nhau": "ร้านสังสรรค์",
+      "atm": "ต่อคิวตู้ ATM",
+      "photobooth": "ตู้ถ่ายรูป",
+      "pickleball": "สนามพิกเคิลบอล",
+      "evSwap": "สถานีสลับแบต V-Green",
+      "billiards": "โต๊ะบิลเลียด",
+      "foosball": "โต๊ะฟุตบอลโต๊ะ",
+      "karaoke": "ห้องคาราโอเกะ",
+      "arcade": "ตู้อาร์เคด",
+      "meeting": "โต๊ะประชุม",
+      "chore": "งานทั่วไปในออฟฟิศ"
+    }
   }
 }
