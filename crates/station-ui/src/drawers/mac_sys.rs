@@ -29,6 +29,100 @@ fn level_color(ratio: f32) -> Color32 {
     }
 }
 
+const IDE_FAMILIES: [&str; 9] = [
+    "VS Code",
+    "Cursor",
+    "Windsurf",
+    "Antigravity",
+    "Zed",
+    "IntelliJ",
+    "WebStorm",
+    "Xcode",
+    "Neovim",
+];
+
+fn draw_sparkline(ui: &mut egui::Ui, label: &str, samples: &[f32], col: Color32) {
+    ui.vertical(|ui| {
+        ui.label(RichText::new(label).size(9.5).color(MUTED));
+        let w = ui.available_width().max(80.0);
+        let (r, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+        ui.painter().rect_filled(r, 4.0, BG);
+        if samples.len() >= 2 {
+            let pts: Vec<egui::Pos2> = samples
+                .iter()
+                .enumerate()
+                .map(|(i, &v)| {
+                    let fx = i as f32 / (samples.len() - 1) as f32;
+                    let fy = 1.0 - v.clamp(0.0, 1.0);
+                    egui::pos2(r.left() + 2.0 + fx * (r.width() - 4.0), r.top() + 2.0 + fy * (r.height() - 4.0))
+                })
+                .collect();
+            ui.painter()
+                .add(egui::Shape::line(pts, Stroke::new(1.6_f32, col)));
+        }
+    });
+}
+
+fn draw_ram_categories_bar(ui: &mut egui::Ui, state: &UiState) {
+    let claude_b: u64 = state.mac_drawer.claude_procs.iter().map(|p| p.mem_bytes).sum();
+    let dev_b: u64 = state.mac_drawer.dev_servers.iter().map(|d| d.mem_bytes).sum();
+    let mut ide_b = 0u64;
+    let mut browser_b = 0u64;
+    let mut other_b = 0u64;
+    for a in &state.mac_drawer.apps {
+        let low = a.name.to_ascii_lowercase();
+        if IDE_FAMILIES.iter().any(|n| low.contains(&n.to_ascii_lowercase())) || low.contains("code") {
+            ide_b += a.mem_bytes;
+        } else if low.contains("chrome") || low.contains("edge") || low.contains("firefox") || low.contains("safari") {
+            browser_b += a.mem_bytes;
+        } else {
+            other_b += a.mem_bytes;
+        }
+    }
+    let used_b = (state.sys.mem_used_gb.max(0.1) * 1024.0 * 1024.0 * 1024.0) as u64;
+    let known = claude_b + ide_b + browser_b + dev_b + other_b;
+    let sys_b = used_b.saturating_sub(known).max(1);
+    let cats: [(&str, u64, Color32); 6] = [
+        ("Agents", claude_b, ACCENT),
+        ("IDEs", ide_b, BLUE),
+        ("Browsers", browser_b, AMBER),
+        ("Dev", dev_b, GREEN),
+        ("System", sys_b, Color32::from_rgb(0x8B, 0x5C, 0xF6)),
+        ("Other", other_b, MUTED),
+    ];
+    let total = cats.iter().map(|c| c.1).sum::<u64>().max(1) as f32;
+
+    ui.label(heading_bold("Who holds RAM", 11.5).color(INK));
+    ui.add_space(4.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
+    ui.painter().rect_filled(r, 5.0, BG);
+    let mut x = r.left();
+    for &(_, bytes, col) in &cats {
+        if bytes == 0 {
+            continue;
+        }
+        let w = (r.width() * (bytes as f32 / total)).max(3.0).min(r.right() - x);
+        if w > 0.5 {
+            ui.painter()
+                .rect_filled(Rect::from_min_size(egui::pos2(x, r.top()), vec2(w, r.height())), 2.0, col);
+        }
+        x += w;
+    }
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
+        for &(name, bytes, col) in &cats {
+            let pct = ((bytes as f32 / total) * 100.0).round() as u32;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let (d, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                ui.painter().circle_filled(d.center(), 3.0, col);
+                ui.label(RichText::new(format!("{name} {pct}%")).size(9.5).color(MUTED));
+            });
+        }
+    });
+}
+
 fn draw_gauge(ui: &mut egui::Ui, label: &str, big: &str, sub: &str, ratio: f32, col: Color32) {
     ui.horizontal(|ui| {
         ui.label(heading_bold(label, 11.5).color(INK));
@@ -93,13 +187,15 @@ pub fn draw_mac_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I18nStor
         state.push_action(UiAction::FetchStranded { fresh: false });
     }
 
+    let win_h = (ctx.screen_rect().height() - 90.0).clamp(560.0, 1400.0);
     let mut open = true;
     egui::Window::new(heading_bold(i18n.tr("ui.macDrawer.title"), 14.0).color(INK))
         .id(egui::Id::new("station_mac_drawer"))
         .open(&mut open)
         .anchor(egui::Align2::RIGHT_TOP, vec2(-14.0, 62.0))
         .default_width(420.0)
-        .max_height(610.0)
+        .default_height(win_h)
+        .max_height(win_h)
         .collapsible(false)
         .resizable(false)
         .frame(
@@ -136,7 +232,84 @@ pub fn draw_mac_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I18nStor
             let mut armed = state.mac_drawer.armed_action.clone();
             let mut stranded_confirm = state.mac_drawer.stranded_confirm_id.clone();
 
-            egui::ScrollArea::vertical().max_height(530.0).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .min_scrolled_height((win_h - 90.0).max(460.0))
+                .max_height((win_h - 80.0).max(460.0))
+                .show(ui, |ui| {
+                // 0. Verdict Hero card + dual 30-min RAM / Swap sparklines + 6-category "Who holds RAM" bar
+                let ram_ratio = if sys.mem_total_gb > 0.0 {
+                    (sys.mem_used_gb / sys.mem_total_gb).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let (verdict_title, verdict_sub, verdict_col) = if ram_ratio >= 0.88 || mac.swap_used_gb >= 6.0 {
+                    ("Heavy memory pressure", "Close idle sessions or browsers to recover RAM", RED)
+                } else if ram_ratio >= 0.70 || mac.swap_used_gb >= 2.0 {
+                    ("Moderate load", "RAM is active; swap is within safe bounds", AMBER)
+                } else {
+                    ("System healthy", "Plenty of headroom for parallel agents", GREEN)
+                };
+                egui::Frame::NONE
+                    .fill(CARD)
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(10, 9))
+                    .stroke(Stroke::new(1.2_f32, verdict_col))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(heading_bold(verdict_title, 13.0).color(verdict_col));
+                        ui.label(RichText::new(verdict_sub).size(10.5).color(MUTED));
+                        ui.add_space(6.0);
+                        ui.columns(2, |cols| {
+                            draw_sparkline(&mut cols[0], "RAM 30m", &state.mac_ram_history, level_color(ram_ratio));
+                            draw_sparkline(&mut cols[1], "Swap 30m", &state.mac_swap_history, AMBER);
+                        });
+                        ui.add_space(6.0);
+                        draw_ram_categories_bar(ui, state);
+
+                        // 9-IDE sub-breakdown + Plan Quota meters
+                        let ide_hits: Vec<(&str, u64)> = IDE_FAMILIES
+                            .iter()
+                            .filter_map(|&ide| {
+                                let sum: u64 = mac
+                                    .apps
+                                    .iter()
+                                    .filter(|a| a.name.to_ascii_lowercase().contains(&ide.to_ascii_lowercase()))
+                                    .map(|a| a.mem_bytes)
+                                    .sum();
+                                (sum > 0).then_some((ide, sum))
+                            })
+                            .collect();
+                        if !ide_hits.is_empty() {
+                            ui.add_space(5.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(heading_bold("IDEs:", 10.0).color(BLUE));
+                                for (ide, bytes) in ide_hits {
+                                    ui.label(
+                                        RichText::new(format!("{ide} {}", fmt_bytes(bytes, i18n)))
+                                            .size(10.0)
+                                            .color(MUTED),
+                                    );
+                                }
+                            });
+                        }
+                        let quotas = crate::shell::topbar::ProviderQuotas::from_accounts(&state.ai_accounts);
+                        if quotas.claude_5h.is_some() || quotas.codex_5h.is_some() || quotas.ag_pct.is_some() {
+                            ui.add_space(5.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if let Some(p) = quotas.claude_5h {
+                                    ui.label(RichText::new(format!("Claude {p}%")).size(10.0).color(ACCENT));
+                                }
+                                if let Some(p) = quotas.codex_5h {
+                                    ui.label(RichText::new(format!("Codex {p}%")).size(10.0).color(BLUE));
+                                }
+                                if let Some(p) = quotas.ag_pct {
+                                    ui.label(RichText::new(format!("Antigravity {p}%")).size(10.0).color(GREEN));
+                                }
+                            });
+                        }
+                    });
+                ui.add_space(8.0);
+
                 // 1. CPU / RAM / Swap / Disk gauges
                 egui::Frame::NONE
                     .fill(CARD)
@@ -552,6 +725,24 @@ pub fn draw_mac_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I18nStor
                                         if ui.add(open_btn).clicked() {
                                             state.push_action(UiAction::OpenStranded(it.id.clone()));
                                         }
+                                        let give_btn = egui::Button::new(
+                                            heading_bold("Give to Claude to finish", 10.5)
+                                                .color(Color32::from_rgb(0x2A, 0x13, 0x07)),
+                                        )
+                                        .fill(ACCENT)
+                                        .corner_radius(CornerRadius::same(6));
+                                        if ui.add(give_btn).clicked() {
+                                            state.push_action(UiAction::StartTaskSheet {
+                                                agent: "claude".to_owned(),
+                                                model: state.model_policy_main.clone(),
+                                                dir: it.path.clone(),
+                                                text: format!(
+                                                    "Review uncommitted changes on branch {} and finish cleanly",
+                                                    it.branch
+                                                ),
+                                                photos: Vec::new(),
+                                            });
+                                        }
                                         if it.removable && !it.in_use {
                                             let confirming = stranded_confirm.as_deref() == Some(it.id.as_str());
                                             let rm_lbl = if confirming {
@@ -643,5 +834,72 @@ pub fn draw_mac_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I18nStor
 
     if !open {
         state.active_drawer = ActiveDrawer::None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::StrandedItemUi;
+    use std::path::PathBuf;
+
+    #[test]
+    fn renders_verdict_sparklines_stacked_bar_and_stranded_assign() {
+        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let bundle = crate::fonts::load_font_bundle(&assets).expect("load_font_bundle");
+        let i18n = I18nStore::load_from_assets(&assets, "en");
+        let ctx = egui::Context::default();
+        crate::install_egui_fonts(&ctx, &bundle);
+
+        let mut state = UiState::with_demo_seed(
+            station_3d::OfficeLayout::Pro,
+            station_3d::BackdropKind::City,
+            false,
+        );
+        state.active_drawer = ActiveDrawer::System;
+        state.mac_drawer.apps.truncate(1);
+        state.mac_drawer.claude_procs.clear();
+        state.mac_drawer.dev_servers.clear();
+        state.mac_drawer.cleanups.clear();
+        state.mac_drawer.stranded_loaded = true;
+        state.mac_drawer.stranded = vec![StrandedItemUi {
+            id: "str-1".to_owned(),
+            repo: "agents-station".to_owned(),
+            branch: "wip/fix".to_owned(),
+            path: "D:\\mystation\\agents-station".to_owned(),
+            dirty: 3,
+            ahead: 1,
+            work: true,
+            ..Default::default()
+        }];
+
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1280.0, 1600.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw.clone(), |c| draw_mac_drawer(c, &mut state, &i18n));
+        let out = ctx.run(raw, |c| draw_mac_drawer(c, &mut state, &i18n));
+
+        fn collect(shape: &egui::Shape, buf: &mut String) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    buf.push_str(t.galley.text());
+                    buf.push('\n');
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, buf)),
+                _ => {}
+            }
+        }
+        let mut text = String::new();
+        for s in &out.shapes {
+            collect(&s.shape, &mut text);
+        }
+        assert!(text.contains("RAM 30m"), "must render 30-min RAM sparkline");
+        assert!(text.contains("Swap 30m"), "must render 30-min Swap sparkline");
+        assert!(text.contains("Who holds RAM"), "must render 6-category RAM bar");
+        assert!(
+            text.contains("Give to Claude to finish"),
+            "must render Stranded assign button"
+        );
     }
 }
