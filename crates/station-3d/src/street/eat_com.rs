@@ -2,9 +2,12 @@
 //! market umbrella, and Friday *Bún đậu mắm tôm* swap (`eat-com.js`).
 
 use crate::backdrops::{BackdropAssets, BackdropEntity};
+use crate::lights::LightingState;
 use crate::palette::WorldEntity;
+use crate::street::scenes_b::StreetClockOverride;
 use crate::street::{SpotFinder, StreetMeshBuilder, spawn_backdrop_uv_quad};
 use bevy::prelude::*;
+use chrono::{Datelike, Local, Timelike, Weekday};
 use station_canvas2d::FontEngine;
 use station_canvas2d::street_surfaces::draw_com_binh_dan_atlas;
 use std::f32::consts::FRAC_PI_2;
@@ -13,9 +16,52 @@ const TOP: f32 = 0.66;
 const STOOL_H: f32 = 0.44;
 const INOX: &str = "#C9CED6";
 
+/// Exact Oracle `eat-com.js:26-28` schedule: open Mon–Sat `10:30–13:30` and `16:30–19:30`, closed Sunday & late night.
+pub fn is_com_open(hour: f32, weekday: Weekday) -> bool {
+    if weekday == Weekday::Sun {
+        return false;
+    }
+    let h = hour.rem_euclid(24.0);
+    (10.5..13.5).contains(&h) || (16.5..19.5).contains(&h)
+}
+
+/// Office lunch (`comtrua`) seat reservation API for *Quán cơm bình dân*.
+#[derive(Resource, Debug, Default, Clone)]
+pub struct ComSeatReservation {
+    pub origin: Option<Vec3>,
+    pub office_seats: [Vec3; 4],
+    pub reserved: usize,
+}
+
+impl ComSeatReservation {
+    pub fn reserve_office_seats(&mut self, count: usize) -> Vec<Vec3> {
+        let take = count.min(self.office_seats.len());
+        self.reserved = take;
+        self.office_seats[..take].to_vec()
+    }
+
+    pub fn release_office_seats(&mut self) {
+        self.reserved = 0;
+    }
+}
+
 #[derive(Component)]
 pub struct EatComStall {
     pub is_friday_bun_dau: bool,
+}
+
+/// Marker on diners, food trays, waiter, and steam that pack up when `is_com_open` is false.
+#[derive(Component)]
+pub struct ComScheduledVis;
+
+#[derive(Component)]
+pub struct ComWaiter {
+    pub cart_pos: Vec3,
+    pub table_a: Vec3,
+    pub table_b: Vec3,
+    pub wok_pos: Vec3,
+    pub is_friday: bool,
+    pub base_yaw: f32,
 }
 
 #[derive(Component)]
@@ -250,7 +296,7 @@ pub fn spawn_eat_com(
         );
     }
 
-    // Animated rising steam puffs over canh chua & rice pot
+    // Animated rising steam puffs over canh chua & Friday bún đậu frying tofu wok
     let puff_mesh = ba.add_mesh(meshes, Mesh::from(Sphere::new(0.11)));
     let puff_mat = ba.mat_blend(materials, "#F4F4F4", 0.42, 0.9, true);
     for k in 0..3 {
@@ -258,6 +304,7 @@ pub fn spawn_eat_com(
         commands.spawn((
             WorldEntity,
             BackdropEntity,
+            ComScheduledVis,
             ComSteamPuff {
                 base_pos,
                 phase: k as f32 / 3.0,
@@ -267,30 +314,148 @@ pub fn spawn_eat_com(
             Transform::from_translation(base_pos),
         ));
     }
+    if is_friday {
+        let wok_smoke_mat = ba.mat_blend(materials, "#E8E4DA", 0.40, 0.9, true);
+        for k in 0..3 {
+            let base_pos = f.at(cx - 0.85, cz + 0.55, 0.55);
+            commands.spawn((
+                WorldEntity,
+                BackdropEntity,
+                ComScheduledVis,
+                ComSteamPuff {
+                    base_pos,
+                    phase: (k as f32 + 0.5) / 3.0,
+                },
+                Mesh3d(puff_mesh.clone()),
+                MeshMaterial3d(wok_smoke_mat.clone()),
+                Transform::from_translation(base_pos),
+            ));
+        }
+    }
+
+    // Walking waiter carrying trays between cart and tables (or turning tofu at the wok on Fridays)
+    let mut wb = StreetMeshBuilder::default();
+    wb.push_box(Vec3::new(-0.08, 0.35, 0.0), Vec3::new(0.13, 0.70, 0.13), "#2B2F36");
+    wb.push_box(Vec3::new(0.08, 0.35, 0.0), Vec3::new(0.13, 0.70, 0.13), "#2B2F36");
+    wb.push_box(Vec3::new(0.0, 0.96, 0.0), Vec3::new(0.34, 0.50, 0.22), "#F2F2F2");
+    wb.push_sphere(Vec3::new(0.0, 1.38, 0.0), Vec3::splat(0.12), "#E8C2A0");
+    wb.push_sphere(Vec3::new(0.0, 1.43, 0.0), Vec3::new(0.125, 0.085, 0.125), "#3A2A20");
+    wb.push_box(Vec3::new(0.0, 1.00, 0.24), Vec3::new(0.30, 0.025, 0.22), INOX);
+    let waiter_mesh = ba.add_mesh(meshes, wb.build());
+    let waiter_mat = ba.mat(materials, "#FFFFFF", 0.72, 0.0);
+    let cart_pos = f.at(-1.10, -0.25, 0.0);
+    let table_a = f.at(0.15, -0.40, 0.0);
+    let table_b = f.at(1.95, -0.55, 0.0);
+    let wok_pos = f.at(cx - 0.85, cz + 0.05, 0.0);
+    commands.spawn((
+        WorldEntity,
+        BackdropEntity,
+        ComScheduledVis,
+        ComWaiter {
+            cart_pos,
+            table_a,
+            table_b,
+            wok_pos,
+            is_friday,
+            base_yaw: face_out_yaw,
+        },
+        Mesh3d(waiter_mesh),
+        MeshMaterial3d(waiter_mat),
+        Transform::from_translation(if is_friday { wok_pos } else { cart_pos })
+            .with_rotation(Quat::from_rotation_y(face_out_yaw)),
+    ));
+
+    // Register office table (`comtrua`) seat reservation coordinates
+    let office_seats = [
+        f.at(stools[0].0, stools[0].1, 0.0),
+        f.at(stools[1].0, stools[1].1, 0.0),
+        f.at(stools[2].0, stools[2].1, 0.0),
+        f.at(stools[3].0, stools[3].1, 0.0),
+    ];
+    commands.insert_resource(ComSeatReservation {
+        origin: Some(f.origin),
+        office_seats,
+        reserved: 0,
+    });
 
     commands.spawn((
         WorldEntity,
         BackdropEntity,
+        ComScheduledVis,
         EatComStall {
             is_friday_bun_dau: is_friday,
         },
         Transform::from_translation(f.origin),
+        Visibility::Inherited,
     ));
 
     Some(f.origin)
 }
 
+#[allow(clippy::type_complexity)]
 pub fn animate_eat_com_steam_system(
     time: Res<Time>,
-    mut puffs: Query<(&ComSteamPuff, &mut Transform)>,
+    clock_override: Option<Res<StreetClockOverride>>,
+    lighting: Option<Res<LightingState>>,
+    mut puffs: Query<(&ComSteamPuff, &mut Transform), Without<ComWaiter>>,
+    mut waiters: Query<(&ComWaiter, &mut Transform), Without<ComSteamPuff>>,
+    mut scheduled: Query<&mut Visibility, With<ComScheduledVis>>,
 ) {
     let t = time.elapsed_secs();
+    let (hour, weekday) = if let Some(ov) = clock_override.as_deref() {
+        (ov.hour, ov.weekday)
+    } else {
+        let now = Local::now();
+        let h = lighting
+            .as_deref()
+            .and_then(|l| l.photo_hour)
+            .unwrap_or_else(|| now.hour() as f32 + now.minute() as f32 / 60.0);
+        (h, now.weekday())
+    };
+    let open = is_com_open(hour, weekday);
+    let vis = if open {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for mut v in &mut scheduled {
+        *v = vis;
+    }
+    if !open {
+        return;
+    }
+
     for (p, mut tf) in &mut puffs {
         let u = (t * 0.45 + p.phase).fract();
         tf.translation = p.base_pos
             + Vec3::new((t + p.phase * 6.0).sin() * 0.06 * u, u * 0.65, (t * 0.8 + p.phase * 6.0).cos() * 0.05 * u);
         let s = 0.45 + u * 0.85;
         tf.scale = Vec3::splat(s);
+    }
+
+    for (w, mut tf) in &mut waiters {
+        if w.is_friday {
+            tf.translation = w.wok_pos + Vec3::new(0.0, (t * 4.0).sin().abs() * 0.02, 0.0);
+            tf.rotation = Quat::from_rotation_y(w.base_yaw + (t * 2.5).sin() * 0.14);
+        } else {
+            let cycle = (t * 0.14).rem_euclid(2.0);
+            let target = if (t * 0.07).floor() as i32 % 2 == 0 {
+                w.table_a
+            } else {
+                w.table_b
+            };
+            let u = if cycle < 1.0 { cycle } else { 2.0 - cycle };
+            let pos = w.cart_pos.lerp(target, u);
+            let dir = if cycle < 1.0 {
+                target - w.cart_pos
+            } else {
+                w.cart_pos - target
+            };
+            tf.translation = pos + Vec3::new(0.0, (t * 7.0).sin().abs() * 0.025, 0.0);
+            if dir.length_squared() > 1e-4 {
+                tf.rotation = Quat::from_rotation_y(dir.x.atan2(dir.z));
+            }
+        }
     }
 }
 
@@ -350,5 +515,66 @@ mod tests {
             assert_eq!(world.resource::<Assets<StandardMaterial>>().len(), 0);
             assert_eq!(world.resource::<Assets<Image>>().len(), 0);
         }
+    }
+
+    #[test]
+    fn quans_closed_on_sunday_and_late_night() {
+        assert!(!is_com_open(12.0, Weekday::Sun), "Quán cơm must be closed on Sunday");
+        assert!(!is_com_open(23.0, Weekday::Wed), "Quán cơm must be closed late night");
+        assert!(!is_com_open(15.0, Weekday::Thu), "Quán cơm must be closed mid-afternoon");
+        assert!(is_com_open(11.5, Weekday::Mon), "Quán cơm must be open for Mon lunch");
+        assert!(is_com_open(18.0, Weekday::Sat), "Quán cơm must be open for Sat early dinner");
+        assert!(is_com_open(12.0, Weekday::Fri), "Quán cơm must be open for Friday Bún đậu");
+
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+        let mut fonts = FontEngine::from_assets_dir(&assets_dir);
+
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<StandardMaterial>::default())
+            .insert_resource(Assets::<Image>::default())
+            .insert_resource(BackdropAssets::default())
+            .insert_resource(StreetClockOverride {
+                hour: 12.0,
+                weekday: Weekday::Sun,
+                is_lunar_1_or_15: false,
+            })
+            .add_systems(Update, animate_eat_com_steam_system);
+
+        app.world_mut().resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut ba: Mut<BackdropAssets>| {
+                        let mut cmds = world.commands();
+                        let grid = spawn_city_grid(&mut cmds, &mut meshes, &mut mats, &mut imgs, &mut ba, &spec, false);
+                        let mut finder = SpotFinder::new(grid.office_mid, grid.parks, grid.plazas, grid.trees);
+                        spawn_eat_com(&mut cmds, &mut meshes, &mut mats, &mut imgs, &mut ba, &mut fonts, &mut finder, true);
+                    });
+                });
+            });
+        });
+        app.update();
+
+        let stall_vis = *app
+            .world_mut()
+            .query_filtered::<&Visibility, With<EatComStall>>()
+            .single(app.world())
+            .expect("EatComStall exists");
+        assert_eq!(stall_vis, Visibility::Hidden, "Quán cơm must hide on Sunday");
+
+        // Switch to Friday lunch -> stall opens + Friday wok smoke + seat reservation works
+        app.world_mut().resource_mut::<StreetClockOverride>().weekday = Weekday::Fri;
+        app.update();
+        let open_vis = *app
+            .world_mut()
+            .query_filtered::<&Visibility, With<EatComStall>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(open_vis, Visibility::Inherited, "Quán cơm must open on Friday lunch");
+        assert_eq!(app.world_mut().query::<&ComSteamPuff>().iter(app.world()).count(), 6);
+        let seats = app.world_mut().resource_mut::<ComSeatReservation>().reserve_office_seats(3);
+        assert_eq!(seats.len(), 3);
     }
 }
