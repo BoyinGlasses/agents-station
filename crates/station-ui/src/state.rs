@@ -712,6 +712,64 @@ pub struct ChatImagePreview {
     pub rgba: Vec<u8>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SendToTarget {
+    #[default]
+    Group,
+    Session(String),
+    NewConversation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskSheetState {
+    pub open: bool,
+    pub agent: String,
+    pub model: String,
+    pub dir: String,
+    pub text: String,
+    pub photos: Vec<String>,
+}
+
+impl Default for TaskSheetState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            agent: "claude".to_owned(),
+            model: "claude-sonnet-4-6".to_owned(),
+            dir: String::new(),
+            text: String::new(),
+            photos: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickCmd {
+    pub label: String,
+    pub text: String,
+}
+
+pub fn default_quick_cmds() -> Vec<QuickCmd> {
+    vec![
+        QuickCmd {
+            label: "/status".to_owned(),
+            text: "Summarize current progress and blockers".to_owned(),
+        },
+        QuickCmd {
+            label: "/test".to_owned(),
+            text: "Run targeted unit tests and report results".to_owned(),
+        },
+        QuickCmd {
+            label: "/review".to_owned(),
+            text: "Review the latest diff for bugs and regressions".to_owned(),
+        },
+        QuickCmd {
+            label: "/fix".to_owned(),
+            text: "Fix the failing check with the smallest clean patch".to_owned(),
+        },
+    ]
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ChatMessage {
     pub id: String,
@@ -1078,7 +1136,13 @@ pub enum UiAction {
         session_id: String,
         text: String,
     },
-    PostGroupChat(String),
+    StartTaskSheet {
+        agent: String,
+        model: String,
+        dir: String,
+        text: String,
+        photos: Vec<String>,
+    },
     SendGroupChat {
         text: String,
         reply_to: Option<String>,
@@ -1283,6 +1347,16 @@ pub struct UiState {
     pub chat_mention_open: bool,
     pub chat_preview_image: Option<ChatImagePreview>,
     pub chat_poll_show_voters: HashSet<String>,
+    pub chat_send_to: SendToTarget,
+    pub chat_inline_log_open: bool,
+    pub chat_task_sheet: TaskSheetState,
+    pub chat_quick_cmds: Vec<QuickCmd>,
+    pub chat_quick_edit_open: bool,
+    pub chat_quick_new_label: String,
+    pub chat_quick_new_text: String,
+    pub chat_lightbox_open: bool,
+    pub chat_unread_divider_id: Option<String>,
+    pub chat_coach_prev_draft: Option<String>,
     pub whiteboard_note_draft: String,
     pub wrapped: WrappedSummaryUi,
     pub timelapse_recording: bool,
@@ -1440,6 +1514,16 @@ impl UiState {
             chat_mention_open: false,
             chat_preview_image: None,
             chat_poll_show_voters: HashSet::new(),
+            chat_send_to: SendToTarget::Group,
+            chat_inline_log_open: false,
+            chat_task_sheet: TaskSheetState::default(),
+            chat_quick_cmds: default_quick_cmds(),
+            chat_quick_edit_open: false,
+            chat_quick_new_label: String::new(),
+            chat_quick_new_text: String::new(),
+            chat_lightbox_open: false,
+            chat_unread_divider_id: None,
+            chat_coach_prev_draft: None,
             whiteboard_note_draft: String::new(),
             wrapped: WrappedSummaryUi::default(),
             timelapse_recording: false,
@@ -1898,6 +1982,16 @@ impl UiState {
             chat_mention_open: false,
             chat_preview_image: None,
             chat_poll_show_voters: HashSet::new(),
+            chat_send_to: SendToTarget::Group,
+            chat_inline_log_open: false,
+            chat_task_sheet: TaskSheetState::default(),
+            chat_quick_cmds: default_quick_cmds(),
+            chat_quick_edit_open: false,
+            chat_quick_new_label: String::new(),
+            chat_quick_new_text: String::new(),
+            chat_lightbox_open: false,
+            chat_unread_divider_id: None,
+            chat_coach_prev_draft: None,
             whiteboard_note_draft: String::new(),
             wrapped: WrappedSummaryUi {
                 loaded: true,

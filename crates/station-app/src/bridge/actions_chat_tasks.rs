@@ -956,29 +956,86 @@ pub(super) fn try_handle(
                     sfx.play_sfx(SfxKind::Pop);
                 }
             }
-            UiAction::PostGroupChat(text) => {
-                let clean = station_core::redact::redact(text.trim());
+            UiAction::StartTaskSheet {
+                agent,
+                model,
+                dir,
+                text,
+                photos,
+            } => {
+                let clean: String = station_core::redact::redact(text.trim())
+                    .chars()
+                    .take(4000)
+                    .collect();
                 if clean.is_empty() {
                     return Ok(());
                 }
+                let norm_agent = match agent.trim().to_ascii_lowercase().as_str() {
+                    "codex" => "codex",
+                    "antigravity" | "gemini" => "antigravity",
+                    "opencode" => "opencode",
+                    _ => "claude",
+                }
+                .to_owned();
+                let target_dir = if dir.trim().is_empty() {
+                    ui.sessions
+                        .first()
+                        .map(|s| s.dir.clone())
+                        .unwrap_or_default()
+                } else {
+                    dir.trim().to_owned()
+                };
+                let photo_list: Vec<String> = photos.into_iter().take(4).collect();
                 match &bridge.backend {
                     BridgeBackend::AttachedHttp { action_tx, .. } => {
                         let _ = action_tx.try_send(RemoteActionCmd {
-                            path: "/api/chat",
-                            body: json!({ "op": "send", "text": clean }),
-                            refresh: RefreshKind::Chat,
+                            path: "/api/tasks",
+                            body: json!({
+                                "agent": norm_agent,
+                                "model": model,
+                                "dir": target_dir,
+                                "text": clean,
+                                "photos": photo_list,
+                            }),
+                            refresh: RefreshKind::Live,
                             launch_toast_label: None,
                         });
                     }
-                    BridgeBackend::InProcess { app_state, .. } => {
-                        if let Ok(mut office) = app_state.office.lock() {
-                            let ts = now_ms();
-                            let msg = office.chat.send_rich(
-                                "me", "Boss", &clean, ts, false, None, None, None,
+                    BridgeBackend::InProcess {
+                        app_state,
+                        runtime_handle,
+                        ..
+                    } => {
+                        let ts = now_ms();
+                        if !target_dir.is_empty()
+                            && let Some(rt) = runtime_handle
+                        {
+                            let tasks = app_state.tasks.clone();
+                            let req = station_core::state::tasks::TaskStartRequest {
+                                dir: target_dir,
+                                text: clean,
+                                agent: norm_agent.clone(),
+                                model,
+                                fork: false,
+                            };
+                            rt.spawn(async move {
+                                let _ = station_core::state::tasks::start_and_spawn(
+                                    tasks, req, ts, None,
+                                );
+                            });
+                        } else if let Ok(mut q) = app_state.steer_queue.lock() {
+                            q.enqueue(
+                                station_core::state::steer::QueuedSteer {
+                                    key: format!("task-{}", ts),
+                                    sid: None,
+                                    dir: (!target_dir.is_empty()).then_some(target_dir),
+                                    agent: norm_agent.clone(),
+                                    text: clean,
+                                    name: norm_agent.clone(),
+                                    at: ts,
+                                },
+                                ts,
                             );
-                            let _ = office.save_chat();
-                            office.broadcast(json!({ "k": "chat", "op": "send", "m": msg }));
-                            sync_office_chat_to_ui(&office, ui);
                         }
                     }
                     BridgeBackend::BindError { .. } => {
@@ -987,7 +1044,7 @@ pub(super) fn try_handle(
                     }
                 }
                 if let Some(sfx) = aux.sfx.as_deref_mut() {
-                    sfx.play_sfx(SfxKind::Chat);
+                    sfx.play_sfx(SfxKind::Pop);
                 }
             }
             UiAction::SendGroupChat {

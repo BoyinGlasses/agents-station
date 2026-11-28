@@ -1547,7 +1547,11 @@ pub(super) fn all_remaining_ui_actions_execute_real_behavior_with_zero_noop_stub
         ui.push_action(UiAction::TriggerPhoto);
         ui.push_action(UiAction::ToggleDemo);
         ui.push_action(UiAction::ToggleReplay);
-        ui.push_action(UiAction::PostGroupChat("Hello live team!".to_owned()));
+        ui.push_action(UiAction::SendGroupChat {
+            text: "Hello live team!".to_owned(),
+            reply_to: None,
+            sticker: None,
+        });
         ui.push_action(UiAction::SaveWhiteboard("- Ship Task 6\n- Verify tests".to_owned()));
         ui.push_action(UiAction::SetGpuPref(GpuPrefUi::Integrated));
         ui.push_action(UiAction::SendPrompt {
@@ -1867,7 +1871,11 @@ pub(super) fn attached_http_post_group_chat_refreshes_chat_immediately_without_w
 
     app.world_mut()
         .resource_mut::<UiState>()
-        .push_action(UiAction::PostGroupChat("Immediate attached chat!".to_owned()));
+        .push_action(UiAction::SendGroupChat {
+            text: "Immediate attached chat!".to_owned(),
+            reply_to: None,
+            sticker: None,
+        });
 
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut saw_chat = false;
