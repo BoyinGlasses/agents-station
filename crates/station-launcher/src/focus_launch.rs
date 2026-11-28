@@ -5,6 +5,24 @@ use std::collections::HashMap;
 pub const SW_RESTORE_CMD: i32 = 9;
 pub const WS_EX_TOOLWINDOW_FLAG: u32 = 0x0000_0080;
 
+pub fn is_desktop_process_match(process_name: &str, exe_path: Option<&str>) -> bool {
+    let low_name = process_name.to_ascii_lowercase();
+    if low_name == "claude.exe" {
+        if let Some(p) = exe_path {
+            let norm = p.replace('\\', "/").to_ascii_lowercase();
+            if norm.contains("/npm/")
+                || norm.contains("/node_modules/")
+                || norm.contains("/.local/bin/")
+                || norm.contains("/scoop/")
+                || norm.contains("/.cargo/bin/")
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub fn lookup_running_window(
     snapshot: &HashMap<String, (u32, isize)>,
     process_names: &[String],
@@ -56,13 +74,14 @@ pub struct Win32WindowLauncher;
 #[cfg(windows)]
 mod win32_impl {
     use super::*;
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowThreadProcessId,
-        IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
-        WS_EX_TOOLWINDOW,
+        BringWindowToTop, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow,
+        GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
+        SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
     };
 
     const _: () = assert!(SW_RESTORE_CMD == SW_RESTORE);
@@ -105,12 +124,13 @@ mod win32_impl {
             sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,
-                ProcessRefreshKind::nothing(),
+                ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
             );
             let mut pid_to_name = HashMap::with_capacity(sys.processes().len());
             for (pid, proc_) in sys.processes() {
                 let name = proc_.name().to_string_lossy().to_ascii_lowercase();
-                if !name.is_empty() {
+                let exe_str = proc_.exe().map(|p| p.to_string_lossy().into_owned());
+                if !name.is_empty() && is_desktop_process_match(&name, exe_str.as_deref()) {
                     pid_to_name.insert(pid.as_u32(), name);
                 }
             }
@@ -135,7 +155,21 @@ mod win32_impl {
                     ShowWindow(h as HWND, cmd);
                 },
                 |h| unsafe {
-                    SetForegroundWindow(h as HWND);
+                    let target = h as HWND;
+                    let fg = GetForegroundWindow();
+                    let cur_tid = GetCurrentThreadId();
+                    let fg_tid = if fg.is_null() {
+                        0
+                    } else {
+                        GetWindowThreadProcessId(fg, std::ptr::null_mut())
+                    };
+                    let attached = fg_tid != 0 && fg_tid != cur_tid
+                        && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+                    BringWindowToTop(target);
+                    SetForegroundWindow(target);
+                    if attached {
+                        AttachThreadInput(cur_tid, fg_tid, 0);
+                    }
                 },
             );
             Ok(())

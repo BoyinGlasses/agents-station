@@ -44,6 +44,7 @@ pub struct HarnessView {
 pub struct HarnessService<L: WindowLauncher> {
     catalog: Mutex<HarnessCatalog>,
     builtins: Vec<HarnessEntry>,
+    refresh_builtins: bool,
     launcher: L,
     bin_path: PathBuf,
     port: u16,
@@ -55,6 +56,7 @@ impl HarnessService<Win32WindowLauncher> {
         Self {
             catalog: Mutex::new(HarnessCatalog::load_or_default(&data_dir)),
             builtins: detect_builtin_harnesses(),
+            refresh_builtins: true,
             launcher: Win32WindowLauncher,
             bin_path,
             port,
@@ -75,6 +77,7 @@ impl<L: WindowLauncher> HarnessService<L> {
         Self {
             catalog: Mutex::new(catalog),
             builtins,
+            refresh_builtins: false,
             launcher,
             bin_path,
             port,
@@ -84,7 +87,12 @@ impl<L: WindowLauncher> HarnessService<L> {
 
     fn entries(&self) -> Vec<HarnessEntry> {
         let cat = self.catalog.lock().expect("catalog lock");
-        cat.all_entries(self.builtins.clone())
+        let builtins = if self.refresh_builtins {
+            detect_builtin_harnesses()
+        } else {
+            self.builtins.clone()
+        };
+        cat.all_entries(builtins)
     }
 
     pub fn list(&self) -> Vec<HarnessView> {
@@ -308,7 +316,51 @@ pub fn validate_custom_executable_path(raw: &str) -> Result<(PathBuf, Vec<String
         .filter(|n| !n.is_empty())
         .ok_or_else(|| anyhow::anyhow!("invalid executable file name: {trimmed}"))?
         .to_owned();
-    Ok((path, vec![file_name]))
+    let mut procs = Vec::new();
+    if ext.eq_ignore_ascii_case("lnk")
+        && let Some(target_exe) = extract_lnk_target_exe_name(&path)
+    {
+        procs.push(target_exe);
+    }
+    if procs.is_empty() {
+        procs.push(file_name);
+    }
+    Ok((path, procs))
+}
+
+/// Best-effort binary `.lnk` target `.exe` extractor (pure Rust, zero PowerShell).
+/// Scans both ASCII and UTF-16LE runs inside the ShellLink file for an embedded `.exe` path.
+fn extract_lnk_target_exe_name(lnk_path: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(lnk_path).ok()?;
+    let scan_text = |text: &str| -> Option<String> {
+        for chunk in text.split(|c: char| c == '\0' || c.is_control() || c == '"') {
+            let trimmed = chunk.trim();
+            if trimmed.len() < 5 {
+                continue;
+            }
+            if let Some(pos) = trimmed.to_ascii_lowercase().find(".exe") {
+                let candidate = &trimmed[..pos + 4];
+                if let Some(base) = candidate
+                    .rsplit(['\\', '/'])
+                    .next()
+                    .filter(|s| s.len() > 4 && s.chars().all(|c| !c.is_control()))
+                {
+                    return Some(base.to_owned());
+                }
+            }
+        }
+        None
+    };
+    let ascii = String::from_utf8_lossy(&bytes);
+    if let Some(found) = scan_text(&ascii) {
+        return Some(found);
+    }
+    let u16s: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let wide = String::from_utf16_lossy(&u16s);
+    scan_text(&wide)
 }
 
 pub fn launcher_ready() -> bool {
@@ -717,5 +769,39 @@ mod tests {
         assert_eq!(views[2].status, HarnessStatus::InstalledHooked);
         assert_eq!(views[3].status, HarnessStatus::RunningHooked);
         assert_eq!(views[4].status, HarnessStatus::NotInstalled);
+    }
+
+    #[test]
+    fn custom_lnk_resolves_target_exe_and_excludes_cli_claude() {
+        let dir = tempfile::tempdir().unwrap();
+        let lnk = dir.path().join("MyApp.lnk");
+        // Synthetic LNK payload embedding a local target path `C:\Apps\MyCustomApp.exe`
+        let mut payload = vec![0x4C, 0x00, 0x00, 0x00]; // LNK header magic
+        payload.extend_from_slice(b"\x00\x00C:\\Apps\\MyCustomApp.exe\x00");
+        std::fs::write(&lnk, payload).unwrap();
+
+        let (_, procs) = validate_custom_executable_path(lnk.to_str().unwrap()).unwrap();
+        assert!(
+            procs.iter().any(|p| p.eq_ignore_ascii_case("MyCustomApp.exe")),
+            "expected .lnk target exe in process_names, got {procs:?}"
+        );
+
+        let builtins = detect_win32::detect_builtin_harnesses();
+        let agy = builtins.iter().find(|h| h.id == "antigravity").unwrap();
+        assert!(
+            agy.process_names
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case("Antigravity IDE.exe")),
+            "Antigravity must match Antigravity IDE.exe, got {:?}",
+            agy.process_names
+        );
+        // CLI claude.exe under npm/node_modules must NOT be treated as Claude Desktop GUI
+        assert!(
+            !focus_launch::is_desktop_process_match(
+                "claude.exe",
+                Some("C:\\Users\\u\\AppData\\Roaming\\npm\\claude.exe")
+            ),
+            "npm CLI claude.exe must be excluded from Claude Desktop matching"
+        );
     }
 }

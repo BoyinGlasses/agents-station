@@ -247,8 +247,10 @@ pub(crate) fn detect_builtin_harnesses_in(env: &DetectEnv) -> Vec<HarnessEntry> 
         &[
             "Programs/antigravity/Antigravity.exe",
             "Programs/Antigravity/Antigravity.exe",
+            "Programs/Antigravity IDE/Antigravity IDE.exe",
+            "Programs/antigravity-ide/Antigravity IDE.exe",
         ],
-        &["Antigravity.lnk"],
+        &["Antigravity.lnk", "Antigravity IDE.lnk"],
     );
 
     vec![
@@ -290,7 +292,10 @@ pub(crate) fn detect_builtin_harnesses_in(env: &DetectEnv) -> Vec<HarnessEntry> 
             hook_agent: Some("antigravity".to_owned()),
             target: antigravity_target,
             custom: false,
-            process_names: vec!["Antigravity.exe".to_owned()],
+            process_names: vec![
+                "Antigravity.exe".to_owned(),
+                "Antigravity IDE.exe".to_owned(),
+            ],
         },
     ]
 }
