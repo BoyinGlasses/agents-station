@@ -996,7 +996,7 @@ pub fn install_windows_service_in(
         &format!("env(\"OFFICE_LOG\") = \"{}\"", q(&log_path.to_string_lossy())),
         &format!("sh.CurrentDirectory = \"{}\"", q(&workdir)),
         &format!(
-            "sh.Run \"\"\"{}\"\" serve\", 0, False",
+            "sh.Run \"\"\"{}\"\" --no-open\", 0, False",
             q(&bin_path.to_string_lossy())
         ),
         "",

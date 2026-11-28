@@ -246,6 +246,37 @@ pub fn install_vsix_to_ide(ide_home: &Path, port: u16) -> Result<PathBuf> {
     Ok(ext_dir)
 }
 
+/// Installs the Agents Station panel extension via `<cli> --install-extension <vsix>` when an IDE CLI
+/// is available, falling back to direct unpacked installation into `<ide_home>/extensions`.
+pub fn install_vsix_via_cli(cli_bin: Option<&str>, ide_home: &Path, port: u16) -> Result<PathBuf> {
+    if let Some(bin) = cli_bin {
+        let vsix_path = std::env::temp_dir().join(format!("agents-station-panel-{port}.vsix"));
+        if let Ok(bytes) = build_vsix_archive(port)
+            && crate::atomic::write_bytes_atomic(&vsix_path, &bytes).is_ok()
+        {
+            let mut cmd = std::process::Command::new(bin);
+            cmd.arg("--install-extension")
+                .arg(&vsix_path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            let ok = cmd.status().is_ok_and(|s| s.success());
+            let _ = std::fs::remove_file(&vsix_path);
+            if ok {
+                return Ok(ide_home
+                    .join("extensions")
+                    .join("agents-station.agents-station-panel-0.1.0"));
+            }
+        }
+    }
+    install_vsix_to_ide(ide_home, port)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

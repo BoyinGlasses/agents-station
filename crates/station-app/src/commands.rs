@@ -142,20 +142,65 @@ async fn run_cli_async(cli: &Cli, harnesses: Option<Arc<dyn HarnessApi>>) -> Res
             }
             Ok(())
         }
-        Some(Command::Install { agent, settings }) => {
-            let rep = install_agent_hooks_with_data_dir(
-                agent,
-                settings.as_deref(),
-                Some(&data_dir),
-                &bin_path,
-                cli.port,
-            )?;
-            println!(
-                "{}: installed {} hook(s) in {}",
-                rep.agent,
-                rep.added,
-                rep.settings_path.display()
-            );
+        Some(Command::Install {
+            agent,
+            settings,
+            service,
+            lan,
+            no_hooks,
+            no_vsix,
+            no_service,
+        }) => {
+            if !*no_hooks {
+                let rep = install_agent_hooks_with_data_dir(
+                    agent,
+                    settings.as_deref(),
+                    Some(&data_dir),
+                    &bin_path,
+                    cli.port,
+                )?;
+                println!(
+                    "{}: installed {} hook(s) in {}",
+                    rep.agent,
+                    rep.added,
+                    rep.settings_path.display()
+                );
+            }
+            if !*no_vsix {
+                let home = station_core::config::home_dir();
+                let ide_targets = [
+                    (".vscode", Some("code")),
+                    (".cursor", Some("cursor")),
+                    (".windsurf", Some("windsurf")),
+                    (".antigravity", None),
+                    (".antigravity-ide", None),
+                ];
+                let mut vsix_installed = 0usize;
+                for (dot_dir, cli_bin) in ide_targets {
+                    let ide_home = home.join(dot_dir);
+                    if ide_home.is_dir()
+                        && let Ok(dest) = station_core::store::vsix::install_vsix_via_cli(
+                            cli_bin, &ide_home, cli.port,
+                        )
+                    {
+                        println!("VSIX panel installed: {}", dest.display());
+                        vsix_installed += 1;
+                    }
+                }
+                if vsix_installed == 0 {
+                    println!("VSIX: no local IDE extension directory detected");
+                }
+            }
+            if *service && !*no_service {
+                let host = if *lan || cli.lan {
+                    "0.0.0.0"
+                } else {
+                    cli.host.as_str()
+                };
+                let log_path = data_dir.join("server.log");
+                let file = install_windows_service(&bin_path, host, cli.port, &log_path)?;
+                println!("Service installed: {}", file.display());
+            }
             Ok(())
         }
         Some(Command::Uninstall { agent, settings }) => {
@@ -200,9 +245,38 @@ async fn run_cli_async(cli: &Cli, harnesses: Option<Arc<dyn HarnessApi>>) -> Res
         }
         Some(Command::Doctor) => {
             println!("Agents Station Doctor (port {})", cli.port);
-            for agent in ["claude", "codex", "opencode", "zcode", "antigravity"] {
-                let hooked = is_agent_hooked(agent, None, cli.port);
-                println!("  {agent:<12} hooks: {}", if hooked { "ok" } else { "missing" });
+            let url = format!("http://127.0.0.1:{}/api/doctor", cli.port);
+            let live_doc = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(2))
+                .build()
+                .ok()
+                .map(|c| c.get(&url).send());
+            let mut printed_live = false;
+            if let Some(fut) = live_doc
+                && let Ok(resp) = fut.await
+                && resp.status().is_success()
+                && let Ok(v) = resp.json::<serde_json::Value>().await
+            {
+                printed_live = true;
+                println!("  server:      online ({})", v["platform"].as_str().unwrap_or("unknown"));
+                println!("  sessions:    {}", v["sessions"].as_u64().unwrap_or(0));
+                println!("  vsix:        {}", v["vsix"].as_u64().unwrap_or(0));
+                println!("  antigravity: {} recent run(s)", v["antigravityRuns"].as_u64().unwrap_or(0));
+                if let Some(hooks) = v.get("hooks").and_then(|h| h.as_object()) {
+                    for (k, ok) in hooks {
+                        println!(
+                            "  {k:<12} hooks: {}",
+                            if ok.as_bool().unwrap_or(false) { "ok" } else { "missing" }
+                        );
+                    }
+                }
+            }
+            if !printed_live {
+                println!("  server:      offline");
+                for agent in ["claude", "codex", "antigravity", "opencode"] {
+                    let hooked = is_agent_hooked(agent, None, cli.port);
+                    println!("  {agent:<12} hooks: {}", if hooked { "ok" } else { "missing" });
+                }
             }
             Ok(())
         }
@@ -247,6 +321,11 @@ async fn run_cli_async(cli: &Cli, harnesses: Option<Arc<dyn HarnessApi>>) -> Res
                     }
                 }
             }
+            Ok(())
+        }
+        Some(Command::Pin) => {
+            let auth = station_core::auth::AuthStore::load_or_init(&data_dir)?;
+            println!("Current pairing PIN: {}", auth.current_pin());
             Ok(())
         }
         Some(Command::ResetPin) => {

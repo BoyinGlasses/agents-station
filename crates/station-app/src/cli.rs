@@ -95,6 +95,16 @@ pub enum Command {
         agent: String,
         #[arg(long)]
         settings: Option<PathBuf>,
+        #[arg(long)]
+        service: bool,
+        #[arg(long)]
+        lan: bool,
+        #[arg(long)]
+        no_hooks: bool,
+        #[arg(long)]
+        no_vsix: bool,
+        #[arg(long)]
+        no_service: bool,
     },
     Uninstall {
         #[arg(long, default_value = "claude")]
@@ -116,6 +126,7 @@ pub enum Command {
         #[arg(long)]
         settings: Option<PathBuf>,
     },
+    Pin,
     ResetPin,
 }
 
