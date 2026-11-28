@@ -1252,18 +1252,49 @@ pub fn spawn_walkin_shops_with_quality(
                 f.rot,
             );
 
-            // Warm emissive interior glow ceiling panel (0.65 open / 0.04 closed)
-            let glow_str = if open_now { 0.65 } else { 0.04 };
+            // Warm ShopInteriorMaterial glow ceiling panel (0.55 day / 0.85 night / 0.04 closed)
+            let glow_str = if !open_now {
+                0.04
+            } else if night {
+                0.85
+            } else {
+                0.55
+            };
             let glow_mat = ba.mat_emissive(materials, "#FFF4DD", glow_str);
             let glow_mesh = ba.add_mesh(meshes, Mesh::from(Cuboid::new(SHOP_W - 0.5, 0.03, depth - 0.8)));
-            commands.spawn((
-                WorldEntity,
-                BackdropEntity,
-                ShopInteriorGlow { brand },
-                Mesh3d(glow_mesh),
-                MeshMaterial3d(glow_mat),
-                Transform::from_translation(f.pt(0.0, SHOP_CEIL - 0.11, -depth * 0.5)).with_rotation(f.rot),
-            ));
+            let glow_ent = commands
+                .spawn((
+                    WorldEntity,
+                    BackdropEntity,
+                    ShopInteriorGlow { brand },
+                    Mesh3d(glow_mesh),
+                    MeshMaterial3d(glow_mat),
+                    Transform::from_translation(f.pt(0.0, SHOP_CEIL - 0.11, -depth * 0.5))
+                        .with_rotation(f.rot),
+                ))
+                .id();
+            commands.queue(move |world: &mut World| {
+                let Some(mut shop_mats) =
+                    world.get_resource_mut::<Assets<crate::shaders::ShopInteriorMaterial>>()
+                else {
+                    return;
+                };
+                let warm = srgb_hex("#FFF4DD").to_linear();
+                let ext_h = shop_mats.add(crate::shaders::ShopInteriorMaterial {
+                    base: StandardMaterial {
+                        base_color: srgb_hex("#FFF4DD"),
+                        perceptual_roughness: 0.75,
+                        ..default()
+                    },
+                    extension: crate::shaders::ShopGlowExt {
+                        glow: Vec4::new(glow_str, warm.red, warm.green, warm.blue),
+                    },
+                });
+                if let Ok(mut e) = world.get_entity_mut(glow_ent) {
+                    e.remove::<MeshMaterial3d<StandardMaterial>>();
+                    e.insert(MeshMaterial3d(ext_h));
+                }
+            });
 
             let doorway = f.pt(0.0, FL, 0.55);
             commands.spawn((
@@ -1394,6 +1425,7 @@ pub struct ShopAnimParams<'w, 's> {
     life: Option<Res<'w, OfficeLifeState>>,
     fp: Option<Res<'w, FirstPersonController>>,
     materials: Option<ResMut<'w, Assets<StandardMaterial>>>,
+    shop_materials: Option<ResMut<'w, Assets<crate::shaders::ShopInteriorMaterial>>>,
     snow_kings: Query<'w, 's, (&'static MixueSnowKing, &'static mut Transform), (Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>)>,
     dancers: Query<'w, 's, (&'static TgddTubeDancer, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>)>,
     arms: Query<'w, 's, (&'static TgddTubeArm, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>)>,
@@ -1403,6 +1435,7 @@ pub struct ShopAnimParams<'w, 's> {
     doors: Query<'w, 's, (&'static mut ShopSlidingDoor, &'static mut Transform), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopFolk>)>,
     folks: Query<'w, 's, (&'static ShopFolk, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>)>,
     glows: Query<'w, 's, (&'static ShopInteriorGlow, &'static MeshMaterial3d<StandardMaterial>)>,
+    ext_glows: Query<'w, 's, (&'static ShopInteriorGlow, &'static MeshMaterial3d<crate::shaders::ShopInteriorMaterial>)>,
 }
 
 /// Zero-allocation Update system animating Mixue Snow King, TGDĐ 6-segment blower dancer,
@@ -1502,11 +1535,31 @@ pub fn animate_walkin_shops_system(mut p: ShopAnimParams) {
         tf.rotation = Quat::from_rotation_y(folk.yaw + (t * 0.8 + folk.phase).sin() * 0.10);
     }
 
+    let is_night_mode = p.lighting.as_deref().is_some_and(LightingState::is_night);
+    if let Some(shop_mats) = p.shop_materials.as_deref_mut() {
+        for (glow, mh) in &p.ext_glows {
+            if let Some(m) = shop_mats.get_mut(&mh.0) {
+                m.extension.glow.x = if !is_shop_open(glow.brand, hour) {
+                    0.04
+                } else if is_night_mode {
+                    0.85
+                } else {
+                    0.55
+                };
+            }
+        }
+    }
     if let Some(mats) = p.materials.as_deref_mut() {
         let warm = srgb_hex("#FFF4DD").to_linear();
         for (glow, mh) in &p.glows {
             if let Some(m) = mats.get_mut(&mh.0) {
-                let s = if is_shop_open(glow.brand, hour) { 0.65 } else { 0.04 };
+                let s = if !is_shop_open(glow.brand, hour) {
+                    0.04
+                } else if is_night_mode {
+                    0.85
+                } else {
+                    0.55
+                };
                 m.emissive = LinearRgba::new(warm.red * s, warm.green * s, warm.blue * s, 1.0);
             }
         }
@@ -1601,5 +1654,55 @@ mod tests {
         assert!(is_shop_open(VnShopBrand::SevenEleven, 4.0));
         assert!(is_shop_open(VnShopBrand::Tgdd, 10.0));
         assert!(!is_shop_open(VnShopBrand::DienMayXanh, 22.5));
+    }
+
+    #[test]
+    fn walkin_interiors_use_shop_interior_material() {
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+        let mut fonts = FontEngine::from_assets_dir(&assets_dir);
+        let mut brands = BrandRegistry::new(assets_dir);
+
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(Assets::<crate::shaders::ShopInteriorMaterial>::default());
+        world.insert_resource(BackdropAssets::default());
+
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut ba: Mut<BackdropAssets>| {
+                        let mut cmds = world.commands();
+                        let grid = spawn_city_grid(&mut cmds, &mut meshes, &mut mats, &mut imgs, &mut ba, &spec, false);
+                        spawn_walkin_shops_with_quality(
+                            &mut cmds,
+                            &mut meshes,
+                            &mut mats,
+                            &mut imgs,
+                            &mut ba,
+                            &mut brands,
+                            &mut fonts,
+                            &grid.shop_fronts,
+                            "hcm",
+                            false,
+                            EffectiveQuality::High,
+                            0.0,
+                        );
+                    })
+                })
+            })
+        });
+        world.flush();
+
+        let ext_count = world
+            .query_filtered::<&MeshMaterial3d<crate::shaders::ShopInteriorMaterial>, With<ShopInteriorGlow>>()
+            .iter(&world)
+            .count();
+        assert_eq!(
+            ext_count, 10,
+            "every walk-in shop interior glow panel must use ShopInteriorMaterial, got {ext_count}"
+        );
     }
 }
