@@ -173,12 +173,20 @@ pub struct AgToken {
     pub expires: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgModelQuota {
+    pub id: String,
+    pub remaining: Option<u64>,
+    pub reset_at: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgStatus {
     pub name: String,
     pub email: String,
     pub tier: String,
     pub tier_name: String,
+    pub models: Vec<AgModelQuota>,
 }
 
 pub fn token_of(value: &str) -> Option<AgToken> {
@@ -208,11 +216,38 @@ pub fn status_of(value: &str) -> Option<AgStatus> {
     }
     let fields = pb_fields(raw)?;
     let plan_fields = pb_bytes(&fields, 36).and_then(pb_fields).unwrap_or_default();
+    let mut models = Vec::new();
+    for entry in &fields {
+        if entry.f != 33 {
+            continue;
+        }
+        let PbVal::Bytes(mb) = entry.v else {
+            continue;
+        };
+        let Some(mf) = pb_fields(mb) else {
+            continue;
+        };
+        let id = pb_text(&mf, 1);
+        if id.is_empty() {
+            continue;
+        }
+        let remaining = pb_varint(&mf, 2);
+        let reset_at = pb_bytes(&mf, 3)
+            .and_then(pb_fields)
+            .and_then(|rf| pb_varint(&rf, 1))
+            .or_else(|| pb_varint(&mf, 3));
+        models.push(AgModelQuota {
+            id,
+            remaining,
+            reset_at,
+        });
+    }
     Some(AgStatus {
         name: pb_text(&fields, 3),
         email: pb_text(&fields, 7),
         tier: pb_text(&plan_fields, 1),
         tier_name: pb_text(&plan_fields, 2),
+        models,
     })
 }
 
@@ -358,11 +393,28 @@ fn default_vscdb_path() -> PathBuf {
     let appdata = std::env::var("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| home_dir().join("AppData").join("Roaming"));
+    let ide_path = appdata
+        .join("Antigravity IDE")
+        .join("User")
+        .join("globalStorage")
+        .join("state.vscdb");
+    if ide_path.is_file() {
+        return ide_path;
+    }
     appdata
         .join("Antigravity")
         .join("User")
         .join("globalStorage")
         .join("state.vscdb")
+}
+
+fn detect_antigravity_ide_running() -> bool {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    sys.processes().values().any(|p| {
+        let name = p.name().to_string_lossy().to_ascii_lowercase();
+        name.contains("antigravity")
+    })
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -386,6 +438,7 @@ pub struct AntigravityAccounts {
     data: AgAccountsFile,
     seat_id: Option<String>,
     note: String,
+    ide_running_override: Option<bool>,
 }
 
 impl AntigravityAccounts {
@@ -411,6 +464,7 @@ impl AntigravityAccounts {
             .iter()
             .find(|a| a.active)
             .map(|a| a.slug.clone());
+        let is_default_path = vscdb_path == default_vscdb_path();
         Self {
             file,
             snapshots_dir,
@@ -418,7 +472,17 @@ impl AntigravityAccounts {
             data,
             seat_id,
             note: String::new(),
+            ide_running_override: if is_default_path { None } else { Some(false) },
         }
+    }
+
+    pub fn set_ide_running_for_test(&mut self, running: bool) {
+        self.ide_running_override = Some(running);
+    }
+
+    fn is_ide_running(&self) -> bool {
+        self.ide_running_override
+            .unwrap_or_else(detect_antigravity_ide_running)
     }
 
     fn snapshot_file(&self, id: &str) -> Option<PathBuf> {
@@ -604,6 +668,26 @@ impl AntigravityAccounts {
                     self.data.pending = None;
                     self.persist();
                     return json!({ "ok": true, "same": true, "id": target });
+                }
+
+                let restart = body.get("restart").and_then(Value::as_bool).unwrap_or(false);
+                let when_closed = body
+                    .get("when_closed")
+                    .or_else(|| body.get("whenClosed"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if self.is_ide_running() && !restart {
+                    if when_closed {
+                        self.data.pending = Some(target.clone());
+                        self.persist();
+                        return json!({ "ok": true, "deferred": true, "pending": target });
+                    }
+                    return json!({
+                        "ok": false,
+                        "code": "ideOpen",
+                        "id": target,
+                        "pending": self.data.pending,
+                    });
                 }
 
                 let snap_path = self.snapshot_file(&target);
@@ -918,5 +1002,49 @@ mod tests {
             !write_args.iter().any(|a| a.to_ascii_uppercase().contains("PRAGMA")),
             "write args should use silent .timeout: {write_args:?}"
         );
+    }
+
+    #[test]
+    fn refuses_live_vscdb_write_while_ide_open_and_decodes_field_33() {
+        // 1. Decode protobuf field 33 model quota entries
+        let mut model_msg = pb_len(1, b"gemini-2.5-pro");
+        // field 2: varint remaining=42 (tag (2<<3)|0 = 16)
+        model_msg.push((2 << 3) | 0);
+        model_msg.push(42);
+        let mut st_pb = pb_len(3, b"Bob");
+        st_pb.extend_from_slice(&pb_len(7, b"bob@example.com"));
+        st_pb.extend_from_slice(&pb_len(33, &model_msg));
+        let wrapped = wrap_sync("userStatusSentinelKey", &st_pb);
+        let parsed = status_of(&wrapped).expect("status parsed");
+        assert!(
+            !parsed.models.is_empty(),
+            "status_of must decode protobuf field 33 models"
+        );
+        assert_eq!(parsed.models[0].id, "gemini-2.5-pro");
+
+        // 2. Refuse live state.vscdb write while Antigravity IDE is open
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let vscdb = dir.path().join("User").join("globalStorage").join("state.vscdb");
+        std::fs::create_dir_all(vscdb.parent().unwrap()).unwrap();
+        std::fs::write(&vscdb, b"SEAT_ONE").unwrap();
+        let mut mgr = AntigravityAccounts::load_with_vscdb(&data_dir, vscdb.clone());
+        mgr.sync_vscdb();
+        let id1 = mgr.view()["now"].as_str().unwrap().to_owned();
+        std::fs::write(&vscdb, b"SEAT_TWO").unwrap();
+        mgr.sync_vscdb();
+
+        mgr.set_ide_running_for_test(true);
+        let refused = mgr.mutate("use", &json!({ "id": id1 }));
+        assert_eq!(refused["ok"], false);
+        assert_eq!(refused["code"], "ideOpen");
+        assert_eq!(std::fs::read(&vscdb).unwrap(), b"SEAT_TWO");
+
+        // Deferring with when_closed records pending without touching live vscdb
+        let deferred = mgr.mutate("use", &json!({ "id": id1, "when_closed": true }));
+        assert_eq!(deferred["ok"], true);
+        assert_eq!(deferred["deferred"], true);
+        assert_eq!(mgr.view()["pending"].as_str(), Some(id1.as_str()));
+        assert_eq!(std::fs::read(&vscdb).unwrap(), b"SEAT_TWO");
     }
 }
