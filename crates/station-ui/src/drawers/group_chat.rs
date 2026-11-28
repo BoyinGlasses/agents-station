@@ -1,20 +1,49 @@
 use crate::drawers::markdown::render_markdown;
 use crate::i18n::I18nStore;
-use crate::state::{ActiveDrawer, ChatMessage, ChatReplyRefUi, UiAction, UiState};
-use crate::theme::{
-    ACCENT, AMBER, BG, BLUE, CARD, CARD_2, CARD_3, FAINT, GREEN, INK, LINE, LINE_2, MUTED, RED,
-    SIDE, heading_bold,
+use crate::state::{
+    ActiveDrawer, CacheWarmth, ChatMessage, ChatReplyRefUi, QuickCmd, SendToTarget, UiAction,
+    UiState,
 };
+use crate::theme::{ACCENT, AMBER, GREEN, RED, heading_bold};
 use bevy_egui::egui::{
-    self, Color32, CornerRadius, FontId, Margin, Rect, RichText, Stroke, pos2, vec2,
+    self, Color32, CornerRadius, FontId, Margin, Rect, RichText, Stroke, StrokeKind, pos2, vec2,
 };
 
-const DRAWER_WIDTH: f32 = 420.0;
+const DRAWER_WIDTH: f32 = 460.0;
 const TOPBAR_HEIGHT: f32 = 56.0;
 const MAX_DATA_URL_LEN: usize = 500_000;
 
+// Exact Light Zalo Desktop palette matching my-office GroupChat CSS tokens.
+pub const ZALO_GROUND: Color32 = Color32::from_rgb(0xEB, 0xEC, 0xF0);
+pub const ZALO_WHITE: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+pub const ZALO_SENT: Color32 = Color32::from_rgb(0xE5, 0xF1, 0xFF);
+pub const ZALO_BLUE: Color32 = Color32::from_rgb(0x00, 0x68, 0xFF);
+pub const ZALO_BLUE_SOFT: Color32 = Color32::from_rgb(0xD6, 0xE7, 0xFF);
+pub const ZALO_INK: Color32 = Color32::from_rgb(0x08, 0x1B, 0x3A);
+pub const ZALO_MUTED: Color32 = Color32::from_rgb(0x52, 0x62, 0x7A);
+pub const ZALO_FAINT: Color32 = Color32::from_rgb(0x7A, 0x88, 0x9C);
+pub const ZALO_LINE: Color32 = Color32::from_rgb(0xD6, 0xDB, 0xE4);
+pub const ZALO_CHIP: Color32 = Color32::from_rgb(0xF1, 0xF3, 0xF7);
+
+pub const TASK_SHEET_AGENTS: [(&str, &str); 4] = [
+    ("claude", "Claude Code"),
+    ("codex", "Codex"),
+    ("antigravity", "Antigravity"),
+    ("opencode", "OpenCode"),
+];
+
 pub const REACTIONS: [&str; 6] = ["❤️", "👍", "😆", "😮", "😭", "😡"];
 pub const STICKER_EMOJI: [&str; 8] = ["👌", "🙏", "👀", "🔥", "💪", "🤭", "🎉", "🥺"];
+const STICKER_COLORS: [Color32; 8] = [
+    Color32::from_rgb(0x00, 0x68, 0xFF),
+    Color32::from_rgb(0xFF, 0x8A, 0x00),
+    Color32::from_rgb(0x0D, 0x94, 0x88),
+    Color32::from_rgb(0xE1, 0x1D, 0x48),
+    Color32::from_rgb(0x7C, 0x3A, 0xED),
+    Color32::from_rgb(0xDB, 0x27, 0x77),
+    Color32::from_rgb(0x16, 0xA3, 0x4A),
+    Color32::from_rgb(0x25, 0x63, 0xEB),
+];
 const QUICK_EMOJIS: [&str; 24] = [
     "😀", "😂", "🥰", "😎", "🤩", "🥳", "😅", "🤔", "😴", "😮", "😭", "😡",
     "👍", "👏", "🙏", "💪", "👌", "👀", "❤️", "🔥", "✨", "🎉", "☕", "🚀",
@@ -112,7 +141,7 @@ fn paint_avatar_badge(
             .and_then(|s| state.portraits.headshots.get(&s.id).copied())
     });
     if let Some(tex_id) = tex {
-        ui.painter().circle_filled(rect.center(), size * 0.5, CARD_2);
+        ui.painter().circle_filled(rect.center(), size * 0.5, ZALO_CHIP);
         ui.painter().image(
             tex_id,
             rect.shrink(1.0),
@@ -122,7 +151,7 @@ fn paint_avatar_badge(
         ui.painter().circle_stroke(
             rect.center(),
             size * 0.5,
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
+            Stroke::new(1.0_f32, ZALO_LINE),
         );
         return;
     }
@@ -131,7 +160,7 @@ fn paint_avatar_badge(
     ui.painter().circle_stroke(
         rect.center(),
         size * 0.5,
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 36)),
+        Stroke::new(1.0_f32, ZALO_WHITE),
     );
     let label = initials(from, name);
     ui.painter().text(
@@ -149,7 +178,7 @@ fn paint_group_header_cluster(ui: &mut egui::Ui, state: &UiState, name: &str) {
         return;
     }
     let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(10), CARD_2);
+    ui.painter().rect_filled(rect, CornerRadius::same(10), ZALO_CHIP);
     let cell = 16.0;
     for (idx, sess) in state.sessions.iter().take(4).enumerate() {
         let col = (idx % 2) as f32;
@@ -290,6 +319,135 @@ pub fn set_reply_target(state: &mut UiState, msg: &ChatMessage, i18n: &I18nStore
     });
 }
 
+/// Extracts clickable `A) ...` / `B) ...` / `C) ...` / `D) ...` quick choices from agent text (`PR #96`).
+pub fn extract_quick_choices(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim().trim_start_matches(['-', '*', '•', ' ']);
+        let mut chars = line.chars();
+        let Some(first) = chars.next() else {
+            continue;
+        };
+        if !matches!(first, 'A'..='D' | 'a'..='d') {
+            continue;
+        }
+        let Some(sep) = chars.next() else {
+            continue;
+        };
+        if !matches!(sep, ')' | '.' | ':') {
+            continue;
+        }
+        let rest = chars.as_str().trim();
+        if rest.is_empty() {
+            continue;
+        }
+        let key = first.to_ascii_uppercase().to_string();
+        if !out.iter().any(|(k, _)| k == &key) {
+            out.push((key, short_preview(rest, 52)));
+        }
+    }
+    if out.len() >= 2 { out } else { Vec::new() }
+}
+
+/// Evaluates draft text and returns a short Prompt Coach tip when a prompt is too vague.
+pub fn prompt_coach_tip(draft: &str) -> Option<&'static str> {
+    let t = draft.trim();
+    if t.is_empty() || t.starts_with('/') {
+        return None;
+    }
+    let words = t.split_whitespace().count();
+    if words <= 2 && t.chars().count() < 16 {
+        Some("Add file path or expected outcome for sharper results")
+    } else {
+        None
+    }
+}
+
+/// Dispatches composer message either to the selected live session (`SendToTarget::Session`),
+/// Task Sheet (`SendToTarget::NewConversation`), or GroupChat (`SendToTarget::Group`).
+pub fn emit_send_to_target(state: &mut UiState, text: &str, sticker: Option<u32>) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() && sticker.is_none() {
+        return false;
+    }
+    match state.chat_send_to.clone() {
+        SendToTarget::Session(sid) if sticker.is_none() => {
+            state.push_action(UiAction::SendPrompt {
+                session_id: sid,
+                text: trimmed.to_owned(),
+            });
+            true
+        }
+        SendToTarget::NewConversation if sticker.is_none() => {
+            state.chat_task_sheet.text = trimmed.to_owned();
+            state.chat_task_sheet.open = true;
+            true
+        }
+        _ => emit_send_message(state, trimmed, sticker),
+    }
+}
+
+/// Submits the 4-agent Task Sheet (`Claude Code`, `Codex`, `Antigravity`, `OpenCode`) with up to 4 photos.
+pub fn emit_start_task_sheet(state: &mut UiState) -> bool {
+    let text = state.chat_task_sheet.text.trim().to_owned();
+    if text.is_empty() {
+        return false;
+    }
+    let agent = state.chat_task_sheet.agent.clone();
+    let model = state.chat_task_sheet.model.clone();
+    let dir = state.chat_task_sheet.dir.clone();
+    let photos: Vec<String> = state.chat_task_sheet.photos.iter().take(4).cloned().collect();
+    state.push_action(UiAction::StartTaskSheet {
+        agent,
+        model,
+        dir,
+        text,
+        photos,
+    });
+    state.chat_task_sheet.text.clear();
+    state.chat_task_sheet.photos.clear();
+    state.chat_task_sheet.open = false;
+    true
+}
+
+fn paint_canvas_sticker(ui: &mut egui::Ui, idx: usize, caption: &str, size: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size * 0.72), egui::Sense::click());
+    let bg = STICKER_COLORS[idx % STICKER_COLORS.len()];
+    let soft = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 30);
+    ui.painter().rect_filled(rect, CornerRadius::same(12), soft);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(12),
+        Stroke::new(1.5_f32, bg),
+        StrokeKind::Inside,
+    );
+    let badge_c = pos2(rect.center().x, rect.top() + rect.height() * 0.40);
+    ui.painter().circle_filled(badge_c, (size * 0.16).max(9.0), bg);
+    ui.painter().circle_filled(
+        badge_c + vec2(-3.0, -2.0),
+        2.0,
+        Color32::WHITE,
+    );
+    ui.painter().circle_filled(
+        badge_c + vec2(3.0, -2.0),
+        2.0,
+        Color32::WHITE,
+    );
+    // Painted smile / accent arc inside sticker badge
+    ui.painter().line_segment(
+        [badge_c + vec2(-3.0, 2.5), badge_c + vec2(3.0, 2.5)],
+        Stroke::new(1.6_f32, Color32::WHITE),
+    );
+    ui.painter().text(
+        pos2(rect.center().x, rect.bottom() - 10.0),
+        egui::Align2::CENTER_CENTER,
+        short_preview(caption, 12),
+        FontId::new(10.0, egui::FontFamily::Name(crate::theme::FONT_BOLD.into())),
+        ZALO_INK,
+    );
+    resp
+}
+
 pub fn emit_send_message(state: &mut UiState, text: &str, sticker: Option<u32>) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() && sticker.is_none() {
@@ -424,6 +582,10 @@ enum ChatRowIntent {
     TogglePollVoters(String),
     Rsvp { id: String, yes: bool },
     PreviewPhoto { id: String, photo: String },
+    QuickChoice { session_id: Option<String>, choice: String },
+    LoopStop(String),
+    DeniedRetry { id: String, retry: bool },
+    CiFix(String),
 }
 
 fn render_mentions_text(ui: &mut egui::Ui, text: &str) {
@@ -431,12 +593,71 @@ fn render_mentions_text(ui: &mut egui::Ui, text: &str) {
         ui.spacing_mut().item_spacing.x = 3.0;
         for token in text.split(' ') {
             if token.starts_with('@') && token.len() > 1 {
-                ui.label(heading_bold(token, 12.0).color(BLUE));
+                ui.label(heading_bold(token, 12.0).color(ZALO_BLUE));
             } else {
-                ui.label(RichText::new(token).size(12.0).color(INK));
+                ui.label(RichText::new(token).size(12.0).color(ZALO_INK));
             }
         }
     });
+}
+
+fn render_work_status_card(
+    ui: &mut egui::Ui,
+    msg: &ChatMessage,
+    i18n: &I18nStore,
+    intents: &mut Vec<ChatRowIntent>,
+) {
+    let (accent, badge) = match msg.role.as_str() {
+        "loop" => (RED, i18n.tr("chat.loop.title")),
+        "deny" => (AMBER, i18n.tr("chat.deny.title")),
+        "ci" => (RED, i18n.tr("chat.ci.title")),
+        _ => (ZALO_BLUE, i18n.tr("chat.claudeTag")),
+    };
+    egui::Frame::NONE
+        .fill(ZALO_WHITE)
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(12, 9))
+        .stroke(Stroke::new(1.2_f32, accent))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(heading_bold(badge, 10.5).color(accent));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(&msg.ts).size(9.5).color(ZALO_FAINT));
+                });
+            });
+            ui.label(RichText::new(&msg.text).size(11.5).color(ZALO_INK));
+            ui.add_space(5.0);
+            ui.horizontal(|ui| {
+                match msg.role.as_str() {
+                    "loop" => {
+                        if ui.small_button(i18n.tr("chat.loop.stop")).clicked() {
+                            intents.push(ChatRowIntent::LoopStop(msg.from.clone()));
+                        }
+                    }
+                    "deny" => {
+                        if ui.small_button(i18n.tr("chat.deny.retry")).clicked() {
+                            intents.push(ChatRowIntent::DeniedRetry {
+                                id: msg.id.clone(),
+                                retry: true,
+                            });
+                        }
+                        if ui.small_button(i18n.tr("chat.deny.keep")).clicked() {
+                            intents.push(ChatRowIntent::DeniedRetry {
+                                id: msg.id.clone(),
+                                retry: false,
+                            });
+                        }
+                    }
+                    "ci" => {
+                        if ui.small_button(i18n.tr("chat.ci.fix")).clicked() {
+                            intents.push(ChatRowIntent::CiFix(msg.id.clone()));
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        });
 }
 
 fn render_poll_card(
@@ -461,16 +682,16 @@ fn render_poll_card(
     let voted_me = voters.contains("me");
 
     egui::Frame::NONE
-        .fill(CARD_2)
+        .fill(ZALO_WHITE)
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(12, 10))
-        .stroke(Stroke::new(1.0_f32, LINE_2))
+        .stroke(Stroke::new(1.0_f32, ZALO_LINE))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.label(
-                heading_bold(format!("📊 {}", i18n.tr("chat.pollTag")), 10.5).color(BLUE),
+                heading_bold(format!("📊 {}", i18n.tr("chat.pollTag")), 10.5).color(ZALO_BLUE),
             );
-            ui.label(heading_bold(&poll.q, 13.0).color(INK));
+            ui.label(heading_bold(&poll.q, 13.0).color(ZALO_INK));
             ui.add_space(6.0);
 
             for (idx, opt) in poll.opts.iter().enumerate() {
@@ -478,36 +699,36 @@ fn render_poll_card(
                     let is_mine = opt.by.iter().any(|x| x == "me");
                     let ratio = (opt.by.len() as f32 / max_votes as f32).clamp(0.0, 1.0);
                     let row_stroke = if is_mine {
-                        Stroke::new(1.2_f32, BLUE)
+                        Stroke::new(1.2_f32, ZALO_BLUE)
                     } else {
-                        Stroke::new(1.0_f32, LINE)
+                        Stroke::new(1.0_f32, ZALO_LINE)
                     };
                     let btn = egui::Frame::NONE
-                        .fill(CARD)
+                        .fill(if is_mine { ZALO_SENT } else { ZALO_CHIP })
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::symmetric(8, 6))
                         .stroke(row_stroke)
                         .show(ui, |ui| {
                             let full_w = ui.available_width();
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(&opt.t).size(11.5).color(INK));
+                                ui.label(RichText::new(&opt.t).size(11.5).color(ZALO_INK));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         ui.label(
                                             heading_bold(opt.by.len().to_string(), 11.0)
-                                                .color(if is_mine { BLUE } else { MUTED }),
+                                                .color(if is_mine { ZALO_BLUE } else { ZALO_MUTED }),
                                         );
                                     },
                                 );
                             });
                             let (bar_rect, _) =
                                 ui.allocate_exact_size(vec2(full_w, 4.0), egui::Sense::hover());
-                            ui.painter().rect_filled(bar_rect, 2.0, BG);
+                            ui.painter().rect_filled(bar_rect, 2.0, ZALO_LINE);
                             let mut fill = bar_rect;
                             fill.set_width(bar_rect.width() * ratio);
                             ui.painter()
-                                .rect_filled(fill, 2.0, if is_mine { BLUE } else { ACCENT });
+                                .rect_filled(fill, 2.0, if is_mine { ZALO_BLUE } else { ACCENT });
                         });
                     if ui
                         .interact(btn.response.rect, ui.id().with("vote"), egui::Sense::click())
@@ -535,7 +756,7 @@ fn render_poll_card(
                                 }
                             })
                             .collect();
-                        ui.label(RichText::new(names.join(", ")).size(10.0).color(MUTED));
+                        ui.label(RichText::new(names.join(", ")).size(10.0).color(ZALO_MUTED));
                     }
                     ui.add_space(4.0);
                 });
@@ -548,7 +769,7 @@ fn render_poll_card(
                         &[("n", &voters.len().to_string())],
                     ))
                     .size(10.5)
-                    .color(MUTED),
+                    .color(ZALO_MUTED),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let lbl_key = if show_voters {
@@ -576,7 +797,7 @@ fn render_remind_card(
         return;
     };
     egui::Frame::NONE
-        .fill(CARD_2)
+        .fill(ZALO_WHITE)
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(12, 10))
         .stroke(Stroke::new(1.0_f32, AMBER))
@@ -585,12 +806,12 @@ fn render_remind_card(
             ui.label(
                 heading_bold(format!("⏰ {}", i18n.tr("chat.remindTag")), 10.5).color(AMBER),
             );
-            ui.label(heading_bold(&rem.title, 13.0).color(INK));
+            ui.label(heading_bold(&rem.title, 13.0).color(ZALO_INK));
             if !rem.repeat.is_empty() {
                 ui.label(
                     RichText::new(format!("🔁 {}", i18n.tr("chat.remindWeek")))
                         .size(10.5)
-                        .color(MUTED),
+                        .color(ZALO_MUTED),
                 );
             }
             ui.add_space(4.0);
@@ -599,7 +820,7 @@ fn render_remind_card(
             } else {
                 i18n.tr_vars("chat.remindGoing", &[("n", &rem.yes.len().to_string())])
             };
-            ui.label(RichText::new(status_txt).size(10.5).color(MUTED));
+            ui.label(RichText::new(status_txt).size(10.5).color(ZALO_MUTED));
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let yes_on = rem.yes.iter().any(|x| x == "me");
@@ -607,9 +828,9 @@ fn render_remind_card(
                 let yes_btn = egui::Button::new(
                     RichText::new(i18n.tr("chat.remindYes"))
                         .size(11.0)
-                        .color(if yes_on { Color32::from_rgb(0x06, 0x15, 0x0C) } else { INK }),
+                        .color(if yes_on { Color32::WHITE } else { ZALO_INK }),
                 )
-                .fill(if yes_on { GREEN } else { CARD_3 })
+                .fill(if yes_on { GREEN } else { ZALO_CHIP })
                 .corner_radius(CornerRadius::same(7));
                 if ui.add_enabled(!rem.done, yes_btn).clicked() {
                     intents.push(ChatRowIntent::Rsvp {
@@ -621,9 +842,9 @@ fn render_remind_card(
                 let no_btn = egui::Button::new(
                     RichText::new(i18n.tr("chat.remindNo"))
                         .size(11.0)
-                        .color(if no_on { Color32::WHITE } else { MUTED }),
+                        .color(if no_on { Color32::WHITE } else { ZALO_MUTED }),
                 )
-                .fill(if no_on { RED } else { CARD_3 })
+                .fill(if no_on { RED } else { ZALO_CHIP })
                 .corner_radius(CornerRadius::same(7));
                 if ui.add_enabled(!rem.done, no_btn).clicked() {
                     intents.push(ChatRowIntent::Rsvp {
@@ -643,16 +864,28 @@ fn render_message_row(
     i18n: &I18nStore,
     intents: &mut Vec<ChatRowIntent>,
 ) {
+    if state.chat_unread_divider_id.as_deref() == Some(msg.id.as_str()) {
+        ui.horizontal(|ui| {
+            ui.label(heading_bold("— Unread messages —", 10.0).color(ZALO_BLUE));
+        });
+        ui.add_space(4.0);
+    }
+
     if msg.role == "sys" {
         ui.vertical_centered(|ui| {
             egui::Frame::NONE
-                .fill(CARD)
+                .fill(ZALO_CHIP)
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::symmetric(10, 4))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(&msg.text).size(10.5).color(MUTED));
+                    ui.label(RichText::new(&msg.text).size(10.5).color(ZALO_MUTED));
                 });
         });
+        return;
+    }
+
+    if matches!(msg.role.as_str(), "work" | "loop" | "deny" | "ci") {
+        render_work_status_card(ui, msg, i18n, intents);
         return;
     }
 
@@ -667,15 +900,11 @@ fn render_message_row(
     }
 
     let mine = msg.from == "me";
-    let bubble_fill = if mine {
-        Color32::from_rgb(0x1B, 0x2F, 0x4A)
-    } else {
-        CARD
-    };
+    let bubble_fill = if mine { ZALO_SENT } else { ZALO_WHITE };
     let bubble_stroke = if mine {
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x6A, 0xAE, 0xFF, 70))
+        Stroke::new(1.0_f32, ZALO_BLUE_SOFT)
     } else {
-        Stroke::new(1.0_f32, LINE)
+        Stroke::new(1.0_f32, ZALO_LINE)
     };
 
     ui.horizontal_top(|ui| {
@@ -684,7 +913,7 @@ fn render_message_row(
         }
         egui::Frame::NONE
             .fill(bubble_fill)
-            .corner_radius(CornerRadius::same(10))
+            .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::symmetric(10, 7))
             .stroke(bubble_stroke)
             .show(ui, |ui| {
@@ -697,7 +926,7 @@ fn render_message_row(
                     };
                     ui.label(
                         heading_bold(display_sender, 11.0)
-                            .color(if mine { BLUE } else { ACCENT }),
+                            .color(if mine { ZALO_BLUE } else { ZALO_INK }),
                     );
                     if let Some(tag) = msg.tag.as_deref()
                         && is_agent_answer(Some(tag))
@@ -708,15 +937,15 @@ fn render_message_row(
                             tag.to_owned()
                         };
                         egui::Frame::NONE
-                            .fill(Color32::from_rgba_unmultiplied(0xEF, 0x8A, 0x5F, 36))
+                            .fill(ZALO_BLUE_SOFT)
                             .corner_radius(CornerRadius::same(4))
                             .inner_margin(Margin::symmetric(5, 1))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(badge_text).size(9.5).color(ACCENT));
+                                ui.label(RichText::new(badge_text).size(9.5).color(ZALO_BLUE));
                             });
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(&msg.ts).size(9.5).color(FAINT));
+                        ui.label(RichText::new(&msg.ts).size(9.5).color(ZALO_FAINT));
                     });
                 });
 
@@ -724,14 +953,14 @@ fn render_message_row(
                     && let Some(rep) = msg.reply.as_ref()
                 {
                     egui::Frame::NONE
-                        .fill(BG)
+                        .fill(ZALO_CHIP)
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::symmetric(7, 4))
-                        .stroke(Stroke::new(1.0_f32, LINE_2))
+                        .stroke(Stroke::new(1.0_f32, ZALO_LINE))
                         .show(ui, |ui| {
-                            ui.label(heading_bold(&rep.name, 10.0).color(BLUE));
+                            ui.label(heading_bold(&rep.name, 10.0).color(ZALO_BLUE));
                             let qtxt = mask_streamer(&rep.text, state.streamer_mode, i18n);
-                            ui.label(RichText::new(qtxt).size(10.5).color(MUTED));
+                            ui.label(RichText::new(qtxt).size(10.5).color(ZALO_MUTED));
                         });
                     ui.add_space(3.0);
                 }
@@ -741,18 +970,14 @@ fn render_message_row(
                         RichText::new(i18n.tr("chat.recalled"))
                             .italics()
                             .size(11.5)
-                            .color(MUTED),
+                            .color(ZALO_MUTED),
                     );
                 } else if let Some(st_idx) = msg.sticker {
-                    let emo = STICKER_EMOJI[(st_idx as usize) % STICKER_EMOJI.len()];
                     let cap = i18n.tr_pick("chat.stickers", st_idx as usize);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(emo).size(28.0));
-                        ui.label(heading_bold(cap, 13.0).color(AMBER));
-                    });
+                    let _ = paint_canvas_sticker(ui, st_idx as usize, &cap, 88.0);
                 } else if let Some(photo) = msg.photo.as_deref().filter(|p| !p.is_empty()) {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(i18n.tr("chat.photo")).size(11.5).color(BLUE));
+                        ui.label(RichText::new(i18n.tr("chat.photo")).size(11.5).color(ZALO_BLUE));
                         if extract_image_id(photo).is_some() || is_previewable_data_url(photo) {
                             if ui.small_button(i18n.tr("chat.readMore")).clicked() {
                                 intents.push(ChatRowIntent::PreviewPhoto {
@@ -773,6 +998,37 @@ fn render_message_row(
                     } else {
                         render_mentions_text(ui, &body);
                     }
+
+                    // Clickable A)/B)/C)/D) quickChoices buttons (PR #96)
+                    if !mine {
+                        let choices = extract_quick_choices(&msg.text);
+                        if !choices.is_empty() {
+                            ui.add_space(5.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                                for (key, desc) in choices {
+                                    let btn = egui::Button::new(
+                                        heading_bold(format!("{key}) {desc}"), 10.5)
+                                            .color(ZALO_BLUE),
+                                    )
+                                    .fill(ZALO_SENT)
+                                    .stroke(Stroke::new(1.0_f32, ZALO_BLUE))
+                                    .corner_radius(CornerRadius::same(14));
+                                    if ui.add(btn).clicked() {
+                                        let target_sid = state
+                                            .sessions
+                                            .iter()
+                                            .find(|s| s.id == msg.from || s.project == msg.sender)
+                                            .map(|s| s.id.clone());
+                                        intents.push(ChatRowIntent::QuickChoice {
+                                            session_id: target_sid,
+                                            choice: key,
+                                        });
+                                    }
+                                }
+                            });
+                        }
+                    }
                 }
 
                 if !msg.recalled {
@@ -791,13 +1047,9 @@ fn render_message_row(
                                         emoji.clone()
                                     };
                                     let pill = egui::Button::new(
-                                        RichText::new(pill_txt).size(10.5).color(INK),
+                                        RichText::new(pill_txt).size(10.5).color(ZALO_INK),
                                     )
-                                    .fill(if is_mine {
-                                        Color32::from_rgba_unmultiplied(0x6A, 0xAE, 0xFF, 52)
-                                    } else {
-                                        CARD_3
-                                    })
+                                    .fill(if is_mine { ZALO_BLUE_SOFT } else { ZALO_CHIP })
                                     .corner_radius(CornerRadius::same(10));
                                     if ui.add(pill).clicked() {
                                         intents.push(ChatRowIntent::React {
@@ -810,554 +1062,1021 @@ fn render_message_row(
                         });
                     }
 
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        for (r_idx, emoji) in REACTIONS.iter().enumerate() {
-                            ui.push_id(r_idx, |ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(RichText::new(*emoji).size(11.0))
-                                            .fill(Color32::TRANSPARENT)
-                                            .frame(false),
-                                    )
-                                    .on_hover_text(i18n.tr("chat.react"))
-                                    .clicked()
-                                {
-                                    intents.push(ChatRowIntent::React {
-                                        id: msg.id.clone(),
-                                        emoji: (*emoji).to_owned(),
-                                    });
-                                }
+                    // Zalo quick-like (👍) + compact `•••` action menu
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("👍").size(11.0).color(ZALO_MUTED))
+                                    .fill(ZALO_CHIP)
+                                    .corner_radius(CornerRadius::same(8)),
+                            )
+                            .on_hover_text(i18n.tr("chat.like"))
+                            .clicked()
+                        {
+                            intents.push(ChatRowIntent::React {
+                                id: msg.id.clone(),
+                                emoji: "👍".to_owned(),
                             });
                         }
 
-                        let reply_hint = i18n.tr_vars("chat.replyTo", &[("name", &msg.sender)]);
-                        if ui.small_button("↩").on_hover_text(reply_hint).clicked() {
-                            intents.push(ChatRowIntent::Reply(msg_idx));
-                        }
-                        if ui
-                            .small_button("📌")
-                            .on_hover_text(i18n.tr("chat.pinned"))
-                            .clicked()
-                        {
-                            intents.push(ChatRowIntent::Pin(msg.id.clone()));
-                        }
-                        if mine && ui.small_button(i18n.tr("chat.recall")).clicked() {
-                            intents.push(ChatRowIntent::Recall(msg.id.clone()));
-                        }
+                        ui.menu_button(
+                            RichText::new("•••").size(10.5).color(ZALO_MUTED),
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    for emoji in REACTIONS {
+                                        if ui.small_button(emoji).clicked() {
+                                            intents.push(ChatRowIntent::React {
+                                                id: msg.id.clone(),
+                                                emoji: emoji.to_owned(),
+                                            });
+                                            ui.close_menu();
+                                        }
+                                    }
+                                });
+                                ui.separator();
+                                if ui.button(i18n.tr("chat.reply")).clicked() {
+                                    intents.push(ChatRowIntent::Reply(msg_idx));
+                                    ui.close_menu();
+                                }
+                                if ui.button(i18n.tr("chat.pinned")).clicked() {
+                                    intents.push(ChatRowIntent::Pin(msg.id.clone()));
+                                    ui.close_menu();
+                                }
+                                if mine && ui.button(i18n.tr("chat.recall")).clicked() {
+                                    intents.push(ChatRowIntent::Recall(msg.id.clone()));
+                                    ui.close_menu();
+                                }
+                            },
+                        );
                     });
                 }
             });
     });
+
+    // `✓✓ Đã xem` chibi faces beneath the latest sent message
+    if mine && msg_idx + 1 == state.chat.len() && !msg.recalled {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            for sess in state.sessions.iter().take(3) {
+                paint_avatar_badge(ui, state, &sess.id, &sess.project, 14.0);
+            }
+            ui.label(RichText::new("✓✓ Đã xem").size(9.5).color(ZALO_FAINT));
+        });
+    }
 }
 
-/// Full 420px right slide-over `GroupChat` drawer matching `group-chat-view.js` & `chat-avatars.js`.
+/// Floating 460px Light Zalo Desktop `GroupChat` panel with all 9 interactive subsystems.
 pub fn draw_group_chat_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I18nStore) {
     state.unread_chat = 0;
 
     if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if state.chat_lightbox_open {
+            state.chat_lightbox_open = false;
+            return;
+        }
         clear_preview_cache(ctx, state);
         state.active_drawer = ActiveDrawer::None;
         return;
     }
 
     let screen = ctx.screen_rect();
-    let drawer_w = DRAWER_WIDTH.min(screen.width()).max(300.0);
+    let drawer_w = DRAWER_WIDTH.min(screen.width()).max(320.0);
     let top_y = if screen.height() > TOPBAR_HEIGHT + 120.0 {
         TOPBAR_HEIGHT
     } else {
         0.0
     };
-    let drawer_h = (screen.height() - top_y).max(240.0);
+    let drawer_h = (screen.height() - top_y).max(260.0);
     let mut close_drawer = false;
     let mut clear_preview = false;
 
     egui::Area::new(egui::Id::new("station_group_chat_drawer"))
         .order(egui::Order::Foreground)
+        .fade_in(false)
         .fixed_pos(pos2(screen.right() - drawer_w, top_y))
         .show(ctx, |ui| {
+            // Light Zalo Desktop theme override scoped strictly to the GroupChat panel.
+            let mut visuals = egui::Visuals::light();
+            visuals.panel_fill = ZALO_GROUND;
+            visuals.window_fill = ZALO_WHITE;
+            visuals.extreme_bg_color = ZALO_WHITE;
+            visuals.faint_bg_color = ZALO_CHIP;
+            visuals.widgets.inactive.bg_fill = ZALO_CHIP;
+            visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, ZALO_INK);
+            visuals.widgets.hovered.bg_fill = ZALO_BLUE_SOFT;
+            visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, ZALO_BLUE);
+            ui.style_mut().visuals = visuals;
+
             egui::Frame::NONE
-                .fill(SIDE)
-                .stroke(Stroke::new(1.0_f32, LINE_2))
-                .inner_margin(Margin::symmetric(12, 10))
+                .fill(ZALO_GROUND)
+                .stroke(Stroke::new(1.0_f32, ZALO_LINE))
+                .inner_margin(Margin::ZERO)
                 .show(ui, |ui| {
-                    ui.set_width(drawer_w - 24.0);
-                    ui.set_height(drawer_h - 20.0);
+                    ui.set_width(drawer_w);
+                    ui.set_height(drawer_h);
 
-                    // 1. Header
-                    ui.horizontal(|ui| {
-                        paint_group_header_cluster(ui, state, &i18n.tr("chat.group"));
-                        ui.vertical(|ui| {
-                            ui.label(heading_bold(i18n.tr("chat.group"), 14.0).color(INK));
-                            let members_n = state.sessions.len() + 1;
-                            ui.label(
-                                RichText::new(i18n.tr_vars(
-                                    "chat.members",
-                                    &[("n", &members_n.to_string())],
-                                ))
-                                .size(10.5)
-                                .color(MUTED),
-                            );
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .button(RichText::new("×").size(15.0).color(INK))
-                                .on_hover_text(i18n.tr("chat.close"))
-                                .clicked()
-                            {
-                                close_drawer = true;
-                            }
-                        });
-                    });
-                    ui.add_space(6.0);
-
-                    // 2. Pinned message banner
-                    if let Some(pin_id) = state.chat_pinned_id.as_deref()
-                        && let Some(pinned) =
-                            state.chat.iter().find(|m| m.id == pin_id && !m.recalled)
-                    {
-                        egui::Frame::NONE
-                            .fill(CARD_2)
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(8, 5))
-                            .stroke(Stroke::new(1.0_f32, LINE))
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.horizontal(|ui| {
+                    // 1. White Zalo Header + `+ Task` sheet button
+                    egui::Frame::NONE
+                        .fill(ZALO_WHITE)
+                        .inner_margin(Margin::symmetric(12, 10))
+                        .stroke(Stroke::new(1.0_f32, ZALO_LINE))
+                        .show(ui, |ui| {
+                            ui.set_width(drawer_w - 24.0);
+                            ui.horizontal(|ui| {
+                                paint_group_header_cluster(ui, state, &i18n.tr("chat.group"));
+                                ui.vertical(|ui| {
                                     ui.label(
-                                        heading_bold(format!("📌 {}", i18n.tr("chat.pinned")), 10.5)
-                                            .color(AMBER),
+                                        heading_bold(i18n.tr("chat.group"), 14.0).color(ZALO_INK),
                                     );
-                                    let preview = if let Some(p) = &pinned.poll {
-                                        format!("📊 {}", p.q)
-                                    } else if let Some(r) = &pinned.remind {
-                                        format!("⏰ {}", r.title)
-                                    } else {
-                                        short_preview(
-                                            &mask_streamer(&pinned.text, state.streamer_mode, i18n),
-                                            60,
-                                        )
-                                    };
-                                    ui.label(RichText::new(preview).size(11.0).color(INK));
+                                    let members_n = state.sessions.len() + 1;
+                                    ui.label(
+                                        RichText::new(i18n.tr_vars(
+                                            "chat.members",
+                                            &[("n", &members_n.to_string())],
+                                        ))
+                                        .size(10.5)
+                                        .color(ZALO_MUTED),
+                                    );
                                 });
-                            });
-                        ui.add_space(6.0);
-                    }
-
-                    // 3. Cached /api/image or data-URL preview strip (single GPU upload per preview id)
-                    if let Some(prev) = state.chat_preview_image.as_ref() {
-                        let cached_tex: Option<egui::TextureHandle> =
-                            ctx.data(|d| d.get_temp::<CachedPreviewTexture>(preview_cache_id()))
-                                .filter(|c| c.id == prev.id)
-                                .map(|c| c.handle);
-                        let tex_handle = if let Some(h) = cached_tex {
-                            Some(h)
-                        } else if prev.width > 0
-                            && prev.height > 0
-                            && prev.rgba.len() == prev.width * prev.height * 4
-                        {
-                            let img = egui::ColorImage::from_rgba_unmultiplied(
-                                [prev.width, prev.height],
-                                &prev.rgba,
-                            );
-                            let handle = ctx.load_texture(
-                                format!("chat_img_preview_{}", prev.id),
-                                img,
-                                egui::TextureOptions::LINEAR,
-                            );
-                            ctx.data_mut(|d| {
-                                d.insert_temp(
-                                    preview_cache_id(),
-                                    CachedPreviewTexture {
-                                        id: prev.id.clone(),
-                                        handle: handle.clone(),
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .button(RichText::new("×").size(15.0).color(ZALO_INK))
+                                            .on_hover_text(i18n.tr("chat.close"))
+                                            .clicked()
+                                        {
+                                            close_drawer = true;
+                                        }
+                                        let task_btn = egui::Button::new(
+                                            heading_bold("+ Task", 11.0).color(
+                                                if state.chat_task_sheet.open {
+                                                    Color32::WHITE
+                                                } else {
+                                                    ZALO_BLUE
+                                                },
+                                            ),
+                                        )
+                                        .fill(if state.chat_task_sheet.open {
+                                            ZALO_BLUE
+                                        } else {
+                                            ZALO_SENT
+                                        })
+                                        .stroke(Stroke::new(1.0_f32, ZALO_BLUE))
+                                        .corner_radius(CornerRadius::same(8));
+                                        if ui.add(task_btn).clicked() {
+                                            state.chat_task_sheet.open =
+                                                !state.chat_task_sheet.open;
+                                        }
                                     },
                                 );
                             });
-                            Some(handle)
-                        } else {
-                            None
-                        };
-
-                        egui::Frame::NONE
-                            .fill(CARD_2)
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(8, 6))
-                            .stroke(Stroke::new(1.0_f32, BLUE))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        heading_bold(
-                                            format!("{} · {}", i18n.tr("chat.photo"), prev.id),
-                                            10.5,
-                                        )
-                                        .color(BLUE),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui.small_button("×").clicked() {
-                                                clear_preview = true;
-                                            }
-                                        },
-                                    );
-                                });
-                                if let Some(tex) = tex_handle {
-                                    let max_w = (drawer_w - 48.0).min(prev.width as f32);
-                                    let aspect = prev.height as f32 / prev.width as f32;
-                                    ui.image((tex.id(), vec2(max_w, (max_w * aspect).min(180.0))));
-                                }
-                            });
-                        ui.add_space(6.0);
-                    }
-
-                    // 4. Scrollable thread (borrows &state.chat with zero per-frame Vec clone)
-                    let reserve_bottom = 128.0
-                        + if state.chat_poll_open { 145.0 } else { 0.0 }
-                        + if state.chat_sticker_open { 115.0 } else { 0.0 }
-                        + if state.chat_mention_open { 72.0 } else { 0.0 }
-                        + if state.chat_reply_to.is_some() { 38.0 } else { 0.0 };
-                    let scroll_h = (ui.available_height() - reserve_bottom).max(120.0);
-
-                    let mut intents = Vec::new();
-                    egui::ScrollArea::vertical()
-                        .id_salt("group_chat_messages_scroll")
-                        .max_height(scroll_h)
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            for (idx, msg) in state.chat.iter().enumerate() {
-                                if msg.id.is_empty() {
-                                    ui.push_id(idx, |ui| {
-                                        render_message_row(ui, idx, msg, state, i18n, &mut intents);
-                                        ui.add_space(6.0);
-                                    });
-                                } else {
-                                    ui.push_id(&msg.id, |ui| {
-                                        render_message_row(ui, idx, msg, state, i18n, &mut intents);
-                                        ui.add_space(6.0);
-                                    });
-                                }
-                            }
                         });
 
-                    for intent in intents {
-                        match intent {
-                            ChatRowIntent::React { id, emoji } => {
-                                emit_reaction(state, &id, &emoji);
-                            }
-                            ChatRowIntent::Reply(idx) => {
-                                if let Some(msg) = state.chat.get(idx).cloned() {
-                                    set_reply_target(state, &msg, i18n);
-                                }
-                            }
-                            ChatRowIntent::Pin(id) => {
-                                state.chat_pinned_id = Some(id.clone());
-                                state.push_action(UiAction::PinGroupChat { id });
-                            }
-                            ChatRowIntent::Recall(id) => {
-                                emit_recall_message(state, &id);
-                            }
-                            ChatRowIntent::Vote { id, option_index } => {
-                                emit_poll_vote(state, &id, option_index);
-                            }
-                            ChatRowIntent::TogglePollVoters(id) => {
-                                if !state.chat_poll_show_voters.remove(&id) {
-                                    state.chat_poll_show_voters.insert(id);
-                                }
-                            }
-                            ChatRowIntent::Rsvp { id, yes } => {
-                                emit_remind_rsvp(state, &id, yes);
-                            }
-                            ChatRowIntent::PreviewPhoto { id, photo } => {
-                                emit_preview_photo(state, &id, &photo);
-                            }
-                        }
-                    }
+                    // Body padding inside #EBECF0 ground
+                    egui::Frame::NONE
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(drawer_w - 20.0);
 
-                    // 5. Typing indicator
-                    if !state.chat_typing.is_empty() {
-                        let who = if state.chat_typing.len() > 1 {
-                            format!("{} +{}", state.chat_typing[0], state.chat_typing.len() - 1)
-                        } else {
-                            state.chat_typing[0].clone()
-                        };
-                        ui.label(
-                            RichText::new(i18n.tr_vars("chat.typing", &[("name", &who)]))
-                                .size(10.5)
-                                .italics()
-                                .color(MUTED),
-                        );
-                    }
-
-                    // 6. Reply-to banner
-                    if let Some(rep) = state.chat_reply_to.clone() {
-                        egui::Frame::NONE
-                            .fill(CARD_2)
-                            .corner_radius(CornerRadius::same(7))
-                            .inner_margin(Margin::symmetric(8, 4))
-                            .stroke(Stroke::new(1.0_f32, BLUE))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        heading_bold(
-                                            i18n.tr_vars("chat.replyTo", &[("name", &rep.name)]),
-                                            10.5,
-                                        )
-                                        .color(BLUE),
-                                    );
-                                    ui.label(
-                                        RichText::new(short_preview(&rep.text, 40))
-                                            .size(10.5)
-                                            .color(MUTED),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui.small_button("×").clicked() {
-                                                state.chat_reply_to = None;
+                            // 2. Send-To Target Bar (Group / Live Session + cache chip + 📜 inline log / New)
+                            egui::Frame::NONE
+                                .fill(ZALO_WHITE)
+                                .corner_radius(CornerRadius::same(9))
+                                .inner_margin(Margin::symmetric(8, 5))
+                                .stroke(Stroke::new(1.0_f32, ZALO_LINE))
+                                .show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                        let is_group = state.chat_send_to == SendToTarget::Group;
+                                        if ui
+                                            .selectable_label(is_group, i18n.tr("chat.group"))
+                                            .clicked()
+                                        {
+                                            state.chat_send_to = SendToTarget::Group;
+                                            state.chat_inline_log_open = false;
+                                        }
+                                        let sessions = state.sessions.clone();
+                                        for sess in sessions.iter().take(4) {
+                                            let active = state.chat_send_to
+                                                == SendToTarget::Session(sess.id.clone());
+                                            let cache_tag = match sess.cache_warmth {
+                                                CacheWarmth::Warm(m) => format!(" 🔥{m}m"),
+                                                CacheWarmth::Cold => " ❄".to_owned(),
+                                                CacheWarmth::Unknown => String::new(),
+                                            };
+                                            let lbl = format!(
+                                                "{}{cache_tag}",
+                                                short_preview(&sess.project, 12)
+                                            );
+                                            if ui.selectable_label(active, lbl).clicked() {
+                                                state.chat_send_to =
+                                                    SendToTarget::Session(sess.id.clone());
+                                                state.push_action(UiAction::FetchSessionLog(
+                                                    sess.id.clone(),
+                                                ));
                                             }
-                                        },
-                                    );
-                                });
-                            });
-                        ui.add_space(4.0);
-                    }
-
-                    // 7. Collapsible Sticker/Emoji panel
-                    if state.chat_sticker_open {
-                        egui::Frame::NONE
-                            .fill(CARD)
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(8, 6))
-                            .stroke(Stroke::new(1.0_f32, LINE))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .selectable_label(
-                                            state.chat_sticker_tab == 0,
-                                            i18n.tr("chat.stickerTab"),
-                                        )
-                                        .clicked()
-                                    {
-                                        state.chat_sticker_tab = 0;
-                                    }
-                                    if ui
-                                        .selectable_label(
-                                            state.chat_sticker_tab == 1,
-                                            i18n.tr("chat.emojiTab"),
-                                        )
-                                        .clicked()
-                                    {
-                                        state.chat_sticker_tab = 1;
-                                    }
-                                });
-                                ui.add_space(4.0);
-                                if state.chat_sticker_tab == 0 {
-                                    ui.horizontal_wrapped(|ui| {
-                                        for (i, emo) in STICKER_EMOJI.iter().enumerate() {
-                                            ui.push_id(i, |ui| {
-                                                let cap = i18n.tr_pick("chat.stickers", i);
-                                                if ui.button(format!("{emo} {cap}")).clicked() {
-                                                    emit_send_message(state, "", Some(i as u32));
-                                                    state.chat_sticker_open = false;
-                                                }
-                                            });
+                                        }
+                                        if matches!(state.chat_send_to, SendToTarget::Session(_))
+                                            && ui
+                                                .selectable_label(state.chat_inline_log_open, "📜")
+                                                .clicked()
+                                        {
+                                            state.chat_inline_log_open =
+                                                !state.chat_inline_log_open;
                                         }
                                     });
-                                } else {
-                                    ui.horizontal_wrapped(|ui| {
-                                        for (i, emo) in QUICK_EMOJIS.iter().enumerate() {
-                                            ui.push_id(i, |ui| {
-                                                if ui.small_button(*emo).clicked() {
-                                                    state.chat_draft.push_str(emo);
-                                                }
-                                            });
+                                });
+                            ui.add_space(5.0);
+
+                            // 2b. Optional inline session transcript preview (`📜`)
+                            if state.chat_inline_log_open
+                                && let SendToTarget::Session(ref sid) = state.chat_send_to
+                            {
+                                egui::Frame::NONE
+                                    .fill(ZALO_WHITE)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(8, 6))
+                                    .stroke(Stroke::new(1.0_f32, ZALO_BLUE_SOFT))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.label(
+                                            heading_bold(format!("📜 {sid}"), 10.5)
+                                                .color(ZALO_BLUE),
+                                        );
+                                        if let Some(items) = state.session_logs.get(sid) {
+                                            for item in items.iter().rev().take(3).rev() {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "[{}] {}",
+                                                        item.role,
+                                                        short_preview(&item.text, 56)
+                                                    ))
+                                                    .size(10.0)
+                                                    .color(ZALO_MUTED),
+                                                );
+                                            }
+                                        } else {
+                                            ui.label(
+                                                RichText::new("...")
+                                                    .size(10.0)
+                                                    .color(ZALO_FAINT),
+                                            );
                                         }
                                     });
-                                }
-                            });
-                        ui.add_space(4.0);
-                    }
+                                ui.add_space(5.0);
+                            }
 
-                    // 8. Collapsible @Mention picker
-                    if state.chat_mention_open {
-                        egui::Frame::NONE
-                            .fill(CARD)
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(8, 6))
-                            .stroke(Stroke::new(1.0_f32, LINE))
-                            .show(ui, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    let all_lbl = format!("@{}", i18n.tr("chat.everyone"));
-                                    if ui.small_button(&all_lbl).clicked() {
-                                        state.chat_draft.push_str(&all_lbl);
-                                        state.chat_draft.push(' ');
-                                        state.chat_mention_open = false;
-                                    }
-                                    let mut picked = None;
-                                    for (idx, sess) in state.sessions.iter().enumerate() {
-                                        ui.push_id(idx, |ui| {
-                                            let tag = format!("@{}", sess.project);
-                                            if ui.small_button(&tag).clicked() {
-                                                picked = Some(tag);
+                            // 2c. Collapsible 4-agent Task Sheet (`Claude Code`, `Codex`, `Antigravity`, `OpenCode` + model + up to 4 photos)
+                            if state.chat_task_sheet.open {
+                                egui::Frame::NONE
+                                    .fill(ZALO_WHITE)
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .stroke(Stroke::new(1.2_f32, ZALO_BLUE))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.horizontal_wrapped(|ui| {
+                                            for (agent_id, label) in TASK_SHEET_AGENTS {
+                                                let active = state.chat_task_sheet.agent == agent_id;
+                                                let btn = egui::Button::new(
+                                                    heading_bold(label, 10.5).color(if active {
+                                                        Color32::WHITE
+                                                    } else {
+                                                        ZALO_INK
+                                                    }),
+                                                )
+                                                .fill(if active { ZALO_BLUE } else { ZALO_CHIP })
+                                                .corner_radius(CornerRadius::same(7));
+                                                if ui.add(btn).clicked() {
+                                                    state.chat_task_sheet.agent =
+                                                        agent_id.to_owned();
+                                                }
                                             }
                                         });
-                                    }
-                                    if let Some(tag) = picked {
-                                        state.chat_draft.push_str(&tag);
-                                        state.chat_draft.push(' ');
-                                        state.chat_mention_open = false;
-                                    }
-                                });
-                            });
-                        ui.add_space(4.0);
-                    }
-
-                    // 9. Collapsible Poll creation form
-                    if state.chat_poll_open {
-                        egui::Frame::NONE
-                            .fill(CARD)
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(8, 6))
-                            .stroke(Stroke::new(1.0_f32, LINE_2))
-                            .show(ui, |ui| {
-                                ui.label(heading_bold(i18n.tr("chat.newPoll"), 11.5).color(BLUE));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.chat_poll_q)
-                                        .desired_width(f32::INFINITY)
-                                        .hint_text(i18n.tr("chat.pollAsk")),
-                                );
-                                if state.chat_poll_opts.len() < 2 {
-                                    state.chat_poll_opts.resize(2, String::new());
-                                }
-                                for idx in 0..state.chat_poll_opts.len() {
-                                    ui.push_id(idx, |ui| {
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut state.chat_task_sheet.model,
+                                                )
+                                                .desired_width(140.0)
+                                                .hint_text("Model"),
+                                            );
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut state.chat_task_sheet.dir,
+                                                )
+                                                .desired_width(f32::INFINITY)
+                                                .hint_text("Project folder"),
+                                            );
+                                        });
+                                        ui.add_space(4.0);
                                         ui.add(
                                             egui::TextEdit::singleline(
-                                                &mut state.chat_poll_opts[idx],
+                                                &mut state.chat_task_sheet.text,
                                             )
                                             .desired_width(f32::INFINITY)
-                                            .hint_text(format!("#{}", idx + 1)),
+                                            .hint_text("Task prompt..."),
+                                        );
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            let photo_n = state.chat_task_sheet.photos.len();
+                                            if photo_n < 4
+                                                && ui
+                                                    .small_button(format!("📷 + ({photo_n}/4)"))
+                                                    .clicked()
+                                            {
+                                                state
+                                                    .chat_task_sheet
+                                                    .photos
+                                                    .push(format!("photo-{}", photo_n + 1));
+                                            }
+                                            if photo_n > 0 && ui.small_button("× Photos").clicked()
+                                            {
+                                                state.chat_task_sheet.photos.clear();
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    let go_btn = egui::Button::new(
+                                                        heading_bold(i18n.tr("chat.send"), 11.0)
+                                                            .color(Color32::WHITE),
+                                                    )
+                                                    .fill(ZALO_BLUE)
+                                                    .corner_radius(CornerRadius::same(7));
+                                                    if ui.add(go_btn).clicked() {
+                                                        emit_start_task_sheet(state);
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                                ui.add_space(5.0);
+                            }
+
+                            // 3. Pinned message banner
+                            if let Some(pin_id) = state.chat_pinned_id.as_deref()
+                                && let Some(pinned) =
+                                    state.chat.iter().find(|m| m.id == pin_id && !m.recalled)
+                            {
+                                egui::Frame::NONE
+                                    .fill(ZALO_WHITE)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(8, 5))
+                                    .stroke(Stroke::new(1.0_f32, ZALO_LINE))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                heading_bold(
+                                                    format!("📌 {}", i18n.tr("chat.pinned")),
+                                                    10.5,
+                                                )
+                                                .color(ZALO_BLUE),
+                                            );
+                                            let preview = if let Some(p) = &pinned.poll {
+                                                format!("📊 {}", p.q)
+                                            } else if let Some(r) = &pinned.remind {
+                                                format!("⏰ {}", r.title)
+                                            } else {
+                                                short_preview(
+                                                    &mask_streamer(
+                                                        &pinned.text,
+                                                        state.streamer_mode,
+                                                        i18n,
+                                                    ),
+                                                    56,
+                                                )
+                                            };
+                                            ui.label(
+                                                RichText::new(preview)
+                                                    .size(11.0)
+                                                    .color(ZALO_INK),
+                                            );
+                                        });
+                                    });
+                                ui.add_space(5.0);
+                            }
+
+                            // 4. Cached /api/image or data-URL preview thumbnail (click opens full-screen lightbox)
+                            if let Some(prev) = state.chat_preview_image.as_ref() {
+                                let cached_tex: Option<egui::TextureHandle> = ctx
+                                    .data(|d| {
+                                        d.get_temp::<CachedPreviewTexture>(preview_cache_id())
+                                    })
+                                    .filter(|c| c.id == prev.id)
+                                    .map(|c| c.handle);
+                                let tex_handle = if let Some(h) = cached_tex {
+                                    Some(h)
+                                } else if prev.width > 0
+                                    && prev.height > 0
+                                    && prev.rgba.len() == prev.width * prev.height * 4
+                                {
+                                    let img = egui::ColorImage::from_rgba_unmultiplied(
+                                        [prev.width, prev.height],
+                                        &prev.rgba,
+                                    );
+                                    let handle = ctx.load_texture(
+                                        format!("chat_img_preview_{}", prev.id),
+                                        img,
+                                        egui::TextureOptions::LINEAR,
+                                    );
+                                    ctx.data_mut(|d| {
+                                        d.insert_temp(
+                                            preview_cache_id(),
+                                            CachedPreviewTexture {
+                                                id: prev.id.clone(),
+                                                handle: handle.clone(),
+                                            },
                                         );
                                     });
-                                }
-                                ui.horizontal(|ui| {
-                                    if state.chat_poll_opts.len() < 6
-                                        && ui.small_button(i18n.tr("chat.quick.add")).clicked()
-                                    {
-                                        state.chat_poll_opts.push(String::new());
+                                    Some(handle)
+                                } else {
+                                    None
+                                };
+
+                                egui::Frame::NONE
+                                    .fill(ZALO_WHITE)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(8, 6))
+                                    .stroke(Stroke::new(1.0_f32, ZALO_BLUE))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                heading_bold(
+                                                    format!(
+                                                        "{} · {}",
+                                                        i18n.tr("chat.photo"),
+                                                        prev.id
+                                                    ),
+                                                    10.5,
+                                                )
+                                                .color(ZALO_BLUE),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui.small_button("×").clicked() {
+                                                        clear_preview = true;
+                                                    }
+                                                    if ui.small_button("⛶").clicked() {
+                                                        state.chat_lightbox_open = true;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        if let Some(tex) = tex_handle {
+                                            let max_w =
+                                                (drawer_w - 48.0).min(prev.width as f32);
+                                            let aspect = prev.height as f32 / prev.width as f32;
+                                            let img_resp = ui.add(
+                                                egui::Image::new((
+                                                    tex.id(),
+                                                    vec2(max_w, (max_w * aspect).min(150.0)),
+                                                ))
+                                                .sense(egui::Sense::click()),
+                                            );
+                                            if img_resp.clicked() {
+                                                state.chat_lightbox_open = true;
+                                            }
+                                        }
+                                    });
+                                ui.add_space(5.0);
+                            }
+
+                            // 5. Scrollable message thread
+                            let reserve_bottom = 172.0
+                                + if state.chat_poll_open { 145.0 } else { 0.0 }
+                                + if state.chat_sticker_open { 125.0 } else { 0.0 }
+                                + if state.chat_mention_open { 68.0 } else { 0.0 }
+                                + if state.chat_quick_edit_open { 72.0 } else { 0.0 }
+                                + if state.chat_reply_to.is_some() { 38.0 } else { 0.0 };
+                            let scroll_h = (ui.available_height() - reserve_bottom).max(110.0);
+
+                            let mut intents = Vec::new();
+                            egui::ScrollArea::vertical()
+                                .id_salt("group_chat_messages_scroll")
+                                .max_height(scroll_h)
+                                .stick_to_bottom(true)
+                                .show(ui, |ui| {
+                                    for (idx, msg) in state.chat.iter().enumerate() {
+                                        if msg.id.is_empty() {
+                                            ui.push_id(idx, |ui| {
+                                                render_message_row(
+                                                    ui,
+                                                    idx,
+                                                    msg,
+                                                    state,
+                                                    i18n,
+                                                    &mut intents,
+                                                );
+                                                ui.add_space(6.0);
+                                            });
+                                        } else {
+                                            ui.push_id(&msg.id, |ui| {
+                                                render_message_row(
+                                                    ui,
+                                                    idx,
+                                                    msg,
+                                                    state,
+                                                    i18n,
+                                                    &mut intents,
+                                                );
+                                                ui.add_space(6.0);
+                                            });
+                                        }
                                     }
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui.small_button(i18n.tr("chat.send")).clicked() {
-                                                let q = state.chat_poll_q.clone();
-                                                let opts = state.chat_poll_opts.clone();
-                                                if emit_create_poll(state, &q, &opts) {
-                                                    state.chat_poll_q.clear();
-                                                    state.chat_poll_opts =
-                                                        vec![String::new(), String::new()];
-                                                    state.chat_poll_open = false;
+                                });
+
+                            for intent in intents {
+                                match intent {
+                                    ChatRowIntent::React { id, emoji } => {
+                                        emit_reaction(state, &id, &emoji);
+                                    }
+                                    ChatRowIntent::Reply(idx) => {
+                                        if let Some(msg) = state.chat.get(idx).cloned() {
+                                            set_reply_target(state, &msg, i18n);
+                                        }
+                                    }
+                                    ChatRowIntent::Pin(id) => {
+                                        state.chat_pinned_id = Some(id.clone());
+                                        state.push_action(UiAction::PinGroupChat { id });
+                                    }
+                                    ChatRowIntent::Recall(id) => {
+                                        emit_recall_message(state, &id);
+                                    }
+                                    ChatRowIntent::Vote { id, option_index } => {
+                                        emit_poll_vote(state, &id, option_index);
+                                    }
+                                    ChatRowIntent::TogglePollVoters(id) => {
+                                        if !state.chat_poll_show_voters.remove(&id) {
+                                            state.chat_poll_show_voters.insert(id);
+                                        }
+                                    }
+                                    ChatRowIntent::Rsvp { id, yes } => {
+                                        emit_remind_rsvp(state, &id, yes);
+                                    }
+                                    ChatRowIntent::PreviewPhoto { id, photo } => {
+                                        emit_preview_photo(state, &id, &photo);
+                                    }
+                                    ChatRowIntent::QuickChoice { session_id, choice } => {
+                                        if let Some(sid) = session_id {
+                                            state.push_action(UiAction::SendPrompt {
+                                                session_id: sid,
+                                                text: choice,
+                                            });
+                                        } else {
+                                            emit_send_to_target(state, &choice, None);
+                                        }
+                                    }
+                                    ChatRowIntent::LoopStop(sid) => {
+                                        state.push_action(UiAction::LoopStop { session_id: sid });
+                                    }
+                                    ChatRowIntent::DeniedRetry { id, retry } => {
+                                        state.push_action(UiAction::DecideDenied { id, retry });
+                                    }
+                                    ChatRowIntent::CiFix(id) => {
+                                        state.push_action(UiAction::CiFix { id });
+                                    }
+                                }
+                            }
+
+                            // 6. Typing indicator
+                            if !state.chat_typing.is_empty() {
+                                let who = if state.chat_typing.len() > 1 {
+                                    format!(
+                                        "{} +{}",
+                                        state.chat_typing[0],
+                                        state.chat_typing.len() - 1
+                                    )
+                                } else {
+                                    state.chat_typing[0].clone()
+                                };
+                                ui.label(
+                                    RichText::new(i18n.tr_vars("chat.typing", &[("name", &who)]))
+                                        .size(10.5)
+                                        .italics()
+                                        .color(ZALO_MUTED),
+                                );
+                            }
+
+                            // 7. Quick Commands bar + editor
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
+                                let cmds = state.chat_quick_cmds.clone();
+                                for cmd in cmds {
+                                    let pill = egui::Button::new(
+                                        RichText::new(&cmd.label).size(10.5).color(ZALO_BLUE),
+                                    )
+                                    .fill(ZALO_WHITE)
+                                    .stroke(Stroke::new(1.0_f32, ZALO_LINE))
+                                    .corner_radius(CornerRadius::same(10));
+                                    if ui.add(pill).on_hover_text(&cmd.text).clicked() {
+                                        state.chat_draft = cmd.text;
+                                    }
+                                }
+                                if ui
+                                    .selectable_label(state.chat_quick_edit_open, "⚙")
+                                    .on_hover_text(i18n.tr("chat.quick.add"))
+                                    .clicked()
+                                {
+                                    state.chat_quick_edit_open = !state.chat_quick_edit_open;
+                                }
+                            });
+                            if state.chat_quick_edit_open {
+                                egui::Frame::NONE
+                                    .fill(ZALO_WHITE)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(8, 5))
+                                    .stroke(Stroke::new(1.0_f32, ZALO_LINE))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut state.chat_quick_new_label,
+                                                )
+                                                .desired_width(86.0)
+                                                .hint_text("/cmd"),
+                                            );
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut state.chat_quick_new_text,
+                                                )
+                                                .desired_width((ui.available_width() - 48.0).max(80.0))
+                                                .hint_text("Prompt text"),
+                                            );
+                                            if ui.small_button("+").clicked() {
+                                                let lbl = state.chat_quick_new_label.trim().to_owned();
+                                                let txt = state.chat_quick_new_text.trim().to_owned();
+                                                if !lbl.is_empty() && !txt.is_empty() {
+                                                    state.chat_quick_cmds.push(QuickCmd {
+                                                        label: lbl,
+                                                        text: txt,
+                                                    });
+                                                    state.chat_quick_new_label.clear();
+                                                    state.chat_quick_new_text.clear();
                                                 }
                                             }
-                                            if ui.small_button(i18n.tr("chat.cancel")).clicked() {
-                                                state.chat_poll_open = false;
-                                            }
-                                        },
-                                    );
-                                });
-                            });
-                        ui.add_space(4.0);
-                    }
-
-                    // 10. Action toolbar & composer input
-                    ui.horizontal(|ui| {
-                        if ui
-                            .selectable_label(state.chat_sticker_open, "😊")
-                            .on_hover_text(i18n.tr("chat.stickerTab"))
-                            .clicked()
-                        {
-                            state.chat_sticker_open = !state.chat_sticker_open;
-                            state.chat_poll_open = false;
-                            state.chat_mention_open = false;
-                        }
-                        if ui
-                            .selectable_label(state.chat_poll_open, "📊")
-                            .on_hover_text(i18n.tr("chat.newPoll"))
-                            .clicked()
-                        {
-                            state.chat_poll_open = !state.chat_poll_open;
-                            state.chat_sticker_open = false;
-                            state.chat_mention_open = false;
-                        }
-                        if ui
-                            .selectable_label(state.chat_mention_open, "@")
-                            .on_hover_text(i18n.tr("chat.mention"))
-                            .clicked()
-                        {
-                            state.chat_mention_open = !state.chat_mention_open;
-                            state.chat_sticker_open = false;
-                            state.chat_poll_open = false;
-                        }
-                        if ui
-                            .small_button("📷")
-                            .on_hover_text(i18n.tr("chat.sendPhoto"))
-                            .clicked()
-                        {
-                            state.push_action(UiAction::SendGroupPhoto);
-                        }
-                    });
-                    ui.add_space(4.0);
-
-                    let placeholder = i18n.tr_vars(
-                        "chat.placeholderPc",
-                        &[("group", &i18n.tr("chat.group"))],
-                    );
-                    ui.horizontal(|ui| {
-                        let edit = ui.add(
-                            egui::TextEdit::singleline(&mut state.chat_draft)
-                                .desired_width((ui.available_width() - 74.0).max(120.0))
-                                .hint_text(placeholder),
-                        );
-                        let has_text = !state.chat_draft.trim().is_empty();
-                        let send_lbl = if has_text {
-                            i18n.tr("chat.sendPc")
-                        } else {
-                            "👍".to_owned()
-                        };
-                        let enter =
-                            edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let btn = egui::Button::new(
-                            heading_bold(send_lbl, 11.0).color(if has_text {
-                                Color32::from_rgb(0x2A, 0x13, 0x07)
-                            } else {
-                                INK
-                            }),
-                        )
-                        .fill(if has_text { ACCENT } else { CARD_2 })
-                        .corner_radius(CornerRadius::same(8));
-                        let clicked = ui
-                            .add(btn)
-                            .on_hover_text(if has_text {
-                                i18n.tr("chat.send")
-                            } else {
-                                i18n.tr("chat.like")
-                            })
-                            .clicked();
-                        if clicked || enter {
-                            if has_text {
-                                let text = std::mem::take(&mut state.chat_draft);
-                                emit_send_message(state, &text, None);
-                            } else if clicked {
-                                emit_send_message(state, "👍", None);
+                                        });
+                                    });
                             }
-                        }
-                    });
+                            ui.add_space(4.0);
+
+                            // 8. Reply-to banner
+                            if let Some(rep) = state.chat_reply_to.clone() {
+                                egui::Frame::NONE
+                                    .fill(ZALO_WHITE)
+                                    .corner_radius(CornerRadius::same(7))
+                                    .inner_margin(Margin::symmetric(8, 4))
+                                    .stroke(Stroke::new(1.0_f32, ZALO_BLUE))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                heading_bold(
+                                                    i18n.tr_vars(
+                                                        "chat.replyTo",
+                                                        &[("name", &rep.name)],
+                                                    ),
+                                                    10.5,
+                                                )
+                                                .color(ZALO_BLUE),
+                                            );
+                                            ui.label(
+                                                RichText::new(short_preview(&rep.text, 40))
+                                                    .size(10.5)
+                                                    .color(ZALO_MUTED),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui.small_button("×").clicked() {
+                                                        state.chat_reply_to = None;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                                ui.add_space(4.0);
+                            }
+
+                            // 9. Collapsible Painted Canvas Sticker / Emoji panel
+                            if state.chat_sticker_open {
+                                egui::Frame::NONE
+                                    .fill(ZALO_WHITE)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(8, 6))
+                                    .stroke(Stroke::new(1.0_f32, ZALO_LINE))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            if ui
+                                                .selectable_label(
+                                                    state.chat_sticker_tab == 0,
+                                                    i18n.tr("chat.stickerTab"),
+                                                )
+                                                .clicked()
+                                            {
+                                                state.chat_sticker_tab = 0;
+                                            }
+                                            if ui
+                                                .selectable_label(
+                                                    state.chat_sticker_tab == 1,
+                                                    i18n.tr("chat.emojiTab"),
+                                                )
+                                                .clicked()
+                                            {
+                                                state.chat_sticker_tab = 1;
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        if state.chat_sticker_tab == 0 {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                                                for i in 0..STICKER_EMOJI.len() {
+                                                    ui.push_id(i, |ui| {
+                                                        let cap = i18n.tr_pick("chat.stickers", i);
+                                                        if paint_canvas_sticker(ui, i, &cap, 88.0)
+                                                            .clicked()
+                                                        {
+                                                            emit_send_message(
+                                                                state,
+                                                                "",
+                                                                Some(i as u32),
+                                                            );
+                                                            state.chat_sticker_open = false;
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                        } else {
+                                            ui.horizontal_wrapped(|ui| {
+                                                for (i, emo) in QUICK_EMOJIS.iter().enumerate() {
+                                                    ui.push_id(i, |ui| {
+                                                        if ui.small_button(*emo).clicked() {
+                                                            state.chat_draft.push_str(emo);
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                        }
+                                    });
+                                ui.add_space(4.0);
+                            }
+
+                            // 10. Collapsible @Mention picker
+                            if state.chat_mention_open {
+                                egui::Frame::NONE
+                                    .fill(ZALO_WHITE)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(8, 6))
+                                    .stroke(Stroke::new(1.0_f32, ZALO_LINE))
+                                    .show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            let all_lbl = format!("@{}", i18n.tr("chat.everyone"));
+                                            if ui.small_button(&all_lbl).clicked() {
+                                                state.chat_draft.push_str(&all_lbl);
+                                                state.chat_draft.push(' ');
+                                                state.chat_mention_open = false;
+                                            }
+                                            let mut picked = None;
+                                            for (idx, sess) in state.sessions.iter().enumerate() {
+                                                ui.push_id(idx, |ui| {
+                                                    let tag = format!("@{}", sess.project);
+                                                    if ui.small_button(&tag).clicked() {
+                                                        picked = Some(tag);
+                                                    }
+                                                });
+                                            }
+                                            if let Some(tag) = picked {
+                                                state.chat_draft.push_str(&tag);
+                                                state.chat_draft.push(' ');
+                                                state.chat_mention_open = false;
+                                            }
+                                        });
+                                    });
+                                ui.add_space(4.0);
+                            }
+
+                            // 11. Collapsible Poll creation form
+                            if state.chat_poll_open {
+                                egui::Frame::NONE
+                                    .fill(ZALO_WHITE)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(8, 6))
+                                    .stroke(Stroke::new(1.0_f32, ZALO_LINE))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            heading_bold(i18n.tr("chat.newPoll"), 11.5)
+                                                .color(ZALO_BLUE),
+                                        );
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut state.chat_poll_q)
+                                                .desired_width(f32::INFINITY)
+                                                .hint_text(i18n.tr("chat.pollAsk")),
+                                        );
+                                        if state.chat_poll_opts.len() < 2 {
+                                            state.chat_poll_opts.resize(2, String::new());
+                                        }
+                                        for idx in 0..state.chat_poll_opts.len() {
+                                            ui.push_id(idx, |ui| {
+                                                ui.add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut state.chat_poll_opts[idx],
+                                                    )
+                                                    .desired_width(f32::INFINITY)
+                                                    .hint_text(format!("#{}", idx + 1)),
+                                                );
+                                            });
+                                        }
+                                        ui.horizontal(|ui| {
+                                            if state.chat_poll_opts.len() < 6
+                                                && ui.small_button(i18n.tr("chat.quick.add")).clicked()
+                                            {
+                                                state.chat_poll_opts.push(String::new());
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui.small_button(i18n.tr("chat.send")).clicked()
+                                                    {
+                                                        let q = state.chat_poll_q.clone();
+                                                        let opts = state.chat_poll_opts.clone();
+                                                        if emit_create_poll(state, &q, &opts) {
+                                                            state.chat_poll_q.clear();
+                                                            state.chat_poll_opts = vec![
+                                                                String::new(),
+                                                                String::new(),
+                                                            ];
+                                                            state.chat_poll_open = false;
+                                                        }
+                                                    }
+                                                    if ui
+                                                        .small_button(i18n.tr("chat.cancel"))
+                                                        .clicked()
+                                                    {
+                                                        state.chat_poll_open = false;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                                ui.add_space(4.0);
+                            }
+
+                            // 12. White Zalo Composer Card (Toolbar + Prompt Coach + Rewrite + Input)
+                            egui::Frame::NONE
+                                .fill(ZALO_WHITE)
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::symmetric(8, 6))
+                                .stroke(Stroke::new(1.0_f32, ZALO_LINE))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .selectable_label(state.chat_sticker_open, "😊")
+                                            .on_hover_text(i18n.tr("chat.stickerTab"))
+                                            .clicked()
+                                        {
+                                            state.chat_sticker_open = !state.chat_sticker_open;
+                                            state.chat_poll_open = false;
+                                            state.chat_mention_open = false;
+                                        }
+                                        if ui
+                                            .selectable_label(state.chat_poll_open, "📊")
+                                            .on_hover_text(i18n.tr("chat.newPoll"))
+                                            .clicked()
+                                        {
+                                            state.chat_poll_open = !state.chat_poll_open;
+                                            state.chat_sticker_open = false;
+                                            state.chat_mention_open = false;
+                                        }
+                                        if ui
+                                            .selectable_label(state.chat_mention_open, "@")
+                                            .on_hover_text(i18n.tr("chat.mention"))
+                                            .clicked()
+                                        {
+                                            state.chat_mention_open = !state.chat_mention_open;
+                                            state.chat_sticker_open = false;
+                                            state.chat_poll_open = false;
+                                        }
+                                        if ui
+                                            .small_button("📷")
+                                            .on_hover_text(i18n.tr("chat.sendPhoto"))
+                                            .clicked()
+                                        {
+                                            state.push_action(UiAction::SendGroupPhoto);
+                                        }
+                                        if !state.chat_draft.trim().is_empty()
+                                            && ui.small_button("✨ Rewrite").clicked()
+                                        {
+                                            state.chat_coach_prev_draft =
+                                                Some(state.chat_draft.clone());
+                                            state.push_action(UiAction::RewritePrompt {
+                                                text: state.chat_draft.clone(),
+                                                lang: i18n.lang.clone(),
+                                            });
+                                        }
+                                        if let Some(prev) = state.chat_coach_prev_draft.clone()
+                                            && ui.small_button("↩ Undo").clicked()
+                                        {
+                                            state.chat_draft = prev;
+                                            state.chat_coach_prev_draft = None;
+                                        }
+                                    });
+
+                                    if let Some(tip) = prompt_coach_tip(&state.chat_draft) {
+                                        ui.label(
+                                            RichText::new(format!("💡 {tip}"))
+                                                .size(10.0)
+                                                .color(ZALO_BLUE),
+                                        );
+                                    }
+
+                                    ui.add_space(3.0);
+                                    let placeholder = i18n.tr_vars(
+                                        "chat.placeholderPc",
+                                        &[("group", &i18n.tr("chat.group"))],
+                                    );
+                                    ui.horizontal(|ui| {
+                                        let edit = ui.add(
+                                            egui::TextEdit::singleline(&mut state.chat_draft)
+                                                .desired_width(
+                                                    (ui.available_width() - 74.0).max(120.0),
+                                                )
+                                                .hint_text(placeholder),
+                                        );
+                                        let has_text = !state.chat_draft.trim().is_empty();
+                                        let send_lbl = if has_text {
+                                            i18n.tr("chat.sendPc")
+                                        } else {
+                                            "👍".to_owned()
+                                        };
+                                        let enter = edit.lost_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                        let btn = egui::Button::new(
+                                            heading_bold(send_lbl, 11.0).color(if has_text {
+                                                Color32::WHITE
+                                            } else {
+                                                ZALO_BLUE
+                                            }),
+                                        )
+                                        .fill(if has_text { ZALO_BLUE } else { ZALO_SENT })
+                                        .corner_radius(CornerRadius::same(8));
+                                        let clicked = ui
+                                            .add(btn)
+                                            .on_hover_text(if has_text {
+                                                i18n.tr("chat.send")
+                                            } else {
+                                                i18n.tr("chat.like")
+                                            })
+                                            .clicked();
+                                        if clicked || enter {
+                                            if has_text {
+                                                let text = std::mem::take(&mut state.chat_draft);
+                                                emit_send_to_target(state, &text, None);
+                                            } else if clicked {
+                                                emit_send_to_target(state, "👍", None);
+                                            }
+                                        }
+                                    });
+                                });
+                        });
                 });
         });
 
+    // 13. Full-screen photo lightbox modal
+    if state.chat_lightbox_open
+        && let Some(tex) = ctx
+            .data(|d| d.get_temp::<CachedPreviewTexture>(preview_cache_id()))
+            .map(|c| c.handle)
+    {
+        egui::Area::new(egui::Id::new("station_chat_photo_lightbox"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                ui.painter()
+                    .rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(205));
+                let max_sz = vec2((screen.width() - 80.0).max(200.0), (screen.height() - 80.0).max(160.0));
+                egui::Window::new(i18n.tr("chat.photo"))
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+                    .show(ctx, |ui| {
+                        let tex_sz = tex.size_vec2();
+                        let scale = (max_sz.x / tex_sz.x.max(1.0))
+                            .min(max_sz.y / tex_sz.y.max(1.0))
+                            .min(1.0);
+                        ui.image((tex.id(), tex_sz * scale));
+                        if ui.button(i18n.tr("chat.close")).clicked() {
+                            state.chat_lightbox_open = false;
+                        }
+                    });
+            });
+    }
+
     if clear_preview || close_drawer {
+        state.chat_lightbox_open = false;
         clear_preview_cache(ctx, state);
     }
     if close_drawer {
@@ -1626,5 +2345,96 @@ mod tests {
             });
             assert_eq!(st.unread_chat, 0);
         }
+    }
+
+    #[test]
+    fn uses_light_zalo_palette_and_renders_quick_choice_buttons() {
+        assert_eq!(ZALO_GROUND, Color32::from_rgb(0xEB, 0xEC, 0xF0));
+        assert_eq!(ZALO_WHITE, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(ZALO_SENT, Color32::from_rgb(0xE5, 0xF1, 0xFF));
+        assert_eq!(ZALO_BLUE, Color32::from_rgb(0x00, 0x68, 0xFF));
+        assert_eq!(ZALO_INK, Color32::from_rgb(0x08, 0x1B, 0x3A));
+
+        let sample = "Which approach?\nA) Keep current schema\nB) Add indexed table";
+        let choices = extract_quick_choices(sample);
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].0, "A");
+        assert_eq!(choices[1].0, "B");
+
+        let tr = i18n("vi");
+        let ctx = setup_ctx();
+        let mut st = UiState::default();
+        st.active_drawer = ActiveDrawer::GroupChat;
+        st.chat.push(ChatMessage {
+            id: "m-choices".to_owned(),
+            from: "sess-1".to_owned(),
+            sender: "Claude".to_owned(),
+            role: "text".to_owned(),
+            text: sample.to_owned(),
+            ..Default::default()
+        });
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw.clone(), |c| {
+            draw_group_chat_drawer(c, &mut st, &tr);
+        });
+        let out = ctx.run(raw, |c| {
+            draw_group_chat_drawer(c, &mut st, &tr);
+        });
+        fn shape_has_fill(shape: &egui::Shape, target: Color32) -> bool {
+            match shape {
+                egui::Shape::Rect(r) => r.fill == target,
+                egui::Shape::Vec(v) => v.iter().any(|s| shape_has_fill(s, target)),
+                _ => false,
+            }
+        }
+        fn shape_has_text(shape: &egui::Shape, needle: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.text().contains(needle),
+                egui::Shape::Vec(v) => v.iter().any(|s| shape_has_text(s, needle)),
+                _ => false,
+            }
+        }
+        let has_zalo_ground = out
+            .shapes
+            .iter()
+            .any(|s| shape_has_fill(&s.shape, ZALO_GROUND));
+        assert!(has_zalo_ground, "GroupChat must paint Light Zalo #EBECF0 ground");
+        assert!(
+            out.shapes.iter().any(|s| shape_has_text(&s.shape, "A) Keep current schema")),
+            "GroupChat must render clickable A) quickChoice button"
+        );
+    }
+
+    #[test]
+    fn task_sheet_supports_all_4_agents_and_send_to_routes_session() {
+        let ids: Vec<&str> = TASK_SHEET_AGENTS.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, vec!["claude", "codex", "antigravity", "opencode"]);
+
+        let mut st = UiState::default();
+        st.chat_task_sheet.agent = "antigravity".to_owned();
+        st.chat_task_sheet.model = "gemini-3.1-pro".to_owned();
+        st.chat_task_sheet.dir = "D:\\mystation\\agents-station".to_owned();
+        st.chat_task_sheet.text = "Verify visual parity".to_owned();
+        st.chat_task_sheet.photos = vec!["p1".to_owned(), "p2".to_owned()];
+        assert!(emit_start_task_sheet(&mut st));
+        let acts = st.drain_actions();
+        assert!(matches!(
+            acts.as_slice(),
+            [UiAction::StartTaskSheet { agent, photos, .. }]
+                if agent == "antigravity" && photos.len() == 2
+        ));
+
+        // SendToTarget::Session routes directly to UiAction::SendPrompt
+        st.chat_send_to = SendToTarget::Session("sess-codex-2".to_owned());
+        assert!(emit_send_to_target(&mut st, "Run cargo test", None));
+        let acts2 = st.drain_actions();
+        assert!(matches!(
+            acts2.as_slice(),
+            [UiAction::SendPrompt { session_id, text }]
+                if session_id == "sess-codex-2" && text == "Run cargo test"
+        ));
     }
 }
