@@ -9,10 +9,10 @@ use std::time::Instant;
 pub const SAMPLE_RATE: u32 = 48_000;
 const MAX_MIXER_VOICES: usize = 16;
 
-pub const ALL_SFX_NAMES: [&str; 27] = [
+pub const ALL_SFX_NAMES: [&str; 29] = [
     "perm", "turn", "key", "print", "ding", "deploy", "alarm", "siren", "meow", "pop", "chat",
     "bloop", "brew", "rustle", "click", "pock", "shutter", "coin", "beep", "micro", "buzz",
-    "thunder", "bell", "water", "clap", "thud", "mixue",
+    "thunder", "bell", "water", "clap", "thud", "mixue", "whistle", "clink",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,9 +45,11 @@ pub enum SfxKind {
     Clap = 24,
     Thud = 25,
     Mixue = 26,
+    Whistle = 27,
+    Clink = 28,
 }
 
-pub const ALL_SFX_KINDS: [SfxKind; 27] = [
+pub const ALL_SFX_KINDS: [SfxKind; 29] = [
     SfxKind::Perm,
     SfxKind::Turn,
     SfxKind::Key,
@@ -75,6 +77,8 @@ pub const ALL_SFX_KINDS: [SfxKind; 27] = [
     SfxKind::Clap,
     SfxKind::Thud,
     SfxKind::Mixue,
+    SfxKind::Whistle,
+    SfxKind::Clink,
 ];
 
 impl SfxKind {
@@ -145,20 +149,20 @@ pub struct StereoBuffer {
     pub right: Vec<f32>,
 }
 
-static PREBAKED_PCM: OnceLock<[Box<[f32]>; 27]> = OnceLock::new();
-static PREBAKED_SFX: OnceLock<[Box<[u8]>; 27]> = OnceLock::new();
+static PREBAKED_PCM: OnceLock<[Box<[f32]>; 29]> = OnceLock::new();
+static PREBAKED_SFX: OnceLock<[Box<[u8]>; 29]> = OnceLock::new();
 
-fn prebaked_pcm_bank() -> &'static [Box<[f32]>; 27] {
+fn prebaked_pcm_bank() -> &'static [Box<[f32]>; 29] {
     PREBAKED_PCM.get_or_init(|| {
         std::array::from_fn(|idx| {
             synthesize_sfx_samples(ALL_SFX_NAMES[idx])
-                .expect("all 27 SFX names must synthesize")
+                .expect("all 29 SFX names must synthesize")
                 .into_boxed_slice()
         })
     })
 }
 
-fn prebaked_bank() -> &'static [Box<[u8]>; 27] {
+fn prebaked_bank() -> &'static [Box<[u8]>; 29] {
     PREBAKED_SFX.get_or_init(|| {
         std::array::from_fn(|idx| {
             encode_wav_pcm16(&prebaked_pcm_bank()[idx], SAMPLE_RATE).into_boxed_slice()
@@ -376,6 +380,36 @@ fn synthesize_sfx_samples(name: &str) -> Option<Vec<f32>> {
                 add_tone(&mut buf, hz * 2.0, at, d * 0.50, Wave::Sine, 0.05, None);
                 at += d;
             }
+        }
+        "whistle" => {
+            // CSGT traffic police pea-whistle: AM-modulated 2850 Hz sine trill + soft breath air
+            let dur = 0.42_f32;
+            let len = (dur * SAMPLE_RATE as f32).round() as usize;
+            if buf.len() < len {
+                buf.resize(len, 0.0);
+            }
+            let attack_n = (0.012 * SAMPLE_RATE as f32).round().max(1.0) as usize;
+            for i in 0..len {
+                let t = i as f32 / SAMPLE_RATE as f32;
+                let env = if i < attack_n {
+                    (i as f32 + 1.0) / attack_n as f32
+                } else {
+                    let decay_u = (i - attack_n) as f32 / (len - attack_n).max(1) as f32;
+                    (1.0 - decay_u * 0.65).max(0.001)
+                };
+                let trill = 0.68 + 0.32 * (TAU * 34.0 * t).sin();
+                let carrier = (TAU * (2850.0 + 45.0 * (TAU * 34.0 * t).sin()) * t).sin();
+                buf[i] += carrier * trill * env * 0.20;
+            }
+            add_noise(&mut buf, 0.0, 0.38, 0.04, 3400.0);
+        }
+        "clink" => {
+            // Quán nhậu dual beer-glass chime (2420 Hz + 3680 Hz with crisp decay)
+            add_tone(&mut buf, 2420.0, 0.0, 0.28, Wave::Sine, 0.20, None);
+            add_tone(&mut buf, 3680.0, 0.0, 0.22, Wave::Sine, 0.14, None);
+            add_tone(&mut buf, 5120.0, 0.0, 0.09, Wave::Triangle, 0.06, None);
+            add_tone(&mut buf, 2460.0, 0.11, 0.24, Wave::Sine, 0.12, None);
+            add_tone(&mut buf, 3720.0, 0.11, 0.18, Wave::Sine, 0.09, None);
         }
         _ => return None,
     }
@@ -1032,7 +1066,7 @@ mod tests {
 
     #[test]
     fn prebakes_all_27_valid_riff_wave_buffers_and_respects_mute_and_cooldown() {
-        assert_eq!(ALL_SFX_KINDS.len(), 27);
+        assert_eq!(ALL_SFX_KINDS.len(), 29);
         let mut eng = SfxEngine::new(true);
         for kind in ALL_SFX_KINDS {
             let wav = eng.prebaked_wav(kind);
