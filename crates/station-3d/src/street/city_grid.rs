@@ -8,7 +8,7 @@ use crate::quality::EffectiveQuality;
 use crate::street::{CityRng, GY, StreetMeshBuilder, linear_rgba};
 use bevy::prelude::*;
 use station_canvas2d::street_surfaces::{
-    SignalColor, draw_asphalt_tile, draw_facade_day_tile, draw_facade_night_atlas,
+    SignalColor, draw_asphalt_tile, draw_facade_day_tile_tinted, draw_facade_night_atlas,
     draw_generic_shop_strip, draw_lamp_pool_tex, draw_traffic_countdown_atlas,
 };
 use std::collections::HashSet;
@@ -88,6 +88,7 @@ pub struct CityGridData {
     pub pickle: Option<PickleSite>,
     pub signal_poles: Vec<SignalPole>,
     pub lamp_positions: Vec<[f32; 2]>,
+    pub utility_poles: Vec<[f32; 2]>,
 }
 
 /// Exact terrace + railing clearance rectangle `[x0, x1, z0, z1]` matching `rooms.rs:627-631`
@@ -124,6 +125,8 @@ pub struct CityNightSidewalk;
 pub struct CityNightLampBulb;
 #[derive(Component)]
 pub struct CityNightLampPool;
+#[derive(Component)]
+pub struct CityRoadLane;
 #[derive(Component)]
 pub struct RooftopBeacon {
     pub phase: f32,
@@ -236,12 +239,12 @@ fn find_pickle_site(sb: SuperBlock, parks: &[[f32; 4]]) -> Option<PickleSite> {
 
 struct LowerBlock {
     style: usize,
+    tint_idx: usize,
     x0: f32,
     x1: f32,
     z0: f32,
     z1: f32,
     h: f32,
-    tint: &'static str,
     off_u: f32,
     off_v: f32,
     notched: bool,
@@ -291,6 +294,23 @@ pub fn spawn_city_grid_with_quality(
     spec: &LayoutSpec,
     night: bool,
     quality: EffectiveQuality,
+) -> CityGridData {
+    spawn_city_grid_with_options(
+        commands, meshes, materials, images, ba, spec, night, quality, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_city_grid_with_options(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    ba: &mut BackdropAssets,
+    spec: &LayoutSpec,
+    night: bool,
+    quality: EffectiveQuality,
+    spawn_wires_now: bool,
 ) -> CityGridData {
     let mut rng = CityRng::new(2026_1026);
     let half = STREET_W * 0.5;
@@ -374,59 +394,57 @@ pub fn spawn_city_grid_with_quality(
         pickle.is_some_and(|p| x > p.x0 - m && x < p.x1 + m && z > p.z0 - m && z < p.z1 + m)
     };
 
-    // 4. Facade style materials (day tile + lazy night lit-window emissive atlas so daytime skips
-    // compiling the UV_1 + emissive_texture Vulkan PBR pipeline until night mode is enabled).
+    // 4. Facade style materials (4 styles × 4 wall tints = 16 untinted-window/frame tiles +
+    // 4 shared 32×64 night emissive window atlases so brick/concrete wall tints never muddy
+    // cream window frames `#E9E2D6` or sky-blue glass `#B2C9DA -> #3E5569`).
+    let facade_tints: [[&str; 4]; 4] = [
+        ["#86A9BC", "#6F92A8", "#93ADA9", "#647F96"],
+        ["#CFC8BC", "#BDB6AA", "#D8D1C3", "#ADA79B"],
+        ["#A4573F", "#904B39", "#B26549", "#7D4535"],
+        ["#DCD8D0", "#C3CACF", "#E4DED2", "#A3AEB6"],
+    ];
     let style_specs = [(0.30_f32, 0.45_f32), (0.88, 0.0), (0.92, 0.0), (0.70, 0.05)];
-    let mut style_mats = Vec::with_capacity(4);
-    let mut style_night_imgs = Vec::with_capacity(4);
+    let mut style_mats = Vec::with_capacity(16);
+    let mut style_night_imgs = Vec::with_capacity(16);
     for (idx, &(rough, metal)) in style_specs.iter().enumerate() {
-        let day_surf = if full_res {
-            draw_facade_day_tile(idx)
-        } else {
-            draw_facade_day_tile(idx).downsample_half()
-        };
         let night_surf = if full_res {
             draw_facade_night_atlas(idx)
         } else {
             draw_facade_night_atlas(idx).downsample_half()
         };
-        let day_img = ba.upload_repeating_image(images, day_surf);
         let night_img = ba.upload_repeating_image(images, night_surf);
         let em = if night { 0.9 } else { 0.0 };
-        let mat = ba.add_material(
-            materials,
-            StandardMaterial {
-                base_color: Color::WHITE,
-                base_color_texture: Some(day_img),
-                emissive: LinearRgba::new(em, em, em, 1.0),
-                emissive_texture: if night { Some(night_img.clone()) } else { None },
-                emissive_channel: if night {
-                    bevy::pbr::UvChannel::Uv1
-                } else {
-                    bevy::pbr::UvChannel::Uv0
+        for tint in facade_tints[idx] {
+            let day_surf = if full_res {
+                draw_facade_day_tile_tinted(idx, tint)
+            } else {
+                draw_facade_day_tile_tinted(idx, tint).downsample_half()
+            };
+            let day_img = ba.upload_repeating_image(images, day_surf);
+            let mat = ba.add_material(
+                materials,
+                StandardMaterial {
+                    base_color: Color::WHITE,
+                    base_color_texture: Some(day_img),
+                    emissive: LinearRgba::new(em, em, em, 1.0),
+                    emissive_texture: if night { Some(night_img.clone()) } else { None },
+                    emissive_channel: if night {
+                        bevy::pbr::UvChannel::Uv1
+                    } else {
+                        bevy::pbr::UvChannel::Uv0
+                    },
+                    perceptual_roughness: rough,
+                    metallic: metal,
+                    ..default()
                 },
-                perceptual_roughness: rough,
-                metallic: metal,
-                ..default()
-            },
-        );
-        style_mats.push(mat);
-        style_night_imgs.push(night_img);
+            );
+            style_mats.push(mat);
+            style_night_imgs.push(night_img.clone());
+        }
     }
 
-    let facade_tints: [&[&str]; 4] = [
-        &["#86A9BC", "#6F92A8", "#93ADA9", "#647F96"],
-        &["#CFC8BC", "#BDB6AA", "#D8D1C3", "#ADA79B"],
-        &["#A4573F", "#904B39", "#B26549", "#7D4535"],
-        &["#DCD8D0", "#C3CACF", "#E4DED2", "#A3AEB6"],
-    ];
-
-    let mut facade_builders = [
-        StreetMeshBuilder::default(),
-        StreetMeshBuilder::default(),
-        StreetMeshBuilder::default(),
-        StreetMeshBuilder::default(),
-    ];
+    let mut facade_builders: Vec<StreetMeshBuilder> =
+        (0..16).map(|_| StreetMeshBuilder::default()).collect();
     let mut roofs = StreetMeshBuilder::default();
     let mut clutter = StreetMeshBuilder::default();
     let mut greens = StreetMeshBuilder::default();
@@ -647,9 +665,9 @@ pub fn spawn_city_grid_with_quality(
                 } else {
                     *rng.pick(&[1usize, 2, 3, 1, 2])
                 };
-                let tint = *rng.pick(facade_tints[style]);
-                let off_u = rng.range_i32(0, 15) as f32;
-                let off_v = rng.range_i32(0, 31) as f32;
+                let tint_idx = (rng.next_f32() * 4.0).floor().min(3.0) as usize;
+                let off_u = rng.range_i32(0, 30) as f32;
+                let off_v = rng.range_i32(0, 63) as f32;
                 let n1 = if floors >= 8 && w.min(dep) > 5.5 {
                     ((floors as f32) * rng.range(0.4, 0.62)).round().max(3.0) as i32
                 } else {
@@ -658,12 +676,12 @@ pub fn spawn_city_grid_with_quality(
                 let bid = lowers.len();
                 lowers.push(LowerBlock {
                     style,
+                    tint_idx,
                     x0: a,
                     x1: b,
                     z0: c,
                     z1: d,
                     h: n1 as f32 * FLOOR_H,
-                    tint,
                     off_u,
                     off_v,
                     notched: false,
@@ -679,14 +697,14 @@ pub fn spawn_city_grid_with_quality(
                     td = dep * rng.range(0.55, 0.75);
                     tx = lx + rng.range(-1.0, 1.0) * (w - tw) * 0.5;
                     tz = lz + rng.range(-1.0, 1.0) * (dep - td) * 0.5;
-                    facade_builders[style].push_facade_box(
+                    facade_builders[style * 4 + tint_idx].push_facade_box(
                         tx,
                         tz,
                         tw,
                         td,
                         n1 as f32 * FLOOR_H,
                         (floors - n1) as f32 * FLOOR_H,
-                        tint,
+                        "#FFFFFF",
                         off_u,
                         off_v,
                         BAY_W,
@@ -759,14 +777,14 @@ pub fn spawn_city_grid_with_quality(
         let hw = SHOP_W * 0.5;
         let mut emit_piece = |a: f32, bb: f32, c: f32, dd: f32, y0: f32, h: f32| {
             if bb - a > 0.08 && dd - c > 0.08 && h > 0.08 {
-                facade_builders[b.style].push_facade_box(
+                facade_builders[b.style * 4 + b.tint_idx].push_facade_box(
                     (a + bb) * 0.5,
                     (c + dd) * 0.5,
                     bb - a,
                     dd - c,
                     y0,
                     h,
-                    b.tint,
+                    "#FFFFFF",
                     b.off_u,
                     b.off_v,
                     BAY_W,
@@ -799,14 +817,14 @@ pub fn spawn_city_grid_with_quality(
     // Emit un-notched lower blocks
     for b in &lowers {
         if !b.notched {
-            facade_builders[b.style].push_facade_box(
+            facade_builders[b.style * 4 + b.tint_idx].push_facade_box(
                 (b.x0 + b.x1) * 0.5,
                 (b.z0 + b.z1) * 0.5,
                 b.x1 - b.x0,
                 b.z1 - b.z0,
                 0.0,
                 b.h,
-                b.tint,
+                "#FFFFFF",
                 b.off_u,
                 b.off_v,
                 BAY_W,
@@ -923,7 +941,7 @@ pub fn spawn_city_grid_with_quality(
         let mut z = z_min;
         while z < z_max {
             if !sb.contains(x, z) {
-                lanes.push_box(Vec3::new(x, GY + 0.012, z), Vec3::new(0.12, 0.01, 1.4), "#9EA4AD");
+                lanes.push_box(Vec3::new(x, GY + 0.012, z), Vec3::new(0.12, 0.01, 1.4), "#A9ADB3");
             }
             z += 3.0;
         }
@@ -932,7 +950,7 @@ pub fn spawn_city_grid_with_quality(
         let mut x = x_min;
         while x < x_max {
             if !sb.contains(x, z) {
-                lanes.push_box(Vec3::new(x, GY + 0.012, z), Vec3::new(1.4, 0.01, 0.12), "#9EA4AD");
+                lanes.push_box(Vec3::new(x, GY + 0.012, z), Vec3::new(1.4, 0.01, 0.12), "#A9ADB3");
             }
             x += 3.0;
         }
@@ -957,14 +975,14 @@ pub fn spawn_city_grid_with_quality(
                         lanes.push_box(
                             Vec3::new(arm_x, GY + 0.015, jz + k as f32 * 0.72),
                             Vec3::new(1.6, 0.01, 0.34),
-                            "#E4E6E8",
+                            "#A9ADB3",
                         );
                     }
                     // Stop line
                     lanes.push_box(
                         Vec3::new(ix + s * (half + 2.65), GY + 0.015, jz + s * 1.1),
                         Vec3::new(0.22, 0.01, 1.9),
-                        "#F0F2F4",
+                        "#C9CDD2",
                     );
                 }
                 let arm_z = jz + s * (half + 1.3);
@@ -973,25 +991,27 @@ pub fn spawn_city_grid_with_quality(
                         lanes.push_box(
                             Vec3::new(ix + k as f32 * 0.72, GY + 0.015, arm_z),
                             Vec3::new(0.34, 0.01, 1.6),
-                            "#E4E6E8",
+                            "#A9ADB3",
                         );
                     }
                     lanes.push_box(
                         Vec3::new(ix - s * 1.1, GY + 0.015, jz + s * (half + 2.65)),
                         Vec3::new(1.9, 0.01, 0.22),
-                        "#F0F2F4",
+                        "#C9CDD2",
                     );
                 }
             }
-            // Signal poles on 2 opposite corners near the office (clean, readable, low entity count)
+            // Signal poles on all 4 corners near the office (`street-life.js:309-313`)
             if dist < 34.0 {
                 let corners = [
-                    (ix + half + 0.45, jz + half + 0.45, true, -1.0_f32, 0.0_f32),
-                    (ix - half - 0.45, jz - half - 0.45, false, 0.0_f32, 1.0_f32),
+                    (ix + half + 0.45, jz + half + 0.45, false, -1.0_f32, -1.0_f32),
+                    (ix - half - 0.45, jz - half - 0.45, false, 1.0_f32, 1.0_f32),
+                    (ix + half + 0.45, jz - half - 0.45, true, -1.0_f32, 1.0_f32),
+                    (ix - half - 0.45, jz + half + 0.45, true, 1.0_f32, -1.0_f32),
                 ];
                 for (px, pz, axis_x, fx, fz) in corners {
                     if !sb.contains(px, pz)
-                        && !rect_contains_padded(terrace_excl, px, pz, 0.0)
+                        && !rect_contains_padded(terrace_excl, px, pz, 0.6)
                         && !on_court(px, pz, 0.6)
                     {
                         signal_poles.push(SignalPole {
@@ -1059,134 +1079,6 @@ pub fn spawn_city_grid_with_quality(
             k += 1;
         }
     }
-    // 4.4 x 2.4 m warm ground light pools spilling out of shopfronts & generic stores
-    for sf in shop_fronts.iter().chain(plain_fronts.iter()) {
-        let (px, pz, pw, pd) = match sf.dir {
-            ShopDir::PosX => (sf.x + 1.25, sf.z, 2.4, 4.4),
-            ShopDir::PosZ => (sf.x, sf.z + 1.25, 4.4, 2.4),
-        };
-        if !rect_contains_padded(terrace_excl, px, pz, 0.0) && !on_court(px, pz, 0.3) {
-            pool_geo.push_flat(Vec3::new(px, GY + 0.145, pz), pw, pd, "#FFFFFF");
-        }
-    }
-
-    // 9. Concrete utility poles, cross-arms, insulators, transformer box & sagging cables (`street-wires.js`)
-    let mut wires = StreetMeshBuilder::default();
-    let mut wrng = CityRng::new(7);
-    let pole_h = 6.4;
-    let d_pole = half + 0.32;
-    let mut has_transformer = false;
-    for axis_z in [true, false] {
-        let (lines, cross) = if axis_z { (&xs, &zs) } else { (&zs, &xs) };
-        let across = if axis_z { Vec2::new(1.0, 0.0) } else { Vec2::new(0.0, 1.0) };
-        for &v in lines {
-            let c_coord = if axis_z { office_mid.x } else { office_mid.y };
-            if (v - c_coord).abs() > 38.0 {
-                continue;
-            }
-            let mid_along = if axis_z { office_mid.y } else { office_mid.x };
-            let plus_inside_sb = if axis_z {
-                v + d_pole > sb.x0 && v + d_pole < sb.x1
-            } else {
-                v + d_pole > sb.z0 && v + d_pole < sb.z1
-            };
-            let side = if plus_inside_sb { -1.0_f32 } else { 1.0_f32 };
-            let w = v + side * d_pole;
-            let mut poles: Vec<(f32, f32, f32)> = Vec::new();
-            for k in 0..cross.len() - 1 {
-                for a in [cross[k] + 4.7, cross[k + 1] - 4.7] {
-                    if (a - mid_along).abs() > 38.0 {
-                        continue;
-                    }
-                    let (px, pz) = if axis_z { (w, a) } else { (a, w) };
-                    let (sx, sz) = if axis_z { (v, a) } else { (a, v) };
-                    if sb.contains(px, pz)
-                        || sb.contains(sx, sz)
-                        || rect_contains_padded(terrace_excl, px, pz, 0.0)
-                        || on_court(px, pz, 0.8)
-                    {
-                        continue;
-                    }
-                    poles.push((px, pz, a));
-                }
-            }
-            for &(px, pz, _) in &poles {
-                wires.push_cyl_rot(
-                    Vec3::new(px, GY + 0.12 + pole_h * 0.5, pz),
-                    0.075,
-                    0.12,
-                    pole_h,
-                    4,
-                    Quat::from_rotation_y(FRAC_PI_4),
-                    "#9A9C9A",
-                );
-                wires.push_box(
-                    Vec3::new(px - across.x * side * 0.25, GY + 0.12 + pole_h - 0.5, pz - across.y * side * 0.25),
-                    Vec3::new(if across.x != 0.0 { 1.0 } else { 0.08 }, 0.08, if across.y != 0.0 { 1.0 } else { 0.08 }),
-                    "#8A8C8A",
-                );
-                for o in [-0.5_f32, -0.15, 0.2] {
-                    wires.push_box(
-                        Vec3::new(px + across.x * side * o, GY + 0.12 + pole_h - 0.38, pz + across.y * side * o),
-                        Vec3::new(0.06, 0.12, 0.06),
-                        "#E8E4DA",
-                    );
-                }
-                // Spare coiled cable loop hanging on pole
-                if wrng.next_f32() < 0.45 {
-                    let cy = GY + 0.12 + pole_h - 1.35;
-                    let cx = px + across.x * side * 0.14;
-                    let cz = pz + across.y * side * 0.14;
-                    let r_coil = 0.22;
-                    for s in 0..8 {
-                        let a0 = (s as f32 / 8.0) * PI * 2.0;
-                        let a1 = ((s + 1) as f32 / 8.0) * PI * 2.0;
-                        let p0 = Vec3::new(cx + across.y * a0.cos() * r_coil, cy + a0.sin() * r_coil, cz + across.x * a0.cos() * r_coil);
-                        let p1 = Vec3::new(cx + across.y * a1.cos() * r_coil, cy + a1.sin() * r_coil, cz + across.x * a1.cos() * r_coil);
-                        wires.push_bar(p0, p1, 0.022, 4, "#1A1C20");
-                    }
-                }
-                // Pole-mounted transformer + meter box near the office
-                if !has_transformer && (px - office_mid.x).hypot(pz - office_mid.y) < 24.0 {
-                    has_transformer = true;
-                    let tx = px - across.x * side * 0.25;
-                    let tz = pz - across.y * side * 0.25;
-                    wires.push_box(Vec3::new(tx, GY + 0.12 + pole_h - 1.9, tz), Vec3::new(0.42, 0.62, 0.32), "#7D8A86");
-                    wires.push_box(Vec3::new(tx, GY + 0.12 + pole_h - 1.56, tz), Vec3::new(0.46, 0.06, 0.36), "#5E6670");
-                    wires.push_box(Vec3::new(tx + across.y * 0.17, GY + 1.72, tz + across.x * 0.17), Vec3::new(0.3, 0.42, 0.04), "#B9BDB8");
-                }
-            }
-            poles.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
-            for k in 1..poles.len() {
-                let (ax, az, aa) = poles[k - 1];
-                let (bx, bz, ba_a) = poles[k];
-                let span = ba_a - aa;
-                if span > 16.0 {
-                    continue;
-                }
-                let cables = if wrng.next_f32() < 0.5 { 5 } else { 4 };
-                for c in 0..cables {
-                    let off = (c as f32 - (cables - 1) as f32 * 0.5) * 0.09;
-                    let h0 = pole_h - 0.42 - (c % 3) as f32 * 0.13;
-                    let sag = 0.30 + wrng.next_f32() * 0.35 + span * 0.02;
-                    let segs = 6;
-                    let mut prev: Option<Vec3> = None;
-                    for s in 0..=segs {
-                        let u = s as f32 / segs as f32;
-                        let p = Vec3::new(
-                            ax + (bx - ax) * u + across.x * off,
-                            GY + 0.12 + h0 - 4.0 * sag * u * (1.0 - u),
-                            az + (bz - az) * u + across.y * off,
-                        );
-                        if let Some(p0) = prev {
-                            wires.push_bar(p0, p, 0.018, 4, "#1A1C20");
-                        }
-                        prev = Some(p);
-                    }
-                }
-            }
-        }
-    }
 
     // 10. Spawn merged static meshes into BackdropAssets
     for ((builder, mat), night_img) in facade_builders
@@ -1235,9 +1127,11 @@ pub fn spawn_city_grid_with_quality(
             .insert((CityNightSidewalk, bevy::pbr::NotShadowCaster));
     }
 
-    let lane_mat = ba.mat_unlit(materials, "#FFFFFF");
+    let lane_mat = ba.mat(materials, "#FFFFFF", 0.90, 0.0);
     if let Some(e) = lanes.spawn(commands, meshes, ba, lane_mat) {
-        commands.entity(e).insert(bevy::pbr::NotShadowCaster);
+        commands
+            .entity(e)
+            .insert((CityRoadLane, bevy::pbr::NotShadowCaster));
     }
 
     let shop_strip_img = ba.upload_image(images, draw_generic_shop_strip());
@@ -1305,11 +1199,6 @@ pub fn spawn_city_grid_with_quality(
             bevy::pbr::NotShadowCaster,
             if night { Visibility::Inherited } else { Visibility::Hidden },
         ));
-    }
-
-    let vmat_wires = ba.mat(materials, "#FFFFFF", 0.85, 0.0);
-    if let Some(e) = wires.spawn(commands, meshes, ba, vmat_wires) {
-        commands.entity(e).insert(bevy::pbr::NotShadowCaster);
     }
 
     // 11. Spawn rooftop aviation beacons (pulsing red dots)
@@ -1406,7 +1295,7 @@ pub fn spawn_city_grid_with_quality(
     // Reserve office_mid helper usage for clarity
     let _ = (FRAC_PI_2, linear_rgba("#FFFFFF"));
 
-    CityGridData {
+    let mut grid = CityGridData {
         layout: spec.layout,
         terrace_excl,
         xs,
@@ -1422,7 +1311,216 @@ pub fn spawn_city_grid_with_quality(
         pickle,
         signal_poles,
         lamp_positions,
+        utility_poles: Vec::new(),
+    };
+    if spawn_wires_now {
+        grid.utility_poles = spawn_street_wires(commands, meshes, materials, ba, &grid, &[]);
     }
+    grid
+}
+
+/// Spawns concrete utility poles, cross-arms, insulators, transformer box, and sagging cables
+/// (`street-wires.js`), enforcing Oracle `lampAt` and `avoid` (`SpotFinder.taken`) exclusion radii.
+pub fn spawn_street_wires(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    ba: &mut BackdropAssets,
+    grid: &CityGridData,
+    avoid: &[[f32; 3]],
+) -> Vec<[f32; 2]> {
+    let mut wires = StreetMeshBuilder::default();
+    let mut utility_poles: Vec<[f32; 2]> = Vec::new();
+    let mut wrng = CityRng::new(7);
+    let pole_h = 6.4;
+    let half = STREET_W * 0.5;
+    let d_pole = half + 0.30;
+    let z_min = grid.zs[0] - 6.0;
+    let x_min = grid.xs[0] - 6.0;
+    let lamp_at = |along: f32, axis_z: bool| -> f32 {
+        let o = if axis_z { z_min } else { x_min };
+        let k = ((along - o - 4.0) / 9.0).round() as i32;
+        if (o + 4.0 + 9.0 * k as f32 - along).abs() < 0.9 {
+            if k.rem_euclid(2) == 1 { -1.0 } else { 1.0 }
+        } else {
+            0.0
+        }
+    };
+    let on_court = |x: f32, z: f32, m: f32| {
+        grid.pickle
+            .is_some_and(|p| x > p.x0 - m && x < p.x1 + m && z > p.z0 - m && z < p.z1 + m)
+    };
+    let mut has_transformer = false;
+    for axis_z in [true, false] {
+        let (lines, cross) = if axis_z {
+            (&grid.xs, &grid.zs)
+        } else {
+            (&grid.zs, &grid.xs)
+        };
+        let across = if axis_z {
+            Vec2::new(1.0, 0.0)
+        } else {
+            Vec2::new(0.0, 1.0)
+        };
+        for &v in lines {
+            let c_coord = if axis_z {
+                grid.office_mid.x
+            } else {
+                grid.office_mid.y
+            };
+            if (v - c_coord).abs() > 40.0 {
+                continue;
+            }
+            let mid_along = if axis_z {
+                grid.office_mid.y
+            } else {
+                grid.office_mid.x
+            };
+            let plus_inside_sb = if axis_z {
+                v + d_pole > grid.sb.x0 && v + d_pole < grid.sb.x1
+            } else {
+                v + d_pole > grid.sb.z0 && v + d_pole < grid.sb.z1
+            };
+            let side = if plus_inside_sb { -1.0_f32 } else { 1.0_f32 };
+            let w = v + side * d_pole;
+            let mut poles: Vec<(f32, f32, f32)> = Vec::new();
+            for k in 0..cross.len().saturating_sub(1) {
+                for a in [cross[k] + 4.7, cross[k + 1] - 4.7] {
+                    if (a - mid_along).abs() > 40.0 {
+                        continue;
+                    }
+                    let (px, pz) = if axis_z { (w, a) } else { (a, w) };
+                    let (sx, sz) = if axis_z { (v, a) } else { (a, v) };
+                    if grid.sb.contains(px, pz)
+                        || grid.sb.contains(sx, sz)
+                        || rect_contains_padded(grid.terrace_excl, px, pz, 0.0)
+                        || on_court(px, pz, 0.8)
+                    {
+                        continue;
+                    }
+                    if (lamp_at(a, axis_z) - side).abs() < 0.1 {
+                        continue;
+                    }
+                    if avoid.iter().any(|&[ax, az, ar]| (ax - px).hypot(az - pz) < ar) {
+                        continue;
+                    }
+                    poles.push((px, pz, a));
+                    utility_poles.push([px, pz]);
+                }
+            }
+            for &(px, pz, _) in &poles {
+                wires.push_cyl_rot(
+                    Vec3::new(px, GY + 0.12 + pole_h * 0.5, pz),
+                    0.075,
+                    0.12,
+                    pole_h,
+                    4,
+                    Quat::from_rotation_y(FRAC_PI_4),
+                    "#9A9C9A",
+                );
+                wires.push_box(
+                    Vec3::new(
+                        px - across.x * side * 0.25,
+                        GY + 0.12 + pole_h - 0.5,
+                        pz - across.y * side * 0.25,
+                    ),
+                    Vec3::new(
+                        if across.x != 0.0 { 1.0 } else { 0.08 },
+                        0.08,
+                        if across.y != 0.0 { 1.0 } else { 0.08 },
+                    ),
+                    "#8A8C8A",
+                );
+                for o in [-0.5_f32, -0.15, 0.2] {
+                    wires.push_box(
+                        Vec3::new(
+                            px + across.x * side * o,
+                            GY + 0.12 + pole_h - 0.38,
+                            pz + across.y * side * o,
+                        ),
+                        Vec3::new(0.06, 0.12, 0.06),
+                        "#E8E4DA",
+                    );
+                }
+                if wrng.next_f32() < 0.45 {
+                    let cy = GY + 0.12 + pole_h - 1.35;
+                    let cx = px + across.x * side * 0.14;
+                    let cz = pz + across.y * side * 0.14;
+                    let r_coil = 0.22;
+                    for s in 0..8 {
+                        let a0 = (s as f32 / 8.0) * PI * 2.0;
+                        let a1 = ((s + 1) as f32 / 8.0) * PI * 2.0;
+                        let p0 = Vec3::new(
+                            cx + across.y * a0.cos() * r_coil,
+                            cy + a0.sin() * r_coil,
+                            cz + across.x * a0.cos() * r_coil,
+                        );
+                        let p1 = Vec3::new(
+                            cx + across.y * a1.cos() * r_coil,
+                            cy + a1.sin() * r_coil,
+                            cz + across.x * a1.cos() * r_coil,
+                        );
+                        wires.push_bar(p0, p1, 0.022, 4, "#1A1C20");
+                    }
+                }
+                if !has_transformer && (px - grid.office_mid.x).hypot(pz - grid.office_mid.y) < 24.0 {
+                    has_transformer = true;
+                    let tx = px - across.x * side * 0.25;
+                    let tz = pz - across.y * side * 0.25;
+                    wires.push_box(
+                        Vec3::new(tx, GY + 0.12 + pole_h - 1.9, tz),
+                        Vec3::new(0.42, 0.62, 0.32),
+                        "#7D8A86",
+                    );
+                    wires.push_box(
+                        Vec3::new(tx, GY + 0.12 + pole_h - 1.56, tz),
+                        Vec3::new(0.46, 0.06, 0.36),
+                        "#5E6670",
+                    );
+                    wires.push_box(
+                        Vec3::new(tx + across.y * 0.17, GY + 1.72, tz + across.x * 0.17),
+                        Vec3::new(0.3, 0.42, 0.04),
+                        "#B9BDB8",
+                    );
+                }
+            }
+            poles.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+            for k in 1..poles.len() {
+                let (ax, az, aa) = poles[k - 1];
+                let (bx, bz, ba_a) = poles[k];
+                let span = ba_a - aa;
+                if span > 16.0 {
+                    continue;
+                }
+                let cables = if wrng.next_f32() < 0.5 { 5 } else { 4 };
+                for c in 0..cables {
+                    let off = (c as f32 - (cables - 1) as f32 * 0.5) * 0.09;
+                    let h0 = pole_h - 0.42 - (c % 3) as f32 * 0.13;
+                    let sag = 0.30 + wrng.next_f32() * 0.35 + span * 0.02;
+                    let segs = 6;
+                    let mut prev: Option<Vec3> = None;
+                    for s in 0..=segs {
+                        let u = s as f32 / segs as f32;
+                        let p = Vec3::new(
+                            ax + (bx - ax) * u + across.x * off,
+                            GY + 0.12 + h0 - 4.0 * sag * u * (1.0 - u),
+                            az + (bz - az) * u + across.y * off,
+                        );
+                        if let Some(p0) = prev {
+                            wires.push_bar(p0, p, 0.018, 4, "#1A1C20");
+                        }
+                        prev = Some(p);
+                    }
+                }
+            }
+        }
+    }
+
+    let vmat_wires = ba.mat(materials, "#FFFFFF", 0.85, 0.0);
+    if let Some(e) = wires.spawn(commands, meshes, ba, vmat_wires) {
+        commands.entity(e).insert(bevy::pbr::NotShadowCaster);
+    }
+    utility_poles
 }
 
 #[cfg(test)]
@@ -1485,5 +1583,176 @@ mod tests {
         assert_eq!(city_block_range(EffectiveQuality::High).count().pow(2), 100);
         assert_eq!(city_block_range(EffectiveQuality::Medium).count().pow(2), 100);
         assert_eq!(city_block_range(EffectiveQuality::Low).count().pow(2), 36);
+    }
+
+    #[test]
+    fn utility_poles_skip_lamp_and_avoid_positions() {
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(BackdropAssets::default());
+
+        let grid = world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut ba: Mut<BackdropAssets>| {
+                        let mut cmds = world.commands();
+                        spawn_city_grid(&mut cmds, &mut meshes, &mut mats, &mut imgs, &mut ba, &spec, false)
+                    })
+                })
+            })
+        });
+        world.flush();
+
+        assert!(!grid.utility_poles.is_empty(), "expected utility poles near office");
+        for &[px, pz] in &grid.utility_poles {
+            for &[lx, lz] in &grid.lamp_positions {
+                let d = (px - lx).hypot(pz - lz);
+                assert!(
+                    d >= 0.85,
+                    "utility pole at ({px:.2}, {pz:.2}) collides with streetlamp at ({lx:.2}, {lz:.2}) (d={d:.2})"
+                );
+            }
+        }
+        // Verify `avoid` exclusion removes any pole inside its radius
+        let target = grid.utility_poles[0];
+        let culled = world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut ba: Mut<BackdropAssets>| {
+                    let mut cmds = world.commands();
+                    spawn_street_wires(&mut cmds, &mut meshes, &mut mats, &mut ba, &grid, &[[target[0], target[1], 2.0]])
+                })
+            })
+        });
+        world.flush();
+        assert!(
+            culled.iter().all(|&[x, z]| (x - target[0]).hypot(z - target[1]) >= 2.0),
+            "spawn_street_wires must cull poles inside avoid exclusion radius"
+        );
+    }
+
+    #[test]
+    fn night_shop_pools_only_spawn_on_walkin_shops_and_hide_when_closed() {
+        use crate::street::shops_walkin::{CityNightShopPool, spawn_walkin_shops_with_quality};
+        use station_canvas2d::vn_shop_brands::VnShopBrand;
+        use station_canvas2d::{BrandRegistry, FontEngine};
+        use std::path::PathBuf;
+
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+        let mut fonts = FontEngine::from_assets_dir(&assets_dir);
+        let mut brands = BrandRegistry::new(assets_dir);
+
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(BackdropAssets::default());
+
+        let grid = world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut ba: Mut<BackdropAssets>| {
+                        let mut cmds = world.commands();
+                        let g = spawn_city_grid(&mut cmds, &mut meshes, &mut mats, &mut imgs, &mut ba, &spec, true);
+                        spawn_walkin_shops_with_quality(
+                            &mut cmds,
+                            &mut meshes,
+                            &mut mats,
+                            &mut imgs,
+                            &mut ba,
+                            &mut brands,
+                            &mut fonts,
+                            &g.shop_fronts,
+                            "hcm",
+                            true,
+                            EffectiveQuality::Medium,
+                            0.0,
+                        );
+                        g
+                    })
+                })
+            })
+        });
+        world.flush();
+
+        let pool_mesh_handle = world
+            .query_filtered::<&Mesh3d, With<CityNightLampPool>>()
+            .single(&world)
+            .expect("CityNightLampPool must exist")
+            .0
+            .clone();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let pool_mesh = meshes.get(&pool_mesh_handle).expect("pool mesh exists");
+        let quad_count = pool_mesh.count_vertices() / 4;
+        assert_eq!(
+            quad_count,
+            grid.lamp_positions.len(),
+            "CityNightLampPool must only hold streetlamp pools (not plain_fronts or walk-in shop pools)"
+        );
+
+        let shop_pools: Vec<(VnShopBrand, Visibility)> = world
+            .query::<(&CityNightShopPool, &Visibility)>()
+            .iter(&world)
+            .map(|(p, v)| (p.brand, *v))
+            .collect();
+        assert_eq!(
+            shop_pools.len(),
+            10,
+            "CityNightShopPool must spawn ONLY on the 10 walk-in shops"
+        );
+        assert!(
+            shop_pools.iter().any(|(b, v)| b.is_24h() && *v == Visibility::Inherited),
+            "24h open walk-in shop must display its night light pool at 23:30"
+        );
+        assert!(
+            shop_pools.iter().all(|(b, v)| b.is_24h() || *v == Visibility::Hidden),
+            "closed non-24h walk-in shops must hide their night light pool when shutter closes"
+        );
+    }
+
+    #[test]
+    fn road_lanes_are_pbr_not_unlit_and_intersections_have_4_signals() {
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(BackdropAssets::default());
+
+        let grid = world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut ba: Mut<BackdropAssets>| {
+                        let mut cmds = world.commands();
+                        spawn_city_grid(&mut cmds, &mut meshes, &mut mats, &mut imgs, &mut ba, &spec, false)
+                    })
+                })
+            })
+        });
+        world.flush();
+
+        let mut per_junction: std::collections::HashMap<(usize, usize), usize> =
+            std::collections::HashMap::new();
+        for p in &grid.signal_poles {
+            *per_junction.entry((p.i, p.j)).or_insert(0) += 1;
+        }
+        let max_per_junction = per_junction.values().copied().max().unwrap_or(0);
+        assert_eq!(
+            max_per_junction, 4,
+            "unobstructed intersections must have 4 corner traffic signal poles, got max {max_per_junction}"
+        );
+
+        let mats = world.resource::<Assets<StandardMaterial>>();
+        let unlit_white_non_pool = mats
+            .iter()
+            .filter(|(_, m)| m.unlit && m.base_color_texture.is_none() && m.base_color == Color::WHITE)
+            .count();
+        assert_eq!(
+            unlit_white_non_pool, 0,
+            "road lane markings must use PBR StandardMaterial (not unlit white)"
+        );
     }
 }
