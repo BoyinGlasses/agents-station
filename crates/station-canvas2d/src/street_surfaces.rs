@@ -457,11 +457,20 @@ pub fn sample_window_pane_luma(surf: &RgbaSurface) -> f32 {
     if count == 0 { 0.0 } else { (sum / count as f64) as f32 }
 }
 
-/// Exact Oracle `city.js:41-60` 64×64 one-floor, one-bay daytime facade module.
-pub fn draw_facade_day_tile(style: usize) -> RgbaSurface {
+/// Exact Oracle `city.js:41-60` 64×64 one-floor, one-bay daytime facade module with untinted
+/// cream/white window frames and sky-blue glass painted on top of the wall tint.
+pub fn draw_facade_day_tile_tinted(style: usize, wall_tint_hex: &str) -> RgbaSurface {
     let st = &FACADE_STYLES[style % FACADE_STYLES.len()];
     let mut c = Canvas2d::new(64, 64);
-    c.fill(hex(st.wall));
+    let base_wall = hex(st.wall);
+    let tint = hex(wall_tint_hex);
+    let tinted_wall = [
+        ((base_wall[0] as u16 * tint[0] as u16) / 255) as u8,
+        ((base_wall[1] as u16 * tint[1] as u16) / 255) as u8,
+        ((base_wall[2] as u16 * tint[2] as u16) / 255) as u8,
+        255,
+    ];
+    c.fill(tinted_wall);
     let [x0, y0, x1, y1] = st.win;
     let fx = |f: f32| f * 64.0;
     let fy = |f: f32| (1.0 - f) * 64.0;
@@ -514,30 +523,30 @@ pub fn draw_facade_day_tile(style: usize) -> RgbaSurface {
     c.into_surface()
 }
 
-/// Full-res `city.js:62-80` 512×1024 (16×32 bay, 32×32px cell) night-lit building window emissive atlas
-/// reserving cell `(col=0, r=31)` pure black (`#000000`) so roof-cap `cap_uv1` never glows at night.
+/// Exact Oracle `city.js:41-60` 64×64 one-floor, one-bay daytime facade module.
+pub fn draw_facade_day_tile(style: usize) -> RgbaSurface {
+    draw_facade_day_tile_tinted(style, "#FFFFFF")
+}
+
+/// Full-res `city.js:62-80` 512×1024 (32×64 bay, 16×16px cell) night-lit building window emissive atlas
+/// reserving column `col = 31` pure black (`#000000`) so roof-cap `cap_uv1 = (31.02/32, 0.02/64)` never glows.
 pub fn draw_facade_night_atlas(style: usize) -> RgbaSurface {
     let st = &FACADE_STYLES[style % FACADE_STYLES.len()];
     let mut c = Canvas2d::new(512, 1024);
     c.fill(hex("#000000"));
     let [x0, y0, x1, y1] = st.win;
     let mut seed = 91_731u32.wrapping_add((style as u32).wrapping_mul(17_389));
-    for r in 0..32u32 {
+    for r in 0..64u32 {
         let kind = lcg_next(&mut seed);
-        let p = if kind < 0.55 {
-            0.08
-        } else if kind < 0.86 {
-            0.26
+        let p = if kind < 0.60 {
+            0.05
+        } else if kind < 0.88 {
+            0.22
         } else {
             0.55
         };
         let mut run = 0u32;
-        for col in 0..16u32 {
-            // Reserved roof-cap UV_1 anchor cell (`0.02/16, 0.02/32`) must stay unlit black
-            if col == 0 && r == 31 {
-                run = 0;
-                continue;
-            }
+        for col in 0..31u32 {
             let mut on = lcg_next(&mut seed) < p;
             if st.strips {
                 if run > 0 {
@@ -561,9 +570,9 @@ pub fn draw_facade_night_atlas(style: usize) -> RgbaSurface {
                 hex("#7FA8FF")
             };
             let alpha = if k >= 0.95 {
-                0.45
+                0.40
             } else {
-                0.40 + lcg_next(&mut seed) * 0.50
+                0.35 + lcg_next(&mut seed) * 0.50
             };
             let lit = [
                 (base[0] as f32 * alpha) as u8,
@@ -571,13 +580,13 @@ pub fn draw_facade_night_atlas(style: usize) -> RgbaSurface {
                 (base[2] as f32 * alpha) as u8,
                 255,
             ];
-            let cx = (col * 32) as f32;
-            let cy = ((31 - r) * 32) as f32;
+            let cx = (col * 16) as f32;
+            let cy = ((63 - r) * 16) as f32;
             c.fill_rect(
-                cx + x0 * 32.0,
-                cy + (1.0 - y1) * 32.0,
-                (x1 - x0) * 32.0,
-                (y1 - y0) * 32.0,
+                cx + x0 * 16.0,
+                cy + (1.0 - y1) * 16.0,
+                (x1 - x0) * 16.0,
+                (y1 - y0) * 16.0,
                 lit,
             );
         }
@@ -612,7 +621,7 @@ pub fn draw_generic_shop_strip() -> RgbaSurface {
     c.into_surface()
 }
 
-/// Soft warm amber 64×64 radial streetlamp ground pool texture (`city.js:305`).
+/// Soft warm amber 64×64 radial streetlamp ground pool texture (`city.js:305`, max alpha `0.34`).
 pub fn draw_lamp_pool_tex() -> RgbaSurface {
     let mut rgba = vec![0u8; 64 * 64 * 4];
     for y in 0..64 {
@@ -620,12 +629,28 @@ pub fn draw_lamp_pool_tex() -> RgbaSurface {
             let dx = (x as f32 + 0.5 - 32.0) / 31.5;
             let dy = (y as f32 + 0.5 - 32.0) / 31.5;
             let r = (dx * dx + dy * dy).sqrt().min(1.0);
-            let falloff = (1.0 - r).powf(2.2);
+            let (rr, gg, bb, a) = if r < 0.45 {
+                let t = r / 0.45;
+                (
+                    255.0_f32,
+                    196.0 + (170.0 - 196.0) * t,
+                    120.0 + (90.0 - 120.0) * t,
+                    0.34 + (0.12 - 0.34) * t,
+                )
+            } else {
+                let t = (r - 0.45) / 0.55;
+                (
+                    255.0_f32,
+                    170.0 + (160.0 - 170.0) * t,
+                    90.0 + (80.0 - 90.0) * t,
+                    0.12 * (1.0 - t),
+                )
+            };
             let idx = (y * 64 + x) * 4;
-            rgba[idx] = 255;
-            rgba[idx + 1] = 190;
-            rgba[idx + 2] = 110;
-            rgba[idx + 3] = (falloff * 115.0).round() as u8;
+            rgba[idx] = rr.round() as u8;
+            rgba[idx + 1] = gg.round() as u8;
+            rgba[idx + 2] = bb.round() as u8;
+            rgba[idx + 3] = (a * 255.0).round() as u8;
         }
     }
     RgbaSurface {
