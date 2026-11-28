@@ -21,6 +21,7 @@ pub enum VnShopBrand {
     CircleK,
     Gs25,
     SevenEleven,
+    Ministop,
     WinMartPlus,
     BachHoaXanh,
 }
@@ -76,6 +77,7 @@ impl VnShopBrand {
             "circlek" => Some(Self::CircleK),
             "gs25" => Some(Self::Gs25),
             "seven" => Some(Self::SevenEleven),
+            "ministop" => Some(Self::Ministop),
             "winmart" => Some(Self::WinMartPlus),
             "bhx" => Some(Self::BachHoaXanh),
             _ => None,
@@ -95,18 +97,22 @@ impl VnShopBrand {
             Self::CircleK => "circlek",
             Self::Gs25 => "gs25",
             Self::SevenEleven => "seven",
+            Self::Ministop => "ministop",
             Self::WinMartPlus => "winmart",
             Self::BachHoaXanh => "bhx",
         }
     }
 
     pub fn is_24h(self) -> bool {
-        matches!(self, Self::CircleK | Self::Gs25 | Self::SevenEleven)
+        matches!(
+            self,
+            Self::CircleK | Self::Gs25 | Self::SevenEleven | Self::Ministop
+        )
     }
 
     pub fn hours_range(self) -> Option<(f32, f32)> {
         match self {
-            Self::CircleK | Self::Gs25 | Self::SevenEleven => None,
+            Self::CircleK | Self::Gs25 | Self::SevenEleven | Self::Ministop => None,
             Self::WinMartPlus => Some((6.0, 22.0)),
             Self::BachHoaXanh => Some((6.5, 21.5)),
             Self::Mixue => Some((9.0, 22.0)),
@@ -205,6 +211,7 @@ pub fn brand_cell_rects(brand: VnShopBrand) -> ShopCellRects {
         VnShopBrand::CircleK
         | VnShopBrand::Gs25
         | VnShopBrand::SevenEleven
+        | VnShopBrand::Ministop
         | VnShopBrand::WinMartPlus
         | VnShopBrand::BachHoaXanh => ShopCellRects {
             sign: [0.0, 0.0, 1024.0, 140.0],
@@ -961,6 +968,7 @@ pub fn draw_brand_pack(
         VnShopBrand::CircleK
         | VnShopBrand::Gs25
         | VnShopBrand::SevenEleven
+        | VnShopBrand::Ministop
         | VnShopBrand::WinMartPlus
         | VnShopBrand::BachHoaXanh => {
             paint_convenience_cell(&mut c, brand, brands.as_deref_mut(), fonts);
@@ -1030,6 +1038,19 @@ fn paint_convenience_cell(
             promo_b: ("BÁNH BAO", "NÓNG HỔI", "19K", "#F58220"),
             menu_title: "MÓN NGON",
             menu_rows: [("Cơm hộp", "35K"), ("Onigiri", "17K"), ("Bánh bao", "19K"), ("Cà phê", "20K")],
+        },
+        VnShopBrand::Ministop => ConvSpec {
+            name: "MINISTOP",
+            logo: "ministop.svg",
+            face: "#003894",
+            stripes: &["#FFD200", "#E60012"],
+            accent: "#003894",
+            fg: "#FFFFFF",
+            hours: "24/7",
+            promo_a: ("KEM TƯƠI", "SOFT SERVE", "10K", "#003894"),
+            promo_b: ("GÀ RÁN", "GIÒN TAN", "25K", "#E60012"),
+            menu_title: "MÓN NGON",
+            menu_rows: [("Kem tươi ốc quế", "10K"), ("Gà rán giòn", "25K"), ("Cơm nắm tam giác", "18K"), ("Cà phê sữa đá", "22K")],
         },
         VnShopBrand::WinMartPlus => ConvSpec {
             name: "WinMart+",
@@ -1254,7 +1275,14 @@ pub fn draw_distant_eatery_sign(
     c.into_surface()
 }
 
-/// Paints a distant non-walk-in retail chain front (`farFront` in `shops.js:326`), including closed shutters.
+fn draw_2d_figure(c: &mut Canvas2d, cx: f32, cy: f32, r: f32, shirt_hex: &str) {
+    c.round_rect(cx - r * 1.15, cy + r * 0.85, r * 2.3, r * 3.1, r * 0.6, hex(shirt_hex));
+    c.fill_circle(cx, cy, r, hex("#EDC4A2"));
+    c.fill_ellipse(cx, cy - r * 0.48, r * 1.02, r * 0.58, hex("#241E1A"));
+}
+
+/// Paints a distant non-walk-in retail chain front (`farFront` in `shops.js:295-336`),
+/// rendering an authentic 2D interior storefront scene behind glass (NEVER raw-blitting the UV decal sheet).
 pub fn draw_painted_chain_front(
     brand: VnShopBrand,
     brands: Option<&mut BrandRegistry>,
@@ -1270,8 +1298,74 @@ pub fn draw_painted_chain_front(
         draw_shutter_front(&mut c, 0.0, 140.0, 1024.0, 372.0);
         return c.into_surface();
     }
-    // Warm glazed interior illustration below the fascia
-    c.blit_rgba(&crop_surface(&tex.cell, 0, 140, 1024, 372), 0, 140, 1024, 372);
+    let y0 = 140.0_f32;
+    let h = 372.0_f32;
+    let w = 1024.0_f32;
+    let (accent, shirt, is_cafe) = match brand {
+        VnShopBrand::Mixue => ("#E50914", "#1E1E1E", true),
+        VnShopBrand::Highlands => ("#9B1C21", "#9B1C21", true),
+        VnShopBrand::PhucLong => ("#006F3C", "#0B5E36", true),
+        VnShopBrand::Katinat => ("#1A2B4C", "#22314F", true),
+        VnShopBrand::CongCaPhe => ("#56663A", "#5B6B3A", true),
+        VnShopBrand::Tgdd => ("#FFD400", "#141414", false),
+        VnShopBrand::DienMayXanh => ("#00AEEF", "#FFF200", false),
+        VnShopBrand::LongChau => ("#1554D1", "#F3F6FA", false),
+        VnShopBrand::CircleK => ("#E21F26", "#D7262E", false),
+        VnShopBrand::Gs25 => ("#0068B7", "#1F5FA8", false),
+        VnShopBrand::SevenEleven => ("#008163", "#0E7A5C", false),
+        VnShopBrand::Ministop => ("#003894", "#003894", false),
+        VnShopBrand::WinMartPlus => ("#E21B2A", "#D21F2C", false),
+        VnShopBrand::BachHoaXanh => ("#008C44", "#0B8A43", false),
+    };
+    if is_cafe {
+        // Warm cafe interior (`shops.js:316-324`): plaster wall, timber floor, counter, barista, seated guests
+        c.fill_rect(0.0, y0, w, h, hex(if brand == VnShopBrand::CongCaPhe { "#667448" } else { "#F1E6D6" }));
+        c.fill_rect(0.0, y0 + h * 0.82, w, h * 0.18, hex("#B9A88C"));
+        for lx in [190.0_f32, 460.0, 760.0] {
+            c.fill_rect(lx - 2.0, y0, 4.0, 46.0, hex("#2B2F36"));
+            c.fill_circle(lx, y0 + 54.0, 16.0, hex("#FFE8B0"));
+        }
+        c.fill_rect(w * 0.50, y0 + h * 0.56, w * 0.48, h * 0.26, hex(accent));
+        c.fill_rect(w * 0.50, y0 + h * 0.54, w * 0.48, 12.0, hex("#E6DDD0"));
+        draw_2d_figure(&mut c, w * 0.78, y0 + h * 0.40, 18.0, shirt);
+        c.fill_rect(w * 0.08, y0 + h * 0.68, w * 0.30, 12.0, hex("#7A4B2E"));
+        for (fx, col) in [(0.12_f32, "#DCE6F2"), (0.24, "#F7D774"), (0.35, "#2A2D33")] {
+            draw_2d_figure(&mut c, w * fx, y0 + h * 0.55, 16.0, col);
+        }
+    } else {
+        // Bright retail / convenience store interior (`shops.js:295-315`): fluorescent tubes, stocked drinks fridge, shelves, till, cashier
+        c.fill_rect(0.0, y0, w, h, hex("#EEF1F5"));
+        c.fill_rect(0.0, y0 + h * 0.82, w, h * 0.18, hex("#D2D7DE"));
+        for lx in [140.0_f32, 440.0, 740.0] {
+            c.fill_rect(lx, y0 + 18.0, 130.0, 10.0, hex("#FFFFFF"));
+        }
+        // Back wall stocked drinks fridges (left half)
+        let drinks = ["#E41E2B", "#1C4FA0", "#F7C600", "#2E9E4A", "#0B7FC2", "#FF9F1C"];
+        for k in 0..4 {
+            let fx = 36.0 + k as f32 * 138.0;
+            c.fill_rect(fx, y0 + 62.0, 124.0, 224.0, hex("#DCECF6"));
+            c.stroke_rect(fx, y0 + 62.0, 124.0, 224.0, 5.0, hex("#7A8490"));
+            for row in 0..4 {
+                let sy = y0 + 104.0 + row as f32 * 44.0;
+                c.fill_rect(fx + 6.0, sy, 112.0, 4.0, hex("#9AA4B0"));
+                for b in 0..5 {
+                    c.fill_rect(
+                        fx + 12.0 + b as f32 * 21.0,
+                        sy - 24.0,
+                        14.0,
+                        24.0,
+                        hex(drinks[(k + row * 2 + b) % drinks.len()]),
+                    );
+                }
+            }
+        }
+        // Right-side checkout till + cashier + browsing customer
+        c.fill_rect(w * 0.63, y0 + h * 0.58, w * 0.33, h * 0.24, hex(accent));
+        c.fill_rect(w * 0.63, y0 + h * 0.55, w * 0.33, 12.0, hex("#FFFFFF"));
+        c.fill_rect(w * 0.68, y0 + h * 0.43, 62.0, 44.0, hex("#232830"));
+        draw_2d_figure(&mut c, w * 0.82, y0 + h * 0.41, 18.0, shirt);
+        draw_2d_figure(&mut c, w * 0.46, y0 + h * 0.48, 17.0, "#3E8EDE");
+    }
     let frame = if brand == VnShopBrand::CongCaPhe { "#3F4B2A" } else { "#4A515B" };
     draw_glass_over(&mut c, 0.0, 140.0, 1024.0, 372.0, frame);
     c.into_surface()

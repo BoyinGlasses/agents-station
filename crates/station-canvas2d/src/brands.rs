@@ -218,4 +218,45 @@ mod tests {
         let sheet = reg.load_vehicle_decal_sheet();
         assert_eq!((sheet.width, sheet.height), (512, 256));
     }
+
+    #[test]
+    fn loads_ministop_svg_and_brand_pack() {
+        use crate::text::FontEngine;
+        use crate::vn_shop_brands::{VnShopBrand, crop_surface, draw_brand_pack, draw_painted_chain_front};
+        use chrono::NaiveDate;
+
+        let dir = assets_dir();
+        let mut reg = BrandRegistry::new(dir.clone());
+        let svg = reg
+            .load_brand_rgba("ministop.svg", 256, 128)
+            .expect("ministop.svg must rasterize");
+        assert!(svg.width > 0 && svg.height > 0);
+        assert!(svg.non_background_ratio([0, 0, 0, 0]) > 0.05);
+
+        let brand = VnShopBrand::from_chain_id("ministop")
+            .expect("VnShopBrand must recognize 'ministop'");
+        assert!(brand.is_24h());
+
+        let mut fonts = FontEngine::from_assets_dir(&dir);
+        let date = NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+        let pack = draw_brand_pack(brand, Some(&mut reg), &mut fonts, date);
+        assert_eq!((pack.cell.width, pack.cell.height), (1024, 512));
+        assert_eq!((pack.fascia.width, pack.fascia.height), (1024, 140));
+
+        // Painted distant chain front must paint a 2D interior scene instead of raw-blitting the UV decal sheet
+        let painted = draw_painted_chain_front(brand, Some(&mut reg), &mut fonts, date, false);
+        let raw_lower = crop_surface(&pack.cell, 0, 140, 1024, 372);
+        let painted_lower = crop_surface(&painted, 0, 140, 1024, 372);
+        let matching_px = raw_lower
+            .rgba
+            .chunks_exact(4)
+            .zip(painted_lower.rgba.chunks_exact(4))
+            .filter(|(a, b)| a[0] == b[0] && a[1] == b[1] && a[2] == b[2])
+            .count();
+        let total_px = (1024 * 372) as usize;
+        assert!(
+            (matching_px as f32 / total_px as f32) < 0.65,
+            "draw_painted_chain_front must paint a 2D interior scene instead of raw-blitting the UV decal sheet"
+        );
+    }
 }
