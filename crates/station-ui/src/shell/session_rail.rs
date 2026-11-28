@@ -16,6 +16,7 @@ const ACCENT_LINE: Color32 = Color32::from_rgba_premultiplied(0x90, 0x53, 0x39, 
 const GREEN_SOFT: Color32 = Color32::from_rgba_premultiplied(0x0B, 0x26, 0x17, 28);
 const GREEN_INK: Color32 = Color32::from_rgb(0x8F, 0xED, 0xB8);
 const AMBER_SOFT: Color32 = Color32::from_rgba_premultiplied(0x2E, 0x22, 0x0D, 31);
+const RED_SOFT: Color32 = Color32::from_rgba_premultiplied(0x31, 0x12, 0x12, 36);
 const WORK_DOING: Color32 = Color32::from_rgb(0xC8, 0xD0, 0xDD);
 const BADGE_BG: Color32 = Color32::from_rgba_premultiplied(0x18, 0x18, 0x18, 16);
 
@@ -64,10 +65,35 @@ pub fn draw_session_rail(
                     bottom: 8,
                 })
                 .show(ui, |ui| {
-                    // Title + live connection indicator
+                    // Title + Harnesses '+' button + live connection indicator
                     ui.horizontal(|ui| {
                         ui.label(heading_bold(i18n.tr("ui.sessionRail.title"), 16.0));
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let apps_open =
+                                state.open_popover == Some(crate::state::TopBarPopover::Apps);
+                            let plus_btn = egui::Button::new(
+                                heading_bold("+", 13.0)
+                                    .color(if apps_open { INK } else { MUTED }),
+                            )
+                            .min_size(vec2(24.0, 24.0))
+                            .fill(if apps_open { ACCENT_SOFT } else { CARD })
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if apps_open { ACCENT_LINE } else { LINE_2 },
+                            ))
+                            .corner_radius(CornerRadius::same(7));
+                            if ui
+                                .add(plus_btn)
+                                .on_hover_text(i18n.tr("station.appsTitle"))
+                                .clicked()
+                            {
+                                state.open_popover = if apps_open {
+                                    None
+                                } else {
+                                    Some(crate::state::TopBarPopover::Apps)
+                                };
+                            }
                             let (conn_col, conn_key) = if state.connected {
                                 (GREEN, "activity.live.on")
                             } else {
@@ -325,9 +351,18 @@ fn draw_session_row(
     let selected = state.selected_session.as_deref() == Some(sess.id.as_str());
     let is_wait = sess.status == "wait";
     let is_work = sess.status == "work";
+    let is_stuck = state
+        .pending_perms
+        .iter()
+        .any(|p| p.session_id == sess.id && p.kind == "stuck");
 
     let (fill, stroke) = if selected {
         (GREEN_SOFT, Stroke::new(1.0_f32, GREEN))
+    } else if is_stuck {
+        (
+            RED_SOFT,
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0xFF, 0x5F, 0x5F, 145)),
+        )
     } else if is_wait {
         (
             AMBER_SOFT,
@@ -398,20 +433,20 @@ fn draw_session_row(
                                 if state.unseen_sessions.contains(&sess.id) {
                                     let (ud_r, _) =
                                         ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
-                                    ui.painter().circle_filled(ud_r.center(), 3.0, GREEN);
+                                    ui.painter().circle_filled(ud_r.center(), 3.2, BLUE);
                                 }
-                                egui::Frame::NONE
-                                    .fill(BADGE_BG)
-                                    .corner_radius(CornerRadius::same(6))
-                                    .inner_margin(Margin::symmetric(5, 1))
-                                    .stroke(Stroke::new(1.0_f32, LINE))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(clip_chars(&sess.agent, 11))
-                                                .size(9.5)
-                                                .color(MUTED),
-                                        );
-                                    });
+                                let (mark_r, _) =
+                                    ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                ui.painter().rect_filled(
+                                    mark_r,
+                                    CornerRadius::same(4),
+                                    BADGE_BG,
+                                );
+                                icons::draw_agent_mark(
+                                    ui.painter(),
+                                    mark_r.shrink(2.0),
+                                    &sess.agent,
+                                );
                             });
                         },
                     );
@@ -592,7 +627,27 @@ fn draw_subagent_rows(ui: &mut egui::Ui, sess: &SessionCard, state: &mut UiState
                             icons::paint_icon(ui.painter(), ic_r, IconKind::Users, BLUE);
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.label(heading_bold(clip_chars(&sub.label, 22), 11.5));
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    ui.label(heading_bold(clip_chars(&sub.label, 18), 11.5));
+                                    let short_model = short_model_badge(&sess.model);
+                                    if !short_model.is_empty() {
+                                        egui::Frame::NONE
+                                            .fill(CARD_3)
+                                            .corner_radius(CornerRadius::same(5))
+                                            .inner_margin(Margin::symmetric(4, 1))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(short_model)
+                                                        .font(FontId::new(
+                                                            9.0,
+                                                            FontFamily::Monospace,
+                                                        ))
+                                                        .color(MUTED),
+                                                );
+                                            });
+                                    }
+                                });
                                 ui.label(
                                     RichText::new(clip_chars(&sub.doing, 26))
                                         .size(10.5)
@@ -686,6 +741,23 @@ pub fn draw_stage_session_chips(
                     });
                 });
         });
+}
+
+fn short_model_badge(model: &str) -> &'static str {
+    let m = model.to_ascii_lowercase();
+    if m.contains("opus") {
+        "opus"
+    } else if m.contains("sonnet") {
+        "sonnet"
+    } else if m.contains("haiku") {
+        "haiku"
+    } else if m.contains("codex") || m.contains("gpt") {
+        "codex"
+    } else if m.contains("gemini") || m.contains("antigravity") {
+        "gemini"
+    } else {
+        ""
+    }
 }
 
 fn clip_chars(s: &str, max_chars: usize) -> String {
