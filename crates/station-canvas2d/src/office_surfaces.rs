@@ -235,6 +235,26 @@ pub struct TvStatsInput {
     pub pulse_30m: [u32; 30],
 }
 
+/// Formats exact Oracle `tv.js:34` today summary (`"{prompts} prompts · {cmds} cmds"`).
+pub fn format_wall_tv_today(prompts: usize, cmds: usize) -> String {
+    format!("{prompts} prompts · {cmds} cmds")
+}
+
+/// Buckets event timestamps (ms) into 30 one-minute bins ending at `now_ms` (`tv.js:38`).
+pub fn bucket_wall_tv_pulse_30m(event_ts_ms: &[i64], now_ms: i64) -> [u32; 30] {
+    let mut b = [0u32; 30];
+    for &ts in event_ts_ms {
+        let diff = now_ms - ts;
+        if diff >= 0 {
+            let k = (diff / 60_000) as usize;
+            if k < 30 {
+                b[29 - k] = b[29 - k].saturating_add(1);
+            }
+        }
+    }
+    b
+}
+
 /// Exact Oracle `src/office/world/props/tv.js` 512×280 live machine stats TV screen.
 pub fn draw_stats_tv(stats: &TvStatsInput, fonts: &mut FontEngine) -> RgbaSurface {
     const W: u32 = 512;
@@ -250,8 +270,9 @@ pub fn draw_stats_tv(stats: &TvStatsInput, fonts: &mut FontEngine) -> RgbaSurfac
         &[(0.0, hex("#0E1726")), (1.0, hex("#0A0F18"))],
     );
 
-    fonts.draw_text(&mut c, &stats.title, 22.0, 18.0, 15.0, hex("#8D97AA"), TextAlign::Left, Some(340.0), true, false);
-    fonts.draw_text(&mut c, &stats.clock_hhmm, W as f32 - 22.0, 18.0, 15.0, hex("#8D97AA"), TextAlign::Right, None, true, false);
+    // Baseline-aligned top header (`tv.js:20-21`)
+    fonts.draw_text(&mut c, &stats.title, 22.0, 17.0, 15.0, hex("#8D97AA"), TextAlign::Left, Some(340.0), true, false);
+    fonts.draw_text(&mut c, &stats.clock_hhmm, W as f32 - 22.0, 17.0, 15.0, hex("#8D97AA"), TextAlign::Right, None, true, false);
 
     let ram_label = stats
         .ram_pct
@@ -263,7 +284,7 @@ pub fn draw_stats_tv(stats: &TvStatsInput, fonts: &mut FontEngine) -> RgbaSurfac
         Some(_) => hex("#3DDC84"),
         None => hex("#5E687B"),
     };
-    fonts.draw_text(&mut c, &ram_label, 22.0, 48.0, 62.0, hex("#E8ECF4"), TextAlign::Left, None, true, false);
+    fonts.draw_text(&mut c, &ram_label, 22.0, 44.0, 64.0, hex("#E8ECF4"), TextAlign::Left, None, true, false);
     fonts.draw_text(&mut c, "RAM", 26.0, 114.0, 14.0, hex("#8D97AA"), TextAlign::Left, None, false, false);
     c.fill_rect(22.0, 136.0, 210.0, 10.0, hex("#263040"));
     c.fill_rect(22.0, 136.0, 2.1 * stats.ram_pct.unwrap_or(0).min(100) as f32, 10.0, ram_col);
@@ -281,7 +302,7 @@ pub fn draw_stats_tv(stats: &TvStatsInput, fonts: &mut FontEngine) -> RgbaSurfac
     for (i, (col, label)) in rows.iter().enumerate() {
         let y = 70.0 + (i as f32) * 32.0;
         c.fill_circle(282.0, y, 6.0, *col);
-        fonts.draw_text(&mut c, label, 298.0, y - 9.0, 18.0, hex("#E8ECF4"), TextAlign::Left, Some(195.0), true, false);
+        fonts.draw_text(&mut c, label, 298.0, y - 10.0, 18.0, hex("#E8ECF4"), TextAlign::Left, Some(195.0), true, false);
     }
 
     fonts.draw_text(&mut c, &stats.today_summary, 274.0, 158.0, 14.0, hex("#8D97AA"), TextAlign::Left, Some(220.0), false, false);
@@ -1432,5 +1453,34 @@ mod tests {
         assert_eq!((draw_blanket_plaid().width, draw_blanket_plaid().height), (128, 128));
         assert_eq!((draw_billiards_ball(0, &mut f).width, draw_billiards_ball(15, &mut f).height), (64, 32));
         assert_eq!((draw_billiards_felt().width, draw_billiards_felt().height), (128, 256));
+    }
+
+    #[test]
+    fn wall_tv_renders_prompts_cmds_and_real_30m_pulse() {
+        let mut f = fonts();
+        let now_ms = 3_600_000_i64;
+        let pulse = bucket_wall_tv_pulse_30m(&[now_ms - 30_000, now_ms - 90_000, now_ms - 95_000], now_ms);
+        assert_eq!(pulse[29], 1);
+        assert_eq!(pulse[28], 2);
+        assert_eq!(pulse[0], 0);
+        let summary = format_wall_tv_today(18, 9);
+        assert_eq!(summary, "18 prompts · 9 cmds");
+        let surf = draw_stats_tv(
+            &TvStatsInput {
+                title: "AGENTS STATION · LIVE".into(),
+                clock_hhmm: "16:20".into(),
+                ram_pct: Some(42),
+                ram_critical: false,
+                cpu_pct: 18,
+                working: 2,
+                waiting: 1,
+                resting: 1,
+                today_summary: summary,
+                plan_pct: Some(40),
+                pulse_30m: pulse,
+            },
+            &mut f,
+        );
+        assert_eq!((surf.width, surf.height), (512, 280));
     }
 }
