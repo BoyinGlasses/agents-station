@@ -2,6 +2,7 @@
 //! `shop-highlands.js`, `shop-phuclong.js`, `shop-mixue.js`, `shop-tgdd.js`, `shop-dmx.js`,
 //! `shop-katinat.js`, `shop-longchau.js`, `shop-paint.js`).
 
+use crate::audio::{SfxEngine, SfxKind};
 use crate::backdrops::{BackdropAssets, BackdropEntity};
 use crate::camera::FirstPersonController;
 use crate::chibi_props::PropKind;
@@ -10,10 +11,11 @@ use crate::lights::LightingState;
 use crate::palette::{WorldEntity, srgb_hex};
 use crate::quality::EffectiveQuality;
 use crate::street::city_grid::{SHOP_CEIL, SHOP_W, ShopDir, ShopFront, shop_depth};
+use crate::street::scenes_b::StreetClockOverride;
 use crate::street::{GY, StreetMeshBuilder, spawn_backdrop_uv_quad};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use chrono::Local;
+use chrono::{Datelike, Local, Weekday};
 use station_canvas2d::street_surfaces::draw_lamp_pool_tex;
 use station_canvas2d::vn_shop_brands::{
     RegionalEateryKind, VnShopBrand, brand_cell_rects, draw_brand_pack, draw_distant_eatery_sign,
@@ -196,6 +198,12 @@ fn chain_catalog(
             ("bun", 19, PropKind::BanhBao),
             true,
         ),
+        "ministop" => (
+            "Ministop",
+            ("softServe", 10, PropKind::IceCream),
+            ("friedChicken", 25, PropKind::Chicken),
+            true,
+        ),
         _ => (
             "Circle K",
             ("peachTea", 20, PropKind::Cup),
@@ -230,8 +238,8 @@ fn chain_fixture_bounds(f: &ShopFrame, chain: &str, depth: f32) -> Vec<[f32; 4]>
         "longchau" => vec![local_aabb_to_world(f, -2.45, 2.45, -depth + 0.95, -depth + 1.75)],
         _ => vec![
             local_aabb_to_world(f, -1.00, -0.30, -3.05, -0.85),
-            local_aabb_to_world(f, 1.10, 1.80, -3.05, -0.85),
-            local_aabb_to_world(f, -2.75, -1.95, -2.95, -0.75),
+            local_aabb_to_world(f, 0.25, 0.95, -3.05, -0.85),
+            local_aabb_to_world(f, 1.80, 2.65, -2.95, -0.75),
         ],
     }
 }
@@ -331,7 +339,7 @@ const FL: f32 = 0.12;
 const SIGN_H: f32 = 0.86;
 const DOOR_HALF: f32 = 0.82;
 
-const SET_HCM: [&str; 12] = ["gs25", "mixue", "bhx", "dmx", "highlands", "tgdd", "cong", "longchau", "phuclong", "katinat", "circlek", "seven"];
+const SET_HCM: [&str; 12] = ["gs25", "mixue", "bhx", "dmx", "highlands", "tgdd", "cong", "longchau", "phuclong", "katinat", "ministop", "circlek"];
 const SET_HN: [&str; 12] = ["circlek", "mixue", "highlands", "cong", "tgdd", "longchau", "phuclong", "katinat", "gs25", "pho", "dmx", "buncha"];
 const SET_HP: [&str; 12] = ["winmart", "mixue", "highlands", "tgdd", "longchau", "phuclong", "banhdacua", "circlek", "dmx", "cong", "haisan", "longchau"];
 const SET_DN: [&str; 12] = ["winmart", "mixue", "highlands", "tgdd", "longchau", "phuclong", "miquang", "haisan", "dmx", "cong", "banhxeo", "longchau"];
@@ -417,13 +425,25 @@ pub struct CityNightShopPool {
 #[derive(Component)]
 pub struct ShopLightboxNight;
 
+/// Marker on counter front logo panel decals (`rects.panel`).
+#[derive(Component)]
+pub struct ShopPanelDecal;
+
+/// Marker on per-brand bespoke extra decals (`rects.extra`: badges, A-frames, blade signs, QR stands).
+#[derive(Component)]
+pub struct ShopExtraDecal;
+
+/// Dry afternoon (`14:00–20:00`) mother+child sharing soft-serve outside Ministop.
+#[derive(Component)]
+pub struct MinistopSoftServePair;
+
 /// Marker on illuminated interior backing panels synced with `is_shop_open` (`0.65` open vs `0.04` closed).
 #[derive(Component)]
 pub struct ShopInteriorGlow {
     pub brand: VnShopBrand,
 }
 
-/// Returns `(chain_roster, walk_in_count)` matching `shops.js:52,70-79` (`hcm` = 10 walk-ins).
+/// Returns `(chain_roster, walk_in_count)` matching `shops.js:52,70-79` (`hcm` = 11 walk-ins incl. restored `Ministop`).
 pub fn city_shop_set(city: &str) -> (&'static [&'static str; 12], usize) {
     match city.to_ascii_lowercase().as_str() {
         "hn" => (&SET_HN, 8),
@@ -433,7 +453,7 @@ pub fn city_shop_set(city: &str) -> (&'static [&'static str; 12], usize) {
         "nt" => (&SET_NT, 8),
         "dl" => (&SET_DL, 8),
         "ct" => (&SET_CT, 8),
-        _ => (&SET_HCM, 10),
+        _ => (&SET_HCM, 11),
     }
 }
 
@@ -746,6 +766,7 @@ fn build_chain_interior(solid: &mut StreetMeshBuilder, f: &ShopFrame, chain: &st
         "bhx" => ("#DFE5E0", "#F2F6F2", "#008C44", "#FFE600"),
         "winmart" => ("#EAE6E0", "#F7F5F2", "#E21B2A", "#FFFFFF"),
         "gs25" => ("#E8EDF2", "#F7F9FB", "#0068B7", "#2BB8E6"),
+        "ministop" => ("#E9EFF7", "#F7F9FC", "#003894", "#FFD200"),
         _ => ("#ECEBE8", "#F7F6F4", "#E21F26", "#F39C1F"),
     };
 
@@ -795,6 +816,10 @@ fn build_chain_interior(solid: &mut StreetMeshBuilder, f: &ShopFrame, chain: &st
             for tx in [-2.55_f32, -1.45] {
                 push_shop_box(solid, f, tx, FL + 0.48, 0.62, 0.50, 0.03, 0.40, "#9C7048");
                 push_shop_box(solid, f, tx, FL + 0.24, 0.62, 0.04, 0.47, 0.32, "#4E3422");
+                // Sidewalk low wooden stools flanking Cộng outdoor tables
+                for sx in [-0.36_f32, 0.36] {
+                    push_shop_box(solid, f, tx + sx, FL + 0.17, 0.62, 0.24, 0.34, 0.24, "#5E3F26");
+                }
             }
             spawn_cong_vintage_bicycle(solid, f);
         }
@@ -935,9 +960,36 @@ fn build_chain_interior(solid: &mut StreetMeshBuilder, f: &ShopFrame, chain: &st
             push_shop_box(solid, f, 2.1, FL + 0.42, -1.15, 1.4, 0.08, 0.42, "#1554D1");
         }
         _ => {
-            push_shop_box(solid, f, 0.5, FL + 1.05, -depth + 0.34, 4.4, 2.05, 0.52, "#DCE8F2");
+            // Stocked 6-bay glass drinks fridges along back wall (`shops.js:370-385`)
+            let drinks = ["#E41E2B", "#1C4FA0", "#F7C600", "#2E9E4A", "#F2F2F2", "#0B7FC2", "#FF9F1C", "#46B1E1"];
+            let fz = -depth + 0.32;
+            push_shop_box(solid, f, 0.0, FL + 1.98, fz, 5.44, 0.14, 0.60, "#CDD3DA");
+            push_shop_box(solid, f, 0.0, FL + 0.08, fz, 5.44, 0.16, 0.60, "#CDD3DA");
+            for bay in 0..6 {
+                let bx = -2.25 + bay as f32 * 0.90;
+                push_shop_box(solid, f, bx, FL + 1.04, -depth + 0.10, 0.84, 1.78, 0.03, "#F4F9FF");
+                push_shop_box(solid, f, bx - 0.45, FL + 1.02, fz + 0.30, 0.03, 1.94, 0.03, "#5E6670");
+                for shelf in 0..5 {
+                    let sy = FL + 0.24 + shelf as f32 * 0.35;
+                    push_shop_box(solid, f, bx, sy - 0.01, fz + 0.02, 0.82, 0.015, 0.46, "#B8C0C9");
+                    for col_i in 0..5 {
+                        let px = bx - 0.30 + col_i as f32 * 0.15;
+                        push_shop_box(
+                            solid,
+                            f,
+                            px,
+                            sy + 0.11,
+                            fz + 0.18,
+                            0.07,
+                            0.20,
+                            0.07,
+                            drinks[(bay * 3 + shelf * 2 + col_i) % drinks.len()],
+                        );
+                    }
+                }
+            }
             let packs = ["#E41E2B", "#1C4FA0", "#F7C600", "#E8742A", "#2E9E4A", "#7E3FA6", "#0B7FC2"];
-            for aisle_x in [-0.65_f32, 1.45] {
+            for aisle_x in [-1.05_f32, 0.55] {
                 push_shop_box(solid, f, aisle_x, FL + 0.72, -1.95, 0.54, 1.42, 2.15, "#E9ECEF");
                 for s in 0..3 {
                     for k in 0..4 {
@@ -955,22 +1007,49 @@ fn build_chain_interior(solid: &mut StreetMeshBuilder, f: &ShopFrame, chain: &st
                     }
                 }
             }
-            push_shop_box(solid, f, -2.35, FL + 0.48, -1.85, 0.76, 0.96, 2.2, counter_col);
+            // Convenience store checkout till on right side (`x = +2.2`, `shops.js`)
+            let till_x = 2.20_f32;
+            push_shop_box(solid, f, till_x, FL + 0.48, -1.85, 0.76, 0.96, 2.20, counter_col);
+            push_shop_box(solid, f, till_x, FL + 0.97, -1.85, 0.80, 0.04, 2.24, "#F4F5F7");
             match chain {
                 "circlek" => {
-                    push_shop_box(solid, f, -2.35, FL + 1.05, -1.15, 0.44, 0.12, 0.48, "#C9CED6");
-                    push_shop_cyl(solid, f, -2.35, FL + 1.13, -1.15, 0.04, 0.04, 0.28, "#C85A32");
+                    push_shop_box(solid, f, till_x, FL + 1.05, -1.15, 0.44, 0.12, 0.48, "#C9CED6");
+                    push_shop_cyl(solid, f, till_x, FL + 1.13, -1.15, 0.04, 0.04, 0.28, "#C85A32");
                 }
                 "gs25" => {
-                    push_shop_box(solid, f, -2.35, FL + 1.05, -1.25, 0.52, 0.16, 0.62, "#C8261B");
-                    push_shop_box(solid, f, -2.35, FL + 1.15, -1.25, 0.44, 0.04, 0.54, "#E85D2A");
+                    push_shop_box(solid, f, till_x, FL + 1.05, -1.25, 0.52, 0.16, 0.62, "#C8261B");
+                    push_shop_box(solid, f, till_x, FL + 1.15, -1.25, 0.44, 0.04, 0.54, "#E85D2A");
+                    // GS25 outdoor blue parasol table + 2 stools
+                    push_shop_cyl(solid, f, 2.05, FL + 0.36, 1.05, 0.04, 0.14, 0.72, "#2B2F36");
+                    push_shop_cyl(solid, f, 2.05, FL + 0.72, 1.05, 0.42, 0.42, 0.04, "#FFFFFF");
+                    push_shop_cyl(solid, f, 2.05, FL + 1.38, 1.05, 0.025, 0.025, 2.10, "#C9CED6");
+                    push_shop_cyl(solid, f, 2.05, FL + 2.38, 1.05, 0.08, 0.92, 0.32, "#0068B7");
+                    for sx in [-0.52_f32, 0.52] {
+                        push_shop_cyl(solid, f, 2.05 + sx, FL + 0.22, 1.05, 0.15, 0.16, 0.44, "#2BB8E6");
+                    }
                 }
                 "seven" => {
-                    push_shop_box(solid, f, -2.35, FL + 1.14, -1.25, 0.42, 0.36, 0.42, "#DCEEF5");
-                    push_shop_box(solid, f, -2.35, FL + 0.99, -1.25, 0.44, 0.08, 0.44, "#008163");
+                    push_shop_box(solid, f, till_x, FL + 1.14, -1.25, 0.42, 0.36, 0.42, "#DCEEF5");
+                    push_shop_box(solid, f, till_x, FL + 0.99, -1.25, 0.44, 0.08, 0.44, "#008163");
+                }
+                "ministop" => {
+                    // Ministop iconic soft-serve dispenser + golden fried-chicken glass warmer (`softserve` + `fryer`)
+                    push_shop_box(solid, f, till_x, FL + 1.28, -1.10, 0.44, 0.60, 0.46, "#F2F5FA");
+                    push_shop_box(solid, f, till_x, FL + 1.60, -1.10, 0.46, 0.08, 0.48, "#003894");
+                    push_shop_box(solid, f, till_x - 0.23, FL + 1.24, -1.10, 0.04, 0.18, 0.26, "#FFD200");
+                    // Golden fried-chicken warmer vitrine
+                    push_shop_box(solid, f, till_x, FL + 1.18, -1.78, 0.48, 0.42, 0.58, "#FFE6A8");
+                    push_shop_box(solid, f, till_x, FL + 1.00, -1.78, 0.50, 0.06, 0.60, "#E60012");
+                    for k in 0..4 {
+                        solid.push_sphere(
+                            f.pt(till_x, FL + 1.12, -1.96 + k as f32 * 0.12),
+                            Vec3::new(0.08, 0.055, 0.07),
+                            "#C8761A",
+                        );
+                    }
                 }
                 _ => {
-                    for gx in [-2.45_f32, -2.25] {
+                    for gx in [till_x - 0.10, till_x + 0.10] {
                         push_shop_box(solid, f, gx, FL + 1.06, -1.35, 0.22, 0.18, 0.52, accent_col);
                     }
                 }
@@ -1001,6 +1080,7 @@ fn spawn_shop_folk_for_room(
         VnShopBrand::CircleK => "#D7262E",
         VnShopBrand::Gs25 => "#1F5FA8",
         VnShopBrand::SevenEleven => "#0E7A5C",
+        VnShopBrand::Ministop => "#003894",
         VnShopBrand::WinMartPlus => "#D21F2C",
         VnShopBrand::BachHoaXanh => "#0B8A43",
     };
@@ -1271,6 +1351,117 @@ pub fn spawn_walkin_shops_with_quality(
                 f.rot,
             );
 
+            // Counter front brand panel decal (`rects.panel`) on every walk-in shop
+            let (panel_pos, panel_size, panel_rot) = match brand {
+                VnShopBrand::CongCaPhe => (
+                    f.pt(-1.35, FL + 0.50, -depth + 1.49),
+                    Vec2::new(2.10, 0.42),
+                    f.rot,
+                ),
+                VnShopBrand::Highlands | VnShopBrand::PhucLong | VnShopBrand::Katinat => (
+                    f.pt(-1.10, FL + 0.52, -depth + 1.51),
+                    Vec2::new(2.60, 0.50),
+                    f.rot,
+                ),
+                VnShopBrand::Mixue => (
+                    f.pt(-0.95, FL + 0.52, -depth + 1.63),
+                    Vec2::new(2.70, 0.52),
+                    f.rot,
+                ),
+                VnShopBrand::Tgdd => (
+                    f.pt(0.0, FL + 0.54, -depth + 1.18),
+                    Vec2::new(2.20, 0.56),
+                    f.rot,
+                ),
+                VnShopBrand::DienMayXanh => (
+                    f.pt(-0.70, FL + 0.42, -depth + 1.12),
+                    Vec2::new(2.10, 0.52),
+                    f.rot,
+                ),
+                VnShopBrand::LongChau => (
+                    f.pt(0.0, FL + 0.52, -depth + 1.69),
+                    Vec2::new(3.20, 0.58),
+                    f.rot,
+                ),
+                _ => (
+                    f.pt(1.80, FL + 0.52, -1.85),
+                    Vec2::new(1.85, 0.44),
+                    f.rot * Quat::from_rotation_y(-FRAC_PI_2),
+                ),
+            };
+            let panel_e = spawn_backdrop_uv_quad(
+                commands,
+                meshes,
+                ba,
+                shop_mat.clone(),
+                1024.0,
+                512.0,
+                rects.panel,
+                panel_pos,
+                panel_size,
+                panel_rot,
+            );
+            commands.entity(panel_e).insert(ShopPanelDecal);
+
+            // Bespoke per-brand extra 3D decal (`rects.extra`: badges, A-frame, blade sign, QR stand, louvres)
+            if let Some(extra_rect) = rects.extra {
+                let (ex_pos, ex_size, ex_rot) = match brand {
+                    VnShopBrand::Mixue => (
+                        f.pt(-SHOP_W * 0.5 - 0.02, SHOP_CEIL + SIGN_H * 0.42, 0.42),
+                        Vec2::new(0.62, 0.62),
+                        f.rot * Quat::from_rotation_y(FRAC_PI_2),
+                    ),
+                    VnShopBrand::PhucLong => (
+                        f.pt(2.35, FL + 0.50, 0.72),
+                        Vec2::new(0.54, 0.72),
+                        f.rot * Quat::from_rotation_x(-0.14),
+                    ),
+                    VnShopBrand::Highlands | VnShopBrand::Katinat => (
+                        f.pt(-1.80, FL + 1.85, -depth + 0.16),
+                        Vec2::new(0.68, 0.68),
+                        f.rot,
+                    ),
+                    VnShopBrand::CongCaPhe => (
+                        f.pt(DOOR_HALF + 0.55, FL + 1.62, 0.03),
+                        Vec2::new(0.76, 0.34),
+                        f.rot,
+                    ),
+                    VnShopBrand::LongChau => (
+                        f.pt(0.0, SHOP_CEIL - 0.78, -depth + 0.16),
+                        Vec2::new(SHOP_W - 0.4, 0.32),
+                        f.rot,
+                    ),
+                    VnShopBrand::Tgdd => (
+                        f.pt(0.0, FL + 0.96, -1.85),
+                        Vec2::new(1.50, 0.22),
+                        f.rot,
+                    ),
+                    VnShopBrand::DienMayXanh => (
+                        f.pt(2.10, FL + 1.45, -depth + 0.18),
+                        Vec2::new(0.86, 0.76),
+                        f.rot,
+                    ),
+                    _ => (
+                        f.pt(2.05, FL + 1.12, -1.42),
+                        Vec2::new(0.24, 0.24),
+                        f.rot * Quat::from_rotation_y(-FRAC_PI_2),
+                    ),
+                };
+                let extra_e = spawn_backdrop_uv_quad(
+                    commands,
+                    meshes,
+                    ba,
+                    shop_mat.clone(),
+                    1024.0,
+                    512.0,
+                    extra_rect,
+                    ex_pos,
+                    ex_size,
+                    ex_rot,
+                );
+                commands.entity(extra_e).insert(ShopExtraDecal);
+            }
+
             // Warm ShopInteriorMaterial glow ceiling panel (0.55 day / 0.85 night / 0.04 closed)
             let glow_str = if !open_now {
                 0.04
@@ -1387,6 +1578,34 @@ pub fn spawn_walkin_shops_with_quality(
                     open_now,
                     rain,
                 );
+            } else if brand == VnShopBrand::Ministop {
+                // Dry afternoon (`14:00–20:00`) mother & child sharing a soft-serve cone outside Ministop
+                let mut mp = StreetMeshBuilder::default();
+                // Mother
+                mp.push_box(Vec3::new(-0.18, 0.35, 0.0), Vec3::new(0.14, 0.70, 0.14), "#2B3A55");
+                mp.push_box(Vec3::new(-0.02, 0.35, 0.0), Vec3::new(0.14, 0.70, 0.14), "#2B3A55");
+                mp.push_box(Vec3::new(-0.10, 0.96, 0.0), Vec3::new(0.34, 0.50, 0.22), "#E87A90");
+                mp.push_sphere(Vec3::new(-0.10, 1.38, 0.0), Vec3::splat(0.125), "#F2C6A0");
+                mp.push_sphere(Vec3::new(-0.10, 1.44, -0.02), Vec3::new(0.13, 0.10, 0.13), "#241E1A");
+                // Child holding soft-serve cone
+                mp.push_box(Vec3::new(0.28, 0.21, 0.04), Vec3::new(0.10, 0.42, 0.10), "#3A4E6E");
+                mp.push_box(Vec3::new(0.38, 0.21, 0.04), Vec3::new(0.10, 0.42, 0.10), "#3A4E6E");
+                mp.push_box(Vec3::new(0.33, 0.60, 0.04), Vec3::new(0.24, 0.36, 0.16), "#FFD200");
+                mp.push_sphere(Vec3::new(0.33, 0.88, 0.04), Vec3::splat(0.10), "#F2C6A0");
+                mp.push_cyl(Vec3::new(0.20, 0.74, 0.18), 0.03, 0.008, 0.10, 8, "#D49B54");
+                mp.push_sphere(Vec3::new(0.20, 0.82, 0.18), Vec3::splat(0.045), "#FFFDF5");
+                let mp_mesh = ba.add_mesh(meshes, mp.build());
+                let mp_mat = ba.mat(materials, "#FFFFFF", 0.72, 0.0);
+                let show_pair = rain < 0.05 && (14.0..=20.0).contains(&init_hour);
+                commands.spawn((
+                    WorldEntity,
+                    BackdropEntity,
+                    MinistopSoftServePair,
+                    Mesh3d(mp_mesh),
+                    MeshMaterial3d(mp_mat),
+                    Transform::from_translation(f.pt(-1.65, FL, 0.95)).with_rotation(f.rot),
+                    if show_pair { Visibility::Inherited } else { Visibility::Hidden },
+                ));
             }
 
             // Rolling slatted security shutter for ALL non-24h walk-in shops
@@ -1455,19 +1674,22 @@ pub fn spawn_walkin_shops_with_quality(
 pub struct ShopAnimParams<'w, 's> {
     time: Res<'w, Time>,
     lighting: Option<Res<'w, LightingState>>,
+    clock_override: Option<Res<'w, StreetClockOverride>>,
     life: Option<Res<'w, OfficeLifeState>>,
     fp: Option<Res<'w, FirstPersonController>>,
+    audio: Option<ResMut<'w, SfxEngine>>,
     materials: Option<ResMut<'w, Assets<StandardMaterial>>>,
     shop_materials: Option<ResMut<'w, Assets<crate::shaders::ShopInteriorMaterial>>>,
-    snow_kings: Query<'w, 's, (&'static MixueSnowKing, &'static mut Transform), (Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>)>,
-    dancers: Query<'w, 's, (&'static TgddTubeDancer, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>)>,
-    arms: Query<'w, 's, (&'static TgddTubeArm, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>)>,
-    dmx_dancer: Query<'w, 's, (&'static DmxBlueDancer, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>)>,
-    fans: Query<'w, 's, (&'static DmxStandFan, &'static mut Transform), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>)>,
-    shutters: Query<'w, 's, (&'static mut ShopNightShutter, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>)>,
-    doors: Query<'w, 's, (&'static mut ShopSlidingDoor, &'static mut Transform), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopFolk>, Without<CityNightShopPool>)>,
-    folks: Query<'w, 's, (&'static ShopFolk, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<CityNightShopPool>)>,
-    shop_pools: Query<'w, 's, (&'static CityNightShopPool, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>)>,
+    snow_kings: Query<'w, 's, (&'static MixueSnowKing, &'static mut Transform), (Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>, Without<MinistopSoftServePair>)>,
+    dancers: Query<'w, 's, (&'static TgddTubeDancer, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>, Without<MinistopSoftServePair>)>,
+    arms: Query<'w, 's, (&'static TgddTubeArm, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>, Without<MinistopSoftServePair>)>,
+    dmx_dancer: Query<'w, 's, (&'static DmxBlueDancer, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>, Without<MinistopSoftServePair>)>,
+    fans: Query<'w, 's, (&'static DmxStandFan, &'static mut Transform), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>, Without<MinistopSoftServePair>)>,
+    shutters: Query<'w, 's, (&'static mut ShopNightShutter, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>, Without<MinistopSoftServePair>)>,
+    doors: Query<'w, 's, (&'static mut ShopSlidingDoor, &'static mut Transform), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopFolk>, Without<CityNightShopPool>, Without<MinistopSoftServePair>)>,
+    folks: Query<'w, 's, (&'static ShopFolk, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<CityNightShopPool>, Without<MinistopSoftServePair>)>,
+    shop_pools: Query<'w, 's, (&'static CityNightShopPool, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<MinistopSoftServePair>)>,
+    ministop_pairs: Query<'w, 's, &'static mut Visibility, (With<MinistopSoftServePair>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<ShopNightShutter>, Without<ShopFolk>, Without<CityNightShopPool>)>,
     glows: Query<'w, 's, (&'static ShopInteriorGlow, &'static MeshMaterial3d<StandardMaterial>)>,
     ext_glows: Query<'w, 's, (&'static ShopInteriorGlow, &'static MeshMaterial3d<crate::shaders::ShopInteriorMaterial>)>,
 }
@@ -1478,16 +1700,32 @@ pub fn animate_walkin_shops_system(mut p: ShopAnimParams) {
     let dt = p.time.delta_secs().min(0.05);
     let t = p.time.elapsed_secs();
     let rain = p.life.as_deref().map_or(0.0, |l| l.rain_intensity);
-    let hour = p
-        .lighting
-        .as_deref()
-        .map_or(11.0, |l| l.photo_hour.unwrap_or(if l.is_night() { 23.5 } else { 11.0 }));
+    let (hour, weekday) = if let Some(ov) = p.clock_override.as_deref() {
+        (ov.hour, ov.weekday)
+    } else {
+        let now_local = Local::now();
+        let h = p.lighting.as_deref().map_or(11.0, |l| {
+            l.photo_hour.unwrap_or(if l.is_night() { 23.5 } else { 11.0 })
+        });
+        (h, now_local.weekday())
+    };
+    let walker_pos = p.fp.as_deref().and_then(|fp| fp.on_street.then_some(fp.pos));
+    let weekend_eve_dry = matches!(weekday, Weekday::Sat | Weekday::Sun)
+        && (17.0..=21.5).contains(&hour)
+        && rain < 0.05;
 
     for (sk, mut tf) in &mut p.snow_kings {
-        let bounce = (t * 4.2).sin().abs() * 0.10;
-        let sway = (t * 2.1).sin() * 0.22;
+        let amp = if weekend_eve_dry { 1.45 } else { 1.0 };
+        let bounce = (t * 4.2 * amp).sin().abs() * 0.10 * amp;
+        let sway = (t * 2.1 * amp).sin() * 0.22 * amp;
         tf.translation.y = sk.base_y + bounce;
-        tf.rotation = Quat::from_rotation_y(sk.base_yaw + sway) * Quat::from_rotation_z((t * 4.2).cos() * 0.08);
+        tf.rotation = Quat::from_rotation_y(sk.base_yaw + sway) * Quat::from_rotation_z((t * 4.2).cos() * 0.08 * amp);
+        if weekend_eve_dry
+            && walker_pos.is_some_and(|w| w.distance(Vec2::new(tf.translation.x, tf.translation.z)) < 5.0)
+            && let Some(eng) = p.audio.as_deref_mut()
+        {
+            eng.play_sfx(SfxKind::Mixue);
+        }
     }
 
     let tgdd_active = is_shop_open(VnShopBrand::Tgdd, hour) && rain < 0.05;
@@ -1519,7 +1757,7 @@ pub fn animate_walkin_shops_system(mut p: ShopAnimParams) {
     }
 
     let dmx_open = is_shop_open(VnShopBrand::DienMayXanh, hour);
-    let dmx_active = dmx_open && rain < 0.05;
+    let dmx_active = dmx_open && rain < 0.05 && (9.0..=21.0).contains(&hour);
     for (dd, mut tf, mut vis) in &mut p.dmx_dancer {
         *vis = if dmx_active { Visibility::Inherited } else { Visibility::Hidden };
         if dmx_active {
@@ -1527,6 +1765,14 @@ pub fn animate_walkin_shops_system(mut p: ShopAnimParams) {
             tf.translation = dd.base_pos + Vec3::new(0.0, hop, 0.0);
             tf.rotation = dd.base_rot * Quat::from_rotation_y((t * 1.1).sin() * 0.35) * Quat::from_rotation_z((t * 2.2).sin() * 0.12);
         }
+    }
+    let ministop_pair_vis = if rain < 0.05 && (14.0..=20.0).contains(&hour) {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for mut vis in &mut p.ministop_pairs {
+        *vis = ministop_pair_vis;
     }
     for (fan, mut tf) in &mut p.fans {
         if dmx_open {
@@ -1547,11 +1793,15 @@ pub fn animate_walkin_shops_system(mut p: ShopAnimParams) {
         };
     }
 
-    let walker_pos = p.fp.as_deref().and_then(|fp| fp.on_street.then_some(fp.pos));
     for (mut door, mut tf) in &mut p.doors {
         let open = is_shop_open(door.brand, hour);
         let near = walker_pos.is_some_and(|w| w.distance(Vec2::new(door.base_center.x, door.base_center.z)) < 1.7);
         let want = if open && near { 1.0 } else { 0.0 };
+        if want > 0.5 && door.open_t <= 0.01 && door.side < 0.0
+            && let Some(eng) = p.audio.as_deref_mut()
+        {
+            eng.play_sfx(SfxKind::Ding);
+        }
         let step = (want - door.open_t).clamp(-dt * 2.6, dt * 2.6);
         door.open_t = (door.open_t + step).clamp(0.0, 1.0);
         let slide = door.half_span + door.open_t * (door.half_span * 1.45);
@@ -1630,7 +1880,7 @@ mod tests {
 
         let (set, walk_ins) = city_shop_set("hcm");
         assert_eq!(set.len(), 12);
-        assert_eq!(walk_ins, 10);
+        assert_eq!(walk_ins, 11);
 
         let doors = world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
             world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
@@ -1658,15 +1908,15 @@ mod tests {
         });
         world.flush();
 
-        assert_eq!(doors.len(), 10, "HCM must spawn 10 walk-in shop doorways");
-        assert_eq!(world.query::<&WalkInShopRoom>().iter(&world).count(), 10);
+        assert_eq!(doors.len(), 11, "HCM must spawn 11 walk-in shop doorways (incl. restored Ministop)");
+        assert_eq!(world.query::<&WalkInShopRoom>().iter(&world).count(), 11);
         assert!(world.query::<&MixueSnowKing>().iter(&world).count() >= 1);
         assert_eq!(world.query::<&TgddTubeDancer>().iter(&world).count(), 6);
         assert!(world.query::<&DmxBlueDancer>().iter(&world).count() >= 1);
         assert_eq!(world.query::<&DmxStandFan>().iter(&world).count(), 3);
-        assert_eq!(world.query::<&ShopSlidingDoor>().iter(&world).count(), 20);
-        assert_eq!(world.query::<&ShopFolk>().iter(&world).count(), 60);
-        // 10 HCM walk-in shops minus GS25 (24h) = 9 non-24h slatted shutters
+        assert_eq!(world.query::<&ShopSlidingDoor>().iter(&world).count(), 22);
+        assert_eq!(world.query::<&ShopFolk>().iter(&world).count(), 66);
+        // 11 HCM walk-in shops minus GS25 & Ministop (24h) = 9 non-24h slatted shutters
         assert_eq!(world.query::<&ShopNightShutter>().iter(&world).count(), 9);
 
         let ents: Vec<Entity> = world.query_filtered::<Entity, With<BackdropEntity>>().iter(&world).collect();
@@ -1742,8 +1992,74 @@ mod tests {
             .iter(&world)
             .count();
         assert_eq!(
-            ext_count, 10,
+            ext_count,
+            city_shop_set("hcm").1,
             "every walk-in shop interior glow panel must use ShopInteriorMaterial, got {ext_count}"
         );
+    }
+
+    #[test]
+    fn spawns_ministop_and_counter_panel_extra_decals() {
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+        let mut fonts = FontEngine::from_assets_dir(&assets_dir);
+        let mut brands = BrandRegistry::new(assets_dir);
+
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(BackdropAssets::default());
+
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut ba: Mut<BackdropAssets>| {
+                        let mut cmds = world.commands();
+                        let grid = spawn_city_grid(&mut cmds, &mut meshes, &mut mats, &mut imgs, &mut ba, &spec, false);
+                        spawn_walkin_shops_with_quality(
+                            &mut cmds,
+                            &mut meshes,
+                            &mut mats,
+                            &mut imgs,
+                            &mut ba,
+                            &mut brands,
+                            &mut fonts,
+                            &grid.shop_fronts,
+                            "hcm",
+                            false,
+                            EffectiveQuality::High,
+                            0.0,
+                        );
+                    })
+                })
+            })
+        });
+        world.flush();
+
+        let walk_in_count = city_shop_set("hcm").1;
+        assert!(
+            world
+                .query::<&WalkInShopRoom>()
+                .iter(&world)
+                .any(|r| r.chain == "ministop"),
+            "HCM must spawn a walk-in Ministop shop"
+        );
+        assert_eq!(
+            world.query::<&ShopPanelDecal>().iter(&world).count(),
+            walk_in_count,
+            "every walk-in shop must mount its rects.panel counter decal"
+        );
+        assert_eq!(
+            world.query::<&ShopExtraDecal>().iter(&world).count(),
+            walk_in_count,
+            "every walk-in shop with rects.extra must mount its 3D extra decal"
+        );
+        assert_eq!(
+            world.query::<&MinistopSoftServePair>().iter(&world).count(),
+            1,
+            "Ministop must spawn its dry-afternoon mother+child soft-serve pair"
+        );
+        assert!(is_shop_open(VnShopBrand::Ministop, 3.0), "Ministop is open 24/7");
     }
 }

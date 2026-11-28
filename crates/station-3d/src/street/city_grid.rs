@@ -1700,8 +1700,8 @@ mod tests {
             .collect();
         assert_eq!(
             shop_pools.len(),
-            10,
-            "CityNightShopPool must spawn ONLY on the 10 walk-in shops"
+            crate::street::shops_walkin::city_shop_set("hcm").1,
+            "CityNightShopPool must spawn ONLY on walk-in shops"
         );
         assert!(
             shop_pools.iter().any(|(b, v)| b.is_24h() && *v == Visibility::Inherited),
