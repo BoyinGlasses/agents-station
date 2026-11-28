@@ -1,11 +1,14 @@
 use crate::atomic::{write_bytes_atomic, write_json_atomic};
 use crate::redact::redact;
 use crate::shared::quick_choices::{QuickChoice, quick_choices};
-use crate::state::bg_sessions::{BgProbeResult, print_settings, probe_claude_bg};
+use crate::state::bg_sessions::{BgProbeResult, BgSessionWatcher, BgWatcherEvent, print_settings, probe_claude_bg};
 use crate::state::git::CREATE_NO_WINDOW;
-use crate::store::agent_rpc::{encode_rpc_request, parse_rpc_line};
-use crate::store::cli_command::{ResolvedCli, find_in_path};
-use crate::store::shots::shots_in;
+use crate::store::agent_rpc::{
+    AgentRpcClient, ApprovalReply, RpcProtocolKind, RpcSessionEvent, build_acp_prompt_sequence,
+    parse_rpc_line,
+};
+use crate::store::cli_command::{ResolvedCli, find_claude_bin, find_in_path};
+use crate::store::shots::{ShotOpts, shoot_local_page, shots_in};
 use base64::Engine;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -60,8 +63,10 @@ pub fn resolve_agent_cli(agent: &str) -> Option<ResolvedCli> {
             });
         }
     }
+    if agent == "claude" {
+        return find_claude_bin();
+    }
     let names: &[&str] = match agent {
-        "claude" => &["claude.exe", "claude.cmd", "claude"],
         "codex" => &["codex.exe", "codex.cmd", "codex"],
         "opencode" => &["opencode.exe", "opencode.cmd", "opencode"],
         "antigravity" => &["agy.exe", "agy"],
@@ -131,17 +136,7 @@ pub fn build_command_for_cli(cli: &ResolvedCli, req: &TaskStartRequest) -> Optio
         }
         "antigravity" => {
             args.push("--acp".into());
-            let init = encode_rpc_request(
-                1,
-                "initialize",
-                json!({ "clientInfo": { "name": "agents-station" } }),
-            );
-            let turn = encode_rpc_request(
-                2,
-                "session/prompt",
-                json!({ "cwd": req.dir, "prompt": [{ "type": "text", "text": prompt }] }),
-            );
-            stdin_payload = Some(format!("{init}{turn}"));
+            stdin_payload = Some(build_acp_prompt_sequence(&req.dir, &prompt));
         }
         "zcode" => {
             args.push("-p".into());
@@ -210,6 +205,17 @@ pub struct WorkRequest {
     pub data_dir: Option<PathBuf>,
     pub port: Option<u16>,
     pub thread_key: Option<String>,
+    pub task_id: Option<String>,
+    pub station_exe: Option<PathBuf>,
+}
+
+fn hook_send_cmd(station_exe: Option<&Path>) -> String {
+    let exe = station_exe
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_else(|| PathBuf::from("agents-station"));
+    let fwd = exe.to_string_lossy().replace('\\', "/");
+    format!("\"{fwd}\" hook")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -427,9 +433,9 @@ pub fn build_work_command(
                     args.push(sid.to_owned());
                 }
                 if let Some(port) = req.port {
-                    let bin_str = cli.file.to_string_lossy().replace('\\', "/");
+                    let send_cmd = hook_send_cmd(req.station_exe.as_deref());
                     args.push("--settings".into());
-                    args.push(crate::state::bg_sessions::bg_settings(port, &bin_str));
+                    args.push(crate::state::bg_sessions::bg_settings(port, &send_cmd));
                 }
                 args.push("--".into());
                 args.push(prompt);
@@ -451,9 +457,10 @@ pub fn build_work_command(
                     }
                 }
                 if let Some(port) = req.port {
-                    let bin_str = cli.file.to_string_lossy().replace('\\', "/");
+                    let send_cmd = hook_send_cmd(req.station_exe.as_deref());
+                    let tid = req.task_id.as_deref().unwrap_or("live");
                     args.push("--settings".into());
-                    args.push(print_settings(port, "live", &bin_str));
+                    args.push(print_settings(port, tid, &send_cmd));
                 }
             }
         }
@@ -535,6 +542,7 @@ pub struct TaskManager {
     recent: VecDeque<u64>,
     binds: HashMap<String, (String, String)>,
     bg_probe: BgProbeResult,
+    bg_watcher: BgSessionWatcher,
     command_override: Option<CommandOverride>,
     timeout: Duration,
     seq: u64,
@@ -555,10 +563,34 @@ impl TaskManager {
             recent: VecDeque::new(),
             binds: HashMap::new(),
             bg_probe: BgProbeResult::default(),
+            bg_watcher: BgSessionWatcher::default(),
             command_override: None,
             timeout: DEFAULT_TASK_TIMEOUT,
             seq: 0,
         }
+    }
+
+    pub fn track_bg_job(&mut self, task_id: String, job_id: String, started_at: u64) {
+        self.bg_watcher.track(task_id, job_id, started_at);
+    }
+
+    pub fn poll_bg_rows(&mut self, rows: &[Value], now_ms: u64) -> Vec<BgWatcherEvent> {
+        let evs = self.bg_watcher.poll_rows(rows, now_ms);
+        for ev in &evs {
+            match ev {
+                BgWatcherEvent::SidBound { task_id, sid } => {
+                    if let Some(rec) = self.running.get_mut(task_id) {
+                        rec.sid = Some(sid.clone());
+                    }
+                }
+                BgWatcherEvent::Ended { task_id, status, error } => {
+                    let err = error.as_deref().unwrap_or("");
+                    let _ = self.complete_with_status(task_id, status, "", err);
+                }
+                BgWatcherEvent::Phase { .. } => {}
+            }
+        }
+        evs
     }
 
     pub fn set_command_override(&mut self, f: CommandOverride) {
@@ -777,6 +809,10 @@ impl TaskManager {
                 return reg;
             }
             let id = reg["task"]["id"].as_str().unwrap_or("").to_owned();
+            req.task_id = Some(id.clone());
+            if req.station_exe.is_none() {
+                req.station_exe = std::env::current_exe().ok();
+            }
             let saved_imgs = req
                 .data_dir
                 .as_deref()
@@ -916,6 +952,14 @@ impl TaskManager {
                     let ok = status.map(|s| s.success()).unwrap_or(false) && stream_err.is_none();
                     let err_s = stream_err.unwrap_or_else(|| String::from_utf8_lossy(&err_buf).into_owned());
                     let out_s = stream_result.unwrap_or(out_raw);
+                    if req.use_bg
+                        && let Some(bg_info) = crate::state::bg_sessions::parse_backgrounded(&out_s)
+                    {
+                        tasks_bg
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .track_bg_job(id_bg.clone(), bg_info.id, now_ms);
+                    }
                     let finished = {
                         let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
                         guard.complete(&id_bg, ok, &out_s, &err_s)
@@ -1095,6 +1139,130 @@ pub fn start_and_spawn(
     });
 
     res
+}
+
+/// Captures loopback page screenshots requested by a completed task (`SCREENSHOT: http://localhost...`).
+pub fn capture_task_shots(urls: &[String]) -> Vec<String> {
+    urls.iter()
+        .take(3)
+        .filter_map(|u| shoot_local_page(u, ShotOpts::default(), None))
+        .collect()
+}
+
+/// Runs an interactive Codex (`app-server`) or ACP (`agy --acp`, `opencode acp`) turn
+/// over `AgentRpcClient`, bridging server permission requests through `on_permission`.
+pub async fn run_interactive_rpc_turn<F, Fut>(
+    rpc: &AgentRpcClient,
+    kind: RpcProtocolKind,
+    cwd: &str,
+    prompt: &str,
+    events_rx: &mut tokio::sync::mpsc::Receiver<RpcSessionEvent>,
+    mut on_permission: F,
+    timeout: Duration,
+) -> anyhow::Result<String>
+where
+    F: FnMut(Value, String, String, Value, Vec<(String, String)>) -> Fut,
+    Fut: std::future::Future<Output = ApprovalReply>,
+{
+    let init_params = match kind {
+        RpcProtocolKind::CodexAppServer => json!({
+            "clientInfo": { "name": "agents-station", "version": "0.1.0" },
+        }),
+        RpcProtocolKind::Acp => json!({
+            "protocolVersion": 1,
+            "clientInfo": { "name": "agents-station", "version": "0.1.0" },
+        }),
+    };
+    rpc.request("initialize", init_params, Some(Duration::from_secs(10)))
+        .await?;
+    match kind {
+        RpcProtocolKind::CodexAppServer => {
+            let _ = rpc.notify("initialized", None).await;
+            let thread = rpc
+                .request("thread/start", json!({ "cwd": cwd }), Some(Duration::from_secs(10)))
+                .await?;
+            let thread_id = thread
+                .get("thread")
+                .and_then(|t| t.get("id"))
+                .or_else(|| thread.get("threadId"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let _ = rpc
+                .request(
+                    "turn/start",
+                    json!({
+                        "threadId": thread_id,
+                        "input": [{ "type": "text", "text": prompt }],
+                    }),
+                    Some(Duration::from_secs(15)),
+                )
+                .await?;
+        }
+        RpcProtocolKind::Acp => {
+            let sess = rpc
+                .request(
+                    "session/new",
+                    json!({ "cwd": cwd, "mcpServers": [] }),
+                    Some(Duration::from_secs(10)),
+                )
+                .await?;
+            let session_id = sess
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let _ = rpc
+                .notify(
+                    "session/prompt",
+                    Some(json!({
+                        "sessionId": session_id,
+                        "cwd": cwd,
+                        "prompt": [{ "type": "text", "text": prompt }],
+                    })),
+                )
+                .await;
+        }
+    }
+
+    let mut text = String::new();
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() {
+            anyhow::bail!("RPC turn timed out");
+        }
+        match tokio::time::timeout(rem, events_rx.recv()).await {
+            Ok(Some(RpcSessionEvent::MessageChunk { text: chunk })) => text.push_str(&chunk),
+            Ok(Some(RpcSessionEvent::PermissionRequest {
+                req_id,
+                method,
+                tool,
+                input,
+                options,
+            })) => {
+                let decision = on_permission(req_id.clone(), method, tool, input, options).await;
+                let _ = rpc.respond_approval(req_id, decision).await;
+            }
+            Ok(Some(RpcSessionEvent::TurnCompleted { error, .. })) => {
+                if let Some(err) = error {
+                    anyhow::bail!("{err}");
+                }
+                return Ok(text);
+            }
+            Ok(Some(RpcSessionEvent::Closed { error })) => {
+                if let Some(err) = error
+                    && text.is_empty()
+                {
+                    anyhow::bail!("{err}");
+                }
+                return Ok(text);
+            }
+            Ok(Some(RpcSessionEvent::Step { .. } | RpcSessionEvent::StepDone { .. })) => {}
+            Ok(None) => return Ok(text),
+            Err(_) => anyhow::bail!("RPC turn timed out"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1517,5 +1685,42 @@ mod tests {
         let reloaded = load_threads(&data_dir, 30_000_000);
         assert_eq!(reloaded.len(), 1);
         assert_eq!(reloaded.get("dir:/repo").unwrap().sid, "sid-1");
+    }
+
+    #[test]
+    fn claude_settings_uses_station_hook_binary_not_claude_exe() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = ResolvedCli {
+            file: PathBuf::from(r"C:\Users\me\AppData\Roaming\npm\claude.exe"),
+            args: Vec::new(),
+            protocol: None,
+        };
+        let req = WorkRequest {
+            dir: dir.path().to_string_lossy().into_owned(),
+            text: "Run tests".into(),
+            agent: "claude".into(),
+            port: Some(4310),
+            task_id: Some("job_42".into()),
+            station_exe: Some(PathBuf::from(r"C:\Program Files\AgentsStation\agents-station.exe")),
+            ..Default::default()
+        };
+        let spec = build_work_command(&cli, &req, &[]).expect("print spec");
+        let settings_idx = spec.args.iter().position(|a| a == "--settings").expect("--settings");
+        let parsed: Value = serde_json::from_str(&spec.args[settings_idx + 1]).expect("valid json");
+        let cmd = parsed["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            .as_str()
+            .expect("hook command");
+        assert!(
+            cmd.contains("agents-station.exe\" hook") || cmd.contains("agents-station.exe hook"),
+            "hook settings must invoke agents-station.exe hook, got: {cmd}"
+        );
+        assert!(
+            !cmd.contains("claude.exe"),
+            "hook settings must NEVER invoke claude.exe as hook binary: {cmd}"
+        );
+        assert!(
+            cmd.contains("task=job_42"),
+            "print_settings must pass actual task_id: {cmd}"
+        );
     }
 }
