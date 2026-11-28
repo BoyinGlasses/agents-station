@@ -2,17 +2,33 @@
 //! cabinet + e-scooter row with 5-bar battery gauges (`street-ev`), Korean Photo Studio
 //! (`street-photo`), and 20×44ft Pickleball court + doubles rally (`street-pickle`).
 
+use crate::audio::{SfxEngine, SfxKind};
 use crate::backdrops::{BackdropAssets, BackdropEntity};
+use crate::cast::{CastClock, CastEvents};
+use crate::life::OfficeLifeState;
 use crate::palette::WorldEntity;
 use crate::street::city_grid::{CityGridData, STREET_W};
+use crate::street::scenes_b::{
+    ScheduledVignette, StreetClockOverride, VignetteKind, VignetteSchedule, is_vn_lunar_1_or_15,
+};
 use crate::street::{GY, PAVE_Y, SpotFinder, StreetMeshBuilder, spawn_backdrop_uv_quad};
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use chrono::Weekday;
+use chrono::{Datelike, NaiveDate, Timelike};
 use station_canvas2d::street_surfaces::{
     draw_atm_atlas, draw_ev_cabinet_atlas, draw_photo_studio_atlas, draw_pickleball_atlas,
 };
 use station_canvas2d::{FontEngine, RgbaSurface};
 use std::f32::consts::{FRAC_PI_2, PI};
+
+/// Hanoi Ring Road 1 Low-Emission Zone (LEZ) signpost takes effect on `2026-07-01` (`street-ev.js`).
+pub fn is_hanoi_lez_active(city: &str, date: NaiveDate) -> bool {
+    let is_hn = city.eq_ignore_ascii_case("hn") || city.eq_ignore_ascii_case("hanoi");
+    let Some(effective) = NaiveDate::from_ymd_opt(2026, 7, 1) else {
+        return false;
+    };
+    is_hn && date >= effective
+}
 
 // USA Pickleball official court dimensions in metres (`street-pickle.js:30`)
 const PB_W: f32 = 6.096;
@@ -25,7 +41,15 @@ const PB_TOP: f32 = 0.22;
 pub struct StreetAtmBooth;
 
 #[derive(Component)]
+pub struct AtmPaydayQueue;
+
+#[derive(Component)]
 pub struct StreetEvStation;
+
+#[derive(Component)]
+pub struct EvLockerDoor {
+    pub base_rot: Quat,
+}
 
 #[derive(Component)]
 pub struct StreetHanoiLezSign;
@@ -145,8 +169,39 @@ pub fn spawn_street_scenes_a_with_city(
     night: bool,
     city: &str,
 ) {
+    spawn_street_scenes_a_with_city_and_date(
+        commands,
+        meshes,
+        materials,
+        images,
+        ba,
+        fonts,
+        grid,
+        finder,
+        night,
+        city,
+        chrono::Local::now().date_naive(),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_street_scenes_a_with_city_and_date(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    ba: &mut BackdropAssets,
+    fonts: &mut FontEngine,
+    grid: &CityGridData,
+    finder: &mut SpotFinder,
+    night: bool,
+    city: &str,
+    date: NaiveDate,
+) {
     let mut solid = StreetMeshBuilder::default();
     let mut glass = StreetMeshBuilder::default();
+    let mut atm_queue = StreetMeshBuilder::default();
+    let mut pb_players = StreetMeshBuilder::default();
 
     // ==================== 1. VIETCOMBANK ATM BOOTH (`street-atm.js`) ====================
     if let Some(f) = finder
@@ -180,10 +235,10 @@ pub fn spawn_street_scenes_a_with_city(
         solid.push_box_rot(f.at(bx, -0.06, h0 + 0.98), Vec3::new(0.56, 0.04, 0.24), rot * Quat::from_rotation_x(0.32), "#3A3F47");
         solid.push_cyl(f.at(bx + 0.55, -0.40, h0 + 0.18), 0.11, 0.10, 0.36, 10, "#2B2F36");
 
-        // Payday queue figures waiting along the sidewalk
+        // Payday queue figures waiting along the sidewalk (shown on paydays)
         for (k, qx) in [0.15_f32, 0.95, 1.75].iter().enumerate() {
             let shirts = ["#2E6FB5", "#1F9E4A", "#B85C7A"];
-            push_figure(&mut solid, f.at(*qx, 0.85, -0.06), f.yaw, shirts[k], "#2B2F36", "#241E1A");
+            push_figure(&mut atm_queue, f.at(*qx, 0.85, -0.06), f.yaw, shirts[k], "#2B2F36", "#241E1A");
         }
 
         // UV-cropped Vietcombank 512×512 ATM atlas panels (ZERO uncropped sprite sheet!)
@@ -233,17 +288,21 @@ pub fn spawn_street_scenes_a_with_city(
     {
         let rot = f.face_out_rot();
         let (cw, ch, cd) = (1.76, 2.08, 0.68);
-        // White cabinet body + green canopy roof + concrete plinth
+        // White cabinet body + green canopy roof + concrete plinth + hinged battery locker door
         solid.push_box_rot(f.at(0.0, 0.0, 0.04), Vec3::new(cw + 0.24, 0.08, cd + 0.24), rot, "#A9AEB4");
         solid.push_box_rot(f.at(0.0, 0.0, 0.08 + ch * 0.5), Vec3::new(cw, ch, cd), rot, "#F4F6F5");
         solid.push_box_rot(f.at(0.0, 0.12, 0.08 + ch + 0.04), Vec3::new(cw + 0.22, 0.08, cd + 0.36), rot, "#00A651");
-        let spawn_lez = crate::street::scenes_b::VignetteSchedule::is_active(
-            crate::street::scenes_b::VignetteKind::HanoiLezSign,
-            10.0,
-            Weekday::Mon,
-            false,
-            city,
-        );
+        let door_mesh = ba.add_mesh(meshes, Mesh::from(Cuboid::new(0.28, 0.22, 0.025)));
+        let door_mat = ba.mat(materials, "#00A651", 0.35, 0.2);
+        commands.spawn((
+            WorldEntity,
+            BackdropEntity,
+            EvLockerDoor { base_rot: rot },
+            Mesh3d(door_mesh),
+            MeshMaterial3d(door_mat),
+            Transform::from_translation(f.at(-0.36, cd * 0.5 + 0.02, 0.08 + 0.92)).with_rotation(rot),
+        ));
+        let spawn_lez = is_hanoi_lez_active(city, date);
         if spawn_lez {
             // Hanoi Ring Road 1 LEZ signpost beside cabinet (Hanoi only)
             solid.push_cyl(f.at(1.32, 0.25, 1.10), 0.03, 0.03, 2.20, 8, "#5E6670");
@@ -571,11 +630,12 @@ pub fn spawn_street_scenes_a_with_city(
         let paddle_mat = ba.mat(materials, "#FFFFFF", 0.45, 0.1);
         for (idx, (px, pz, pyaw, sh, pa)) in players.iter().enumerate() {
             let py = if site.axis_x { *pyaw } else { *pyaw + FRAC_PI_2 };
-            push_figure(&mut solid, pt(*px, PB_TOP + 0.02, *pz), py, sh, pa, "#241E1A");
+            push_figure(&mut pb_players, pt(*px, PB_TOP + 0.02, *pz), py, sh, pa, "#241E1A");
             let base_rot = Quat::from_rotation_y(py) * Quat::from_rotation_x(0.4);
             commands.spawn((
                 WorldEntity,
                 BackdropEntity,
+                ScheduledVignette { kind: VignetteKind::Pickleball },
                 PicklePlayerPaddle {
                     base_rot,
                     phase: idx as f32 * 1.57,
@@ -612,6 +672,7 @@ pub fn spawn_street_scenes_a_with_city(
         commands.spawn((
             WorldEntity,
             BackdropEntity,
+            ScheduledVignette { kind: VignetteKind::Pickleball },
             PickleRallyBall {
                 origin: Vec3::new(cx, GY, cz),
                 axis_x: site.axis_x,
@@ -625,43 +686,161 @@ pub fn spawn_street_scenes_a_with_city(
     }
 
     let solid_mat = ba.mat(materials, "#FFFFFF", 0.62, 0.12);
-    solid.spawn(commands, meshes, ba, solid_mat);
+    solid.spawn(commands, meshes, ba, solid_mat.clone());
+    if let Some(ent) = atm_queue.spawn(commands, meshes, ba, solid_mat.clone()) {
+        commands.entity(ent).insert(AtmPaydayQueue);
+    }
+    if let Some(ent) = pb_players.spawn(commands, meshes, ba, solid_mat) {
+        commands.entity(ent).insert(ScheduledVignette { kind: VignetteKind::Pickleball });
+    }
     let glass_mat = ba.mat_blend(materials, "#D6ECF7", 0.28, 0.12, false);
     glass.spawn(commands, meshes, ba, glass_mat);
 }
 
-/// Zero-allocation animation for Pickleball doubles rally arc, player paddles, & Korean Photo Studio booth flash.
 #[allow(clippy::type_complexity)]
+#[derive(SystemParam)]
+pub struct ScenesAAnimParams<'w, 's> {
+    clock_override: Option<Res<'w, StreetClockOverride>>,
+    life: Option<Res<'w, OfficeLifeState>>,
+    cast_clock: Option<Res<'w, CastClock>>,
+    cast_events: Option<Res<'w, CastEvents>>,
+    sfx: Option<ResMut<'w, SfxEngine>>,
+    tf_set: ParamSet<
+        'w,
+        's,
+        (
+            Query<'w, 's, (&'static PickleRallyBall, &'static mut Transform)>,
+            Query<'w, 's, (&'static PicklePlayerPaddle, &'static mut Transform)>,
+            Query<'w, 's, (&'static EvLockerDoor, &'static mut Transform)>,
+        ),
+    >,
+    vis_set: ParamSet<
+        'w,
+        's,
+        (
+            Query<'w, 's, (&'static StreetPhotoFlash, &'static mut Visibility)>,
+            Query<'w, 's, &'static mut Visibility, With<AtmPaydayQueue>>,
+        ),
+    >,
+}
+
+/// Zero-allocation animation for Pickleball doubles rally arc, player paddles, Korean Photo Studio
+/// booth flash, ATM payday queue, and V-Green EV locker door (all gated by schedule & rain).
 pub fn animate_street_scenes_a_system(
     time: Res<Time>,
-    mut balls: Query<(&PickleRallyBall, &mut Transform), Without<PicklePlayerPaddle>>,
-    mut paddles: Query<(&PicklePlayerPaddle, &mut Transform), Without<PickleRallyBall>>,
-    mut flashes: Query<(&StreetPhotoFlash, &mut Visibility)>,
+    mut p: ScenesAAnimParams,
+    mut prev_pock_sign: Local<i8>,
+    mut prev_flash_on: Local<bool>,
+    mut last_atm_bucket: Local<u32>,
 ) {
     let t = time.elapsed_secs();
-    for (b, mut tf) in &mut balls {
+    let (hour, weekday, is_lunar) = if let Some(ov) = p.clock_override.as_deref() {
+        (ov.hour, ov.weekday, ov.is_lunar_1_or_15)
+    } else {
+        let now = chrono::Local::now();
+        (
+            now.hour() as f32 + now.minute() as f32 / 60.0,
+            now.weekday(),
+            is_vn_lunar_1_or_15(now.date_naive()),
+        )
+    };
+    let raining = p.life.as_deref().is_some_and(|l| l.rain_intensity > 0.05);
+    let ci_green = p.cast_events.as_deref().is_some_and(|e| e.ci_green);
+    let pickle_active = VignetteSchedule::is_active_with_weather(
+        VignetteKind::Pickleball,
+        hour,
+        weekday,
+        is_lunar,
+        "hn",
+        raining,
+    ) || (ci_green && !raining);
+    let photo_open = VignetteSchedule::is_active_with_weather(
+        VignetteKind::PhotoStudio,
+        hour,
+        weekday,
+        is_lunar,
+        "hn",
+        raining,
+    );
+    let is_payday = p.cast_clock.as_deref().is_some_and(CastClock::is_payday);
+    let low_battery = p
+        .cast_events
+        .as_deref()
+        .is_some_and(|e| e.battery_present && e.battery_pct < 20);
+
+    let mut play_pock = false;
+    if pickle_active {
         let u = (t * 0.95).sin();
-        let along = u * 4.4;
-        let across = (t * 0.48).cos() * 1.35;
-        let arc_y = (1.0 - u * u) * 1.15;
-        let offset = if b.axis_x {
-            Vec3::new(along, 0.0, across)
-        } else {
-            Vec3::new(across, 0.0, -along)
-        };
-        tf.translation = Vec3::new(b.origin.x + offset.x, b.court_y + arc_y, b.origin.z + offset.z);
+        let sign = if u >= 0.0 { 1 } else { -1 };
+        if *prev_pock_sign != 0 && sign != *prev_pock_sign {
+            play_pock = true;
+        }
+        *prev_pock_sign = sign;
+        for (b, mut tf) in &mut p.tf_set.p0() {
+            let along = u * 4.4;
+            let across = (t * 0.48).cos() * 1.35;
+            let arc_y = (1.0 - u * u) * 1.15;
+            let offset = if b.axis_x {
+                Vec3::new(along, 0.0, across)
+            } else {
+                Vec3::new(across, 0.0, -along)
+            };
+            tf.translation = Vec3::new(b.origin.x + offset.x, b.court_y + arc_y, b.origin.z + offset.z);
+        }
+        for (pad, mut tf) in &mut p.tf_set.p1() {
+            let swing = (t * 2.8 + pad.phase).sin().max(0.0).powi(2) * 0.85;
+            tf.rotation = pad.base_rot * Quat::from_rotation_z(-swing);
+        }
     }
-    for (p, mut tf) in &mut paddles {
-        let swing = (t * 2.8 + p.phase).sin().max(0.0).powi(2) * 0.85;
-        tf.rotation = p.base_rot * Quat::from_rotation_z(-swing);
+    // Hinged EV battery swap locker door opens during low-battery swap cycles
+    let door_angle = if low_battery {
+        ((t * 0.8).sin() * 0.5 + 0.5) * 1.15
+    } else {
+        0.0
+    };
+    for (door, mut tf) in &mut p.tf_set.p2() {
+        tf.rotation = door.base_rot * Quat::from_rotation_y(-door_angle);
     }
-    for (f, mut vis) in &mut flashes {
+
+    let mut any_flash_on = false;
+    for (f, mut vis) in &mut p.vis_set.p0() {
         let cyc = (t + f.phase).rem_euclid(5.2);
-        *vis = if cyc < 0.14 {
+        let on = photo_open && cyc < 0.14;
+        if on {
+            any_flash_on = true;
+        }
+        *vis = if on {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
+    }
+    let play_shutter = any_flash_on && !*prev_flash_on;
+    *prev_flash_on = any_flash_on;
+
+    for mut vis in &mut p.vis_set.p1() {
+        *vis = if is_payday && !raining {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
+    let atm_bucket = (t / 12.0).floor() as u32;
+    let play_beep = is_payday && !raining && atm_bucket != *last_atm_bucket;
+    if play_beep {
+        *last_atm_bucket = atm_bucket;
+    }
+
+    if let Some(sfx) = p.sfx.as_deref_mut() {
+        if play_pock {
+            sfx.play_sfx(SfxKind::Pock);
+        }
+        if play_shutter {
+            sfx.play_sfx(SfxKind::Shutter);
+        }
+        if play_beep {
+            sfx.play_sfx(SfxKind::Beep);
+        }
     }
 }
 
@@ -744,5 +923,50 @@ mod tests {
         assert_eq!(world.resource::<Assets<Mesh>>().len(), 0);
         assert_eq!(world.resource::<Assets<StandardMaterial>>().len(), 0);
         assert_eq!(world.resource::<Assets<Image>>().len(), 0);
+    }
+
+    #[test]
+    fn ev_lez_sign_requires_hanoi_and_2026_07_01() {
+        let before = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+        let on_day = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
+        let after = NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+
+        assert!(!is_hanoi_lez_active("hn", before));
+        assert!(is_hanoi_lez_active("hn", on_day));
+        assert!(is_hanoi_lez_active("hanoi", after));
+        assert!(!is_hanoi_lez_active("hcm", on_day));
+        assert!(!is_hanoi_lez_active("dn", after));
+
+        // Verify 3D spawn gate respects exact date boundary
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+        let mut fonts = FontEngine::from_assets_dir(&assets_dir);
+        for (city, date, expected) in [("hn", before, 0usize), ("hn", on_day, 1), ("hcm", on_day, 0)] {
+            let mut world = World::new();
+            world.insert_resource(Assets::<Mesh>::default());
+            world.insert_resource(Assets::<StandardMaterial>::default());
+            world.insert_resource(Assets::<Image>::default());
+            world.insert_resource(BackdropAssets::default());
+            world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+                world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                    world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                        world.resource_scope(|world, mut ba: Mut<BackdropAssets>| {
+                            let mut cmds = world.commands();
+                            let grid = spawn_city_grid(&mut cmds, &mut meshes, &mut mats, &mut imgs, &mut ba, &spec, false);
+                            let mut finder = SpotFinder::new(grid.office_mid, grid.parks.clone(), grid.plazas.clone(), grid.trees.clone());
+                            spawn_street_scenes_a_with_city_and_date(
+                                &mut cmds, &mut meshes, &mut mats, &mut imgs, &mut ba, &mut fonts, &grid, &mut finder, false, city, date,
+                            );
+                        });
+                    });
+                });
+            });
+            world.flush();
+            assert_eq!(
+                world.query::<&StreetHanoiLezSign>().iter(&world).count(),
+                expected,
+                "LEZ sign count mismatch for city={city} date={date}"
+            );
+        }
     }
 }
