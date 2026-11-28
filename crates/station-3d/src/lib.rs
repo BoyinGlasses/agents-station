@@ -1213,9 +1213,10 @@ pub(crate) mod tests {
                 .count()
                 >= 5
         );
+        let tile_vram = world.resource::<WorldPalette>().floor_tile_vram_bytes();
         assert!(
-            world.resource::<WorldPalette>().floor_tile_vram_bytes() < 1_048_576,
-            "Pro floor tile VRAM must stay < 1 MB"
+            tile_vram < 4_194_304,
+            "Pro mipmapped floor/surface tile VRAM must stay < 4 MB (got {tile_vram} bytes)"
         );
 
         // Unload Pro and verify 0 leaked assets
