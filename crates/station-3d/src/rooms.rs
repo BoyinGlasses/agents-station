@@ -11,7 +11,7 @@ use station_canvas2d::FontEngine;
 use station_canvas2d::office_surfaces::{
     WindowViewKind, draw_blind_fabric, draw_checker_tile, draw_framed_photo, draw_plank_tile,
     draw_restroom_mosaic_tile, draw_server_grid_tile, draw_speckle_rug_tile, draw_subway_tile,
-    draw_wainscot_slats_tile, draw_window_painting,
+    draw_terrace_tiles_8x8, draw_wainscot_slats_tile, draw_window_painting,
 };
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -61,6 +61,7 @@ pub struct SharedSurfaceTiles {
     pub server_grid: Handle<Image>,
     pub mosaic: Handle<Image>,
     pub speckle: Handle<Image>,
+    pub terrace_tiles: Handle<Image>,
     pub wainscot: Handle<Image>,
     pub window_mat: Handle<StandardMaterial>,
     pub blind_mat: Handle<StandardMaterial>,
@@ -88,6 +89,7 @@ impl SharedSurfaceTiles {
         let server_grid = palette.upload_repeating_surface(images, draw_server_grid_tile());
         let mosaic = palette.upload_repeating_surface(images, draw_restroom_mosaic_tile());
         let speckle = palette.upload_repeating_surface(images, draw_speckle_rug_tile());
+        let terrace_tiles = palette.upload_repeating_surface(images, draw_terrace_tiles_8x8());
         let wainscot = palette.upload_repeating_surface(images, draw_wainscot_slats_tile());
         let window_mat =
             palette.textured_unlit(images, materials, draw_window_painting(view_kind, night));
@@ -101,6 +103,7 @@ impl SharedSurfaceTiles {
             server_grid,
             mosaic,
             speckle,
+            terrace_tiles,
             wainscot,
             window_mat,
             blind_mat,
@@ -458,6 +461,27 @@ pub fn spawn_floor_zone_tiled(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn spawn_rug_flat(
+    commands: &mut Commands,
+    palette: &mut WorldPalette,
+    materials: &mut Assets<StandardMaterial>,
+    x: f32,
+    y: f32,
+    z: f32,
+    w: f32,
+    d: f32,
+    color: &str,
+) {
+    let m = palette.mat(materials, color, 0.78, 0.0);
+    commands.spawn((
+        WorldEntity,
+        Mesh3d(palette.unit_rug_rounded.clone()),
+        MeshMaterial3d(m),
+        Transform::from_translation(Vec3::new(x, y, z)).with_scale(Vec3::new(w, 0.014, d)),
+    ));
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_rug_tiled(
     commands: &mut Commands,
     palette: &mut WorldPalette,
@@ -712,18 +736,18 @@ fn spawn_terrace(
     }
 
     let (pos, sz, repeat) = if hq {
-        (Vec3::new(3.4, -0.42, 10.1), Vec3::new(24.6, 0.3, 37.2), Vec2::new(14.0, 22.0))
+        (Vec3::new(3.4, -0.42, 10.1), Vec3::new(24.6, 0.3, 37.2), Vec2::new(7.0, 11.0))
     } else if pro {
-        (Vec3::new(3.4, -0.42, 1.6), Vec3::new(24.6, 0.3, 20.2), Vec2::new(14.0, 12.0))
+        (Vec3::new(3.4, -0.42, 1.6), Vec3::new(24.6, 0.3, 20.2), Vec2::new(7.0, 6.0))
     } else {
-        (Vec3::new(1.6, -0.42, 2.0), Vec3::new(21.0, 0.3, 17.4), Vec2::new(12.0, 10.0))
+        (Vec3::new(1.6, -0.42, 2.0), Vec3::new(21.0, 0.3, 17.4), Vec2::new(6.0, 5.0))
     };
     spawn_box(commands, palette, slab_m, pos, sz);
     let stone_top = palette.tiled_mat_from_handle(
         materials,
-        tiles.server_grid.clone(),
+        tiles.terrace_tiles.clone(),
         repeat,
-        "#484E58",
+        "#FFFFFF",
         0.85,
     );
     spawn_floor_quad(
@@ -917,8 +941,8 @@ pub fn spawn_office_shell(
             sz += 0.4;
         }
 
-        // Cozy sofa rug under sofa (`room-pieces.js:85`)
-        spawn_rug_tiled(commands, palette, materials, tiles.speckle.clone(), -2.1, 0.014, -4.8, 1.85, 1.8, "#CDBA98");
+        // Cozy sofa rug under sofa (`room-pieces.js:85`: distinct y = 0.013 above team areaRug)
+        spawn_rug_flat(commands, palette, materials, -2.1, 0.013, -4.8, 1.85, 1.8, "#CDBA98");
 
         // Baseboard + chair rail trim + crown caps (`cozy-room.js:35-40`)
         spawn_box(commands, palette, trim.clone(), Vec3::new(0.0, 0.1, -5.96), Vec3::new(16.0, 0.2, 0.07));
@@ -928,13 +952,13 @@ pub fn spawn_office_shell(
         spawn_box(commands, palette, cap.clone(), Vec3::new(0.0, 4.25, -6.15), Vec3::new(16.6, 0.14, 0.42));
         spawn_box(commands, palette, cap, Vec3::new(-8.15, 4.25, 0.0), Vec3::new(0.42, 0.14, 12.6));
 
-        // Zone rugs (`cozy-room.js:44-52`)
-        spawn_rug_tiled(commands, palette, materials, tiles.speckle.clone(), -5.2, 0.014, -4.25, 4.3, 2.3, "#D9CCE3");
-        spawn_rug_tiled(commands, palette, materials, tiles.speckle.clone(), 0.6, 0.015, -4.35, 3.0, 2.0, "#C9DDEC");
-        spawn_rug_tiled(commands, palette, materials, tiles.speckle.clone(), -6.85, 0.016, -1.83, 2.0, 2.45, "#CCE3D1");
-        spawn_rug_tiled(commands, palette, materials, tiles.speckle.clone(), 0.0, 0.017, 0.35, 6.9, 5.7, "#E6D3AE");
-        spawn_rug_tiled(commands, palette, materials, tiles.speckle.clone(), -5.5, 0.018, 4.4, 3.8, 2.3, "#EFC9A2");
-        spawn_rug_tiled(commands, palette, materials, tiles.speckle.clone(), -7.45, 0.019, 1.5, 0.9, 1.5, "#8F6240");
+        // Zone rugs (`cozy-room.js:44-52`: flat color without speckle darkening, distinct Y layers)
+        spawn_rug_flat(commands, palette, materials, -5.2, 0.004, -4.25, 4.3, 2.3, "#D9CCE3");
+        spawn_rug_flat(commands, palette, materials, 0.6, 0.0055, -4.35, 3.0, 2.0, "#C9DDEC");
+        spawn_rug_flat(commands, palette, materials, 0.0, 0.007, 0.35, 6.9, 5.7, "#E6D3AE");
+        spawn_rug_flat(commands, palette, materials, -6.85, 0.0085, -1.83, 2.0, 2.45, "#CCE3D1");
+        spawn_rug_flat(commands, palette, materials, -5.5, 0.010, 4.4, 3.8, 2.3, "#EFC9A2");
+        spawn_rug_flat(commands, palette, materials, -7.45, 0.011, 1.5, 0.9, 1.5, "#8F6240");
         let srv_floor = palette.mat(materials, "#262A31", 0.6, 0.1);
         spawn_box(commands, palette, srv_floor, Vec3::new(5.55, 0.016, -4.85), Vec3::new(3.9, 0.03, 2.5));
         let meet_rug = palette.mat(materials, "#F0CDB6", 0.9, 0.0);
@@ -1044,5 +1068,70 @@ mod tests {
                 && (c.blue - expected_sofa.blue).abs() < 0.01
         });
         assert!(has_cozy_sofa, "Cozy sofa must use exact Oracle #E3D6BF upholstery");
+    }
+
+    #[test]
+    fn cozy_rugs_have_distinct_y_layers_and_terrace_uses_8x8_tiles() {
+        let mut app = crate::tests::minimal_3d_test_app(OfficeLayout::Cozy);
+        app.update();
+
+        let pal = app.world().resource::<WorldPalette>();
+        let rug_mesh_id = pal.unit_rug_rounded.id();
+        let mut sofa_y = None;
+        let mut boss_y = None;
+        let mut center_y = None;
+        for (mesh, tf) in app.world_mut().query::<(&Mesh3d, &Transform)>().iter(app.world()) {
+            let p = tf.translation;
+            let is_rug_like = mesh.0.id() == rug_mesh_id || (p.y > 0.003 && p.y < 0.03 && tf.scale.x > 0.8 && tf.scale.z > 0.8);
+            if !is_rug_like {
+                continue;
+            }
+            if (p.x + 2.1).abs() < 0.05 && (p.z + 4.8).abs() < 0.05 {
+                sofa_y = Some(p.y);
+            }
+            if (p.x + 5.2).abs() < 0.05 && (p.z + 4.25).abs() < 0.05 {
+                boss_y = Some(p.y);
+            }
+            if p.x.abs() < 0.05 && (p.z - 0.35).abs() < 0.05 {
+                center_y = Some(p.y);
+            }
+        }
+        let sy = sofa_y.expect("Cozy sofa rug must exist");
+        let by = boss_y.expect("Cozy boss rug must exist");
+        let cy = center_y.expect("Cozy center rug must exist");
+        assert!(
+            (sy - by).abs() > 0.002,
+            "Cozy sofa rug (y={sy}) must not share Y with boss rug (y={by})"
+        );
+        assert!(
+            cy < 0.011 && sy > 0.0125,
+            "Cozy center rug (y={cy}) must sit below team areaRug (0.012) and sofa rug (y={sy}) above it"
+        );
+
+        // Verify terrace floor quad uses 512x512 8x8 stone tiles (not 256x256 server_grid)
+        let terrace_mats: Vec<Handle<StandardMaterial>> = app
+            .world_mut()
+            .query::<(&Transform, &MeshMaterial3d<StandardMaterial>)>()
+            .iter(app.world())
+            .filter(|(tf, _)| (tf.translation.y + 0.268).abs() < 0.01)
+            .map(|(_, m3d)| m3d.0.clone())
+            .collect();
+        let imgs = app.world().resource::<Assets<Image>>();
+        let mats = app.world().resource::<Assets<StandardMaterial>>();
+        let mut found_terrace_512 = false;
+        for mh in &terrace_mats {
+            if let Some(mat) = mats.get(mh)
+                && let Some(tex) = mat.base_color_texture.as_ref()
+                && let Some(img) = imgs.get(tex)
+                && img.texture_descriptor.size.width == 512
+                && img.texture_descriptor.size.height == 512
+            {
+                found_terrace_512 = true;
+            }
+        }
+        assert!(
+            found_terrace_512,
+            "Terrace top quad must use dedicated 512x512 8x8 tile texture"
+        );
     }
 }
