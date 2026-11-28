@@ -21,7 +21,7 @@ const ON_GOLD: Color32 = Color32::from_rgb(0x1A, 0x12, 0x06);
 const REC_RED: Color32 = Color32::from_rgb(0xFF, 0x6B, 0x5E);
 const BIL_TURN: Color32 = Color32::from_rgb(0xFF, 0xD2, 0x7A);
 
-const REPLAY_SPEEDS: [f32; 4] = [1.0, 2.0, 4.0, 8.0];
+pub const REPLAY_SPEEDS: [f32; 4] = [10.0, 30.0, 60.0, 120.0];
 
 fn glass_dark(alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(0x11, 0x17, 0x20, alpha)
@@ -1150,6 +1150,10 @@ pub fn draw_replay_bar(
     }
 
     let bar_w = 820.0_f32.min(stage_rect.width() - 24.0);
+    if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+        state.replay_playing = !state.replay_playing;
+        state.push_action(UiAction::ReplayTogglePlay);
+    }
     egui::Area::new(egui::Id::new("station_stage_replay_bar"))
         .order(egui::Order::Middle)
         .fade_in(false)
@@ -1258,10 +1262,10 @@ pub fn draw_replay_bar(
 
                             ui.add_space(6.0);
 
-                            // Speed selector (`1x|2x|4x|8x`)
+                            // Speed selector (`×10|×30|×60|×120`) + `#rp-rec` Record button
                             for spd in REPLAY_SPEEDS {
                                 let active = (state.replay_speed - spd).abs() < 0.01;
-                                let label = format!("{}x", spd as u32);
+                                let label = format!("×{}", spd as u32);
                                 if seg_pill_btn(ui, &label, active)
                                     .on_hover_text(i18n.tr("ui.replayBar.speed"))
                                     .clicked()
@@ -1269,6 +1273,25 @@ pub fn draw_replay_bar(
                                     state.replay_speed = spd;
                                     state.push_action(UiAction::ReplaySetSpeed(spd));
                                 }
+                            }
+                            let rec_lbl = if state.replay_recording {
+                                "● REC"
+                            } else {
+                                "● Rec"
+                            };
+                            let rec_btn = egui::Button::new(
+                                heading_bold(rec_lbl, 11.0).color(if state.replay_recording {
+                                    Color32::WHITE
+                                } else {
+                                    REC_RED
+                                }),
+                            )
+                            .fill(if state.replay_recording { REC_RED } else { CARD })
+                            .stroke(Stroke::new(1.0_f32, REC_RED))
+                            .corner_radius(CornerRadius::same(8));
+                            if ui.add(rec_btn).clicked() {
+                                state.replay_recording = !state.replay_recording;
+                                state.push_action(UiAction::ToggleReplayRecord);
                             }
 
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1351,6 +1374,24 @@ pub fn draw_photo_bar(
         || stage_rect.height() < 120.0
     {
         return;
+    }
+
+    if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::P)) {
+        state.photo_flash_alpha = 0.85;
+        state.push_action(UiAction::CapturePhoto {
+            size: state.photo_size,
+            show_names: state.photo_show_names,
+            show_mark: state.photo_show_mark,
+        });
+    }
+    if state.photo_flash_alpha > 0.01 {
+        let a = (state.photo_flash_alpha.clamp(0.0, 1.0) * 210.0) as u8;
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::new("station_photo_flash"),
+        ))
+        .rect_filled(stage_rect, CornerRadius::ZERO, Color32::from_white_alpha(a));
+        state.photo_flash_alpha = (state.photo_flash_alpha - 0.12).max(0.0);
     }
 
     egui::Area::new(egui::Id::new("station_stage_photo_bar"))
@@ -2024,8 +2065,14 @@ pub fn draw_csgt_chip_and_modal(
         return;
     }
 
+    const PAPER_BG: Color32 = Color32::from_rgb(0xFB, 0xF8, 0xEE);
+    const PAPER_INK: Color32 = Color32::from_rgb(0x1C, 0x19, 0x17);
+    const PAPER_MUTED: Color32 = Color32::from_rgb(0x57, 0x53, 0x4E);
+    const STAMP_RED: Color32 = Color32::from_rgb(0xB9, 0x1C, 0x1C);
+    const PAPER_BORDER: Color32 = Color32::from_rgb(0xD6, 0xC9, 0xA8);
+
     let mut open = true;
-    egui::Window::new(heading_bold(i18n.tr("world.csgt.name"), 14.0).color(INK))
+    egui::Window::new(heading_bold(i18n.tr("world.csgt.name"), 14.0).color(PAPER_INK))
         .id(egui::Id::new("station_csgt_bien_ban_modal"))
         .open(&mut open)
         .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
@@ -2034,50 +2081,72 @@ pub fn draw_csgt_chip_and_modal(
         .resizable(false)
         .frame(
             egui::Frame::window(&ctx.style())
-                .fill(glass_dark(246))
-                .stroke(Stroke::new(1.2_f32, AMBER))
-                .corner_radius(CornerRadius::same(14))
+                .fill(PAPER_BG)
+                .stroke(Stroke::new(1.5_f32, PAPER_BORDER))
+                .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::symmetric(16, 14)),
         )
         .show(ctx, |ui| {
             let s = &state.csgt_stop;
-            ui.label(heading_bold("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", 11.5).color(AMBER));
-            ui.label(heading_bold("BIÊN BẢN VI PHẠM HÀNH CHÍNH", 13.0).color(INK));
+            ui.label(heading_bold("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", 11.5).color(STAMP_RED));
+            ui.label(heading_bold("BIÊN BẢN VI PHẠM HÀNH CHÍNH · NĐ 168/2024", 13.0).color(PAPER_INK));
+            ui.add_space(6.0);
+
+            // 8-step Decree 168 enforcement progress strip
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for step in 1..=8u8 {
+                    let active = step <= s.step_index.max(1);
+                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 14.0), Sense::hover());
+                    ui.painter().rect_filled(
+                        r,
+                        CornerRadius::same(3),
+                        if active { STAMP_RED } else { PAPER_BORDER },
+                    );
+                    ui.painter().text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        step.to_string(),
+                        FontId::proportional(9.0),
+                        if active { Color32::WHITE } else { PAPER_MUTED },
+                    );
+                }
+            });
             ui.add_space(6.0);
 
             if s.plate.is_empty() && s.offence_code.is_empty() {
-                ui.label(RichText::new(i18n.tr("world.csgt.noStop")).size(11.5).color(MUTED));
+                ui.label(RichText::new(i18n.tr("world.csgt.noStop")).size(11.5).color(PAPER_MUTED));
             } else {
                 ui.label(
                     RichText::new(format!("{} — {} ({})", s.officer_name, s.rider_name, s.plate))
                         .size(11.5)
-                        .color(INK),
+                        .color(PAPER_INK),
                 );
                 let act_k = format!("world.csgt.act.{}", s.offence_code);
                 let act_txt = {
                     let t = i18n.tr(&act_k);
                     if t == act_k { s.offence_code.clone() } else { t }
                 };
-                ui.label(RichText::new(act_txt).size(11.5).color(MUTED));
+                ui.label(RichText::new(act_txt).size(11.5).color(PAPER_MUTED));
                 if s.alcohol_mg > 0.0 {
                     ui.label(
                         RichText::new(format!("Alcohol: {:.2} mg/L", s.alcohol_mg))
                             .size(11.0)
-                            .color(AMBER),
+                            .color(STAMP_RED),
                     );
                 }
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(i18n.tr_vars("world.csgt.law.basisText", &[("law", s.law_clause.as_str())]))
                         .size(11.0)
-                        .color(INK),
+                        .color(PAPER_INK),
                 );
                 let a = format!("{}000", s.fine_min_k);
                 let b = format!("{}000", s.fine_max_k);
                 ui.label(
                     RichText::new(i18n.tr_vars("world.csgt.law.fineText", &[("a", a.as_str()), ("b", b.as_str())]))
                         .size(11.0)
-                        .color(GREEN),
+                        .color(STAMP_RED),
                 );
                 let pts = if s.points_deducted > 0 {
                     let n = s.points_deducted.to_string();
@@ -2085,12 +2154,12 @@ pub fn draw_csgt_chip_and_modal(
                 } else {
                     i18n.tr("world.csgt.law.noPts")
                 };
-                ui.label(RichText::new(pts).size(11.0).color(MUTED));
+                ui.label(RichText::new(pts).size(11.0).color(PAPER_MUTED));
             }
             ui.add_space(8.0);
-            ui.add(egui::Label::new(RichText::new(i18n.tr("world.csgt.foot")).size(10.0).color(MUTED)).wrap());
+            ui.add(egui::Label::new(RichText::new(i18n.tr("world.csgt.foot")).size(10.0).color(PAPER_MUTED)).wrap());
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(i18n.tr("world.csgt.mock")).size(10.0).color(AMBER)).wrap());
+            ui.add(egui::Label::new(RichText::new(i18n.tr("world.csgt.mock")).size(10.0).color(STAMP_RED)).wrap());
         });
 
     if !open {
@@ -2562,5 +2631,45 @@ mod tests {
         let out_modal = ctx.run(raw, |c| draw_stage_overlays(c, stage, &mut state, &i18n));
         let texts = all_texts(&out_modal.shapes);
         assert!(texts.iter().any(|t| t.contains("59X3-482.19")));
+    }
+
+    #[test]
+    fn replay_bar_speeds_are_10_30_60_120_with_record_button() {
+        assert_eq!(REPLAY_SPEEDS, [10.0, 30.0, 60.0, 120.0]);
+        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let bundle = crate::fonts::load_font_bundle(&assets).expect("load_font_bundle");
+        let i18n = I18nStore::load_from_assets(&assets, "en");
+        let stage = Rect::from_min_size(pos2(300.0, 56.0), vec2(650.0, 664.0));
+        let ctx = egui::Context::default();
+        crate::install_egui_fonts(&ctx, &bundle);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+            ..Default::default()
+        };
+        let mut state = UiState::with_demo_seed(
+            station_3d::OfficeLayout::Pro,
+            station_3d::BackdropKind::City,
+            false,
+        );
+        state.replay_active = true;
+        state.replay_speed = 30.0;
+        let _ = ctx.run(raw.clone(), |c| draw_replay_bar(c, stage, &mut state, &i18n));
+        let out = ctx.run(raw, |c| draw_replay_bar(c, stage, &mut state, &i18n));
+        let texts = all_texts(&out.shapes);
+        for lbl in ["×10", "×30", "×60", "×120", "● Rec"] {
+            assert!(
+                texts.iter().any(|t| t.contains(lbl)),
+                "ReplayBar must render `{lbl}` button, got {texts:?}"
+            );
+        }
+        let rec_pos = find_text_center(&out.shapes, "● Rec").expect("● Rec button");
+        click_at(&ctx, rec_pos, |c| draw_replay_bar(c, stage, &mut state, &i18n));
+        assert!(
+            state
+                .drain_actions()
+                .iter()
+                .any(|a| matches!(a, UiAction::ToggleReplayRecord)),
+            "clicking ● Rec must emit UiAction::ToggleReplayRecord"
+        );
     }
 }
