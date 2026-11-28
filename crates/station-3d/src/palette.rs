@@ -456,6 +456,47 @@ impl WorldPalette {
         h
     }
 
+    /// Single-sided translucent glass/water material (`FrontSide`, no back-face double-alpha).
+    pub fn glass_front(
+        &mut self,
+        assets: &mut Assets<StandardMaterial>,
+        hex: &str,
+        alpha: f32,
+        roughness: f32,
+        metallic: f32,
+    ) -> Handle<StandardMaterial> {
+        let (r, g, b) = parse_hex_rgb(hex);
+        let a = (alpha.clamp(0.02, 0.98) * 255.0).round() as u8;
+        let rough_q = (roughness.clamp(0.0, 1.0) * 100.0).round() as u8;
+        let metal_q = (metallic.clamp(0.0, 1.0) * 100.0).round() as u8;
+        let key = MaterialKey {
+            r,
+            g,
+            b,
+            a,
+            rough_q,
+            metal_q,
+            emissive: false,
+            unlit: false,
+            double_sided: false,
+            finish: MaterialFinish::Standard,
+        };
+        if let Some(h) = self.materials.get(&key) {
+            return h.clone();
+        }
+        let h = assets.add(StandardMaterial {
+            base_color: Color::srgba_u8(r, g, b, a),
+            alpha_mode: AlphaMode::Blend,
+            perceptual_roughness: roughness,
+            metallic,
+            cull_mode: Some(bevy::render::render_resource::Face::Back),
+            double_sided: false,
+            ..default()
+        });
+        self.materials.insert(key, h.clone());
+        h
+    }
+
     /// Matte translucent frosted partition glass (`perceptual_roughness = 0.60`, `metallic = 0.0`).
     pub fn frost_glass(
         &mut self,
@@ -731,6 +772,28 @@ impl WorldPalette {
             base_color_texture: Some(tex.clone()),
             emissive: LinearRgba::new(strength, strength, strength, 1.0),
             emissive_texture: Some(tex),
+            perceptual_roughness: 0.35,
+            ..default()
+        });
+        self.owned_materials.push(mat.clone());
+        mat
+    }
+
+    /// Uploads a transparent-background emissive canvas texture (e.g. `SHIP IT` neon tubes).
+    pub fn textured_emissive_alpha(
+        &mut self,
+        images: &mut Assets<Image>,
+        materials: &mut Assets<StandardMaterial>,
+        surface: RgbaSurface,
+        strength: f32,
+    ) -> Handle<StandardMaterial> {
+        let tex = self.upload_surface(images, surface);
+        let mat = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(tex.clone()),
+            emissive: LinearRgba::new(strength, strength, strength, 1.0),
+            emissive_texture: Some(tex),
+            alpha_mode: AlphaMode::Blend,
             perceptual_roughness: 0.35,
             ..default()
         });
