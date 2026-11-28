@@ -134,7 +134,7 @@ fn duty_chore_target(nav: &NavGraph, chore: DutyChore) -> (Vec3, f32, PropKind) 
     match chore {
         DutyChore::Plants => {
             let sp = nav.station_spot_for(StationKind::Library, 0);
-            (sp.pos, sp.face, PropKind::Cup)
+            (sp.pos, sp.face, PropKind::WateringCan)
         }
         DutyChore::Cups => {
             if pro {
@@ -146,10 +146,10 @@ fn duty_chore_target(nav: &NavGraph, chore: DutyChore) -> (Vec3, f32, PropKind) 
         }
         DutyChore::Trash => {
             if pro {
-                (Vec3::new(9.55, 0.0, -5.0), -FRAC_PI_2, PropKind::CarrierBag)
+                (Vec3::new(9.55, 0.0, -5.0), -FRAC_PI_2, PropKind::TrashBag)
             } else {
                 let sp = nav.door_in();
-                (sp.pos, sp.face, PropKind::CarrierBag)
+                (sp.pos, sp.face, PropKind::TrashBag)
             }
         }
         DutyChore::Tables => {
@@ -159,7 +159,7 @@ fn duty_chore_target(nav: &NavGraph, chore: DutyChore) -> (Vec3, f32, PropKind) 
                 StationKind::Meeting
             };
             let sp = nav.station_spot_for(kind, 0);
-            (sp.pos, sp.face, PropKind::Paper)
+            (sp.pos, sp.face, PropKind::CleaningCloth)
         }
     }
 }
@@ -350,8 +350,11 @@ pub fn step_meals_breaks_system(
                         routine.dwell_secs = 2.0;
                         routine.desired_prop = Some(PropKind::HomeBox);
                     } else if routine.stage == 2 {
-                        // Stage 2 -> 3: heating done -> stop oven, pick up HomeBox/Noodle, walk to eat
+                        // Stage 2 -> 3: heating done -> microwave ding SFX, stop oven, pick up HomeBox/Noodle, walk to eat
                         stop_oven[oven_idx] = true;
+                        if let Some(eng) = sfx.as_deref_mut() {
+                            eng.play_sfx(crate::audio::SfxKind::Micro);
+                        }
                         let eat_kind = if pro {
                             StationKind::PantryChair
                         } else {
