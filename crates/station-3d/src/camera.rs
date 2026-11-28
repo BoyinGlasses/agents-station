@@ -423,6 +423,7 @@ pub struct FirstPersonController {
     pub ground_y: f32,
     pub yaw: f32,
     pub pitch: f32,
+    pub fp_fov_deg: f32,
     pub moving: bool,
     pub elapsed: f32,
     pub grid: ObstacleGrid,
@@ -457,6 +458,7 @@ impl FirstPersonController {
             ground_y: 0.0,
             yaw: std::f32::consts::FRAC_PI_2,
             pitch: -0.06,
+            fp_fov_deg: 70.0,
             moving: false,
             elapsed: 0.0,
             grid: ObstacleGrid::for_layout(spec.layout),
@@ -473,6 +475,12 @@ impl FirstPersonController {
             pending_tv_pad: None,
             pending_toasts: Vec::new(),
             pending_sfx: Vec::new(),
+        }
+    }
+
+    pub fn adjust_fp_fov(&mut self, delta_deg: f32) {
+        if delta_deg.is_finite() {
+            self.fp_fov_deg = (self.fp_fov_deg + delta_deg).clamp(40.0, 90.0);
         }
     }
 
@@ -684,19 +692,21 @@ impl CameraRigState {
         let spec = LayoutSpec::for_layout(layout);
         let dist = spec.cam_offset.length().max(1e-3);
         let pitch = (spec.cam_offset.y / dist).asin();
-        let polar = (std::f32::consts::FRAC_PI_2 - pitch).clamp(0.35, 1.32);
+        let polar = (std::f32::consts::FRAC_PI_2 - pitch).clamp(0.55, 1.15);
+        let base_zoom = layout.base_zoom();
         let min_zoom = match layout {
-            OfficeLayout::Hq => 0.36 / layout.base_zoom(),
-            OfficeLayout::Pro => 0.5 / layout.base_zoom(),
-            OfficeLayout::Cozy => 0.7 / layout.base_zoom(),
+            OfficeLayout::Hq => 0.36 / base_zoom,
+            OfficeLayout::Pro => 0.5 / base_zoom,
+            OfficeLayout::Cozy => 0.7 / base_zoom,
         };
+        let max_zoom = 3.4 / base_zoom;
         Self {
             default_offset: spec.cam_offset,
             photo_unlocked: false,
             polar,
             zoom: 1.0,
             min_zoom,
-            max_zoom: 2.8,
+            max_zoom,
             follow_worker: None,
             follow_action: true,
             pan_vel: Vec2::ZERO,
@@ -719,8 +729,8 @@ impl CameraRigState {
             self.polar = self.polar.clamp(0.05, 1.52);
             self.zoom = self.zoom.clamp(0.3, 6.0);
         } else {
-            self.polar = self.polar.clamp(0.35, 1.32);
-            self.zoom = self.zoom.clamp(self.min_zoom, 2.8);
+            self.polar = self.polar.clamp(0.55, 1.15);
+            self.zoom = self.zoom.clamp(self.min_zoom, self.max_zoom);
         }
     }
 }
@@ -863,7 +873,7 @@ impl CameraRig {
         let (z_min, z_max) = if self.state.photo_unlocked {
             (0.3_f32, 6.0_f32)
         } else {
-            (self.state.min_zoom, 2.8_f32)
+            (self.state.min_zoom, self.state.max_zoom)
         };
         let cur = self.state.goal_zoom.unwrap_or(self.state.zoom);
         self.state.goal_zoom = Some((cur * factor).clamp(z_min, z_max));
@@ -896,7 +906,7 @@ impl CameraRig {
                 scaling_mode: ScalingMode::FixedVertical {
                     viewport_height: self.viewport_height,
                 },
-                near: -80.0,
+                near: 0.1,
                 far,
                 ..OrthographicProjection::default_3d()
             })
@@ -1260,11 +1270,21 @@ pub fn camera_control_system(
             rig.fp_pos = Vec3::new(c.pos.x, eye_y, c.pos.y);
             rig.fp_yaw = c.yaw;
 
+            // Mouse wheel adjusts FP perspective FOV (40°..90°) when not blocked by UI
+            if !block_pointer {
+                let mut fp_wheel = 0.0_f32;
+                for ev in wheel_ev.read() {
+                    fp_wheel += ev.y;
+                }
+                if fp_wheel.abs() > 1e-4 {
+                    c.adjust_fp_fov(-fp_wheel * 4.0);
+                }
+            }
             // Perspective FOV narrows to 44° while playing TV games (`gaming.js:116`)
             let want_fov = if matches!(c.activity, FirstPersonActivity::PlayingTvGames { .. }) {
                 44.0_f32.to_radians()
             } else {
-                70.0_f32.to_radians()
+                c.fp_fov_deg.to_radians()
             };
             match &mut *proj {
                 Projection::Perspective(p) => {
@@ -1354,7 +1374,7 @@ pub fn camera_control_system(
                     rig.state.polar = (rig.state.polar - delta.y * 0.005).clamp(0.05, 1.52);
                 } else {
                     rig.yaw = (rig.yaw - delta.x * 0.005).clamp(0.12, 1.45);
-                    rig.state.polar = (rig.state.polar - delta.y * 0.005).clamp(0.35, 1.32);
+                    rig.state.polar = (rig.state.polar - delta.y * 0.005).clamp(0.55, 1.15);
                 }
                 rig.pitch = std::f32::consts::FRAC_PI_2 - rig.state.polar;
                 rig.state.auto_cam_idle_secs = 0.0;
@@ -1382,7 +1402,7 @@ pub fn camera_control_system(
                 let (z_min, z_max) = if rig.state.photo_unlocked {
                     (0.3_f32, 6.0_f32)
                 } else {
-                    (rig.state.min_zoom, 2.8_f32)
+                    (rig.state.min_zoom, rig.state.max_zoom)
                 };
                 let old_zoom = rig.state.zoom;
                 let scale_step = (1.0 - wheel_y * 0.08).max(0.2);
@@ -1445,24 +1465,9 @@ pub fn camera_control_system(
             }
         }
 
-        // Gentle 30s idle auto-orbit when `!reduce_motion` & `!photo_unlocked`
+        // Track idle duration cleanly without drifting orbit yaw (matching Oracle my-office).
         if !interacting && delta == Vec2::ZERO && wheel_y.abs() <= 1e-4 && !block_pointer {
             rig.state.auto_cam_idle_secs += dt;
-            if rig.state.auto_cam_enabled
-                && !rig.state.reduce_motion
-                && !rig.state.photo_unlocked
-                && rig.state.follow_worker.is_none()
-                && rig.state.auto_cam_idle_secs >= 30.0
-            {
-                rig.yaw += dt * 0.08 * rig.state.auto_dir;
-                if rig.yaw >= 1.45 {
-                    rig.yaw = 1.45;
-                    rig.state.auto_dir = -1.0;
-                } else if rig.yaw <= 0.12 {
-                    rig.yaw = 0.12;
-                    rig.state.auto_dir = 1.0;
-                }
-            }
         }
 
         rig.viewport_height =
@@ -1508,6 +1513,7 @@ pub fn first_person_update_system(
     ctx: FpWorldContext,
     mut sinks: FpEventSinks,
     fp: Option<ResMut<FirstPersonController>>,
+    mut traffic_state: Option<ResMut<crate::street::traffic::StreetTrafficState>>,
     mut sfx: Option<ResMut<crate::audio::SfxEngine>>,
     mut doors_q: Query<&mut crate::entrance::ElevatorDoors>,
     mut avatar_q: Query<
@@ -1542,6 +1548,13 @@ pub fn first_person_update_system(
     // If city backdrop is unloaded while walking on street, snap cleanly back inside the office
     if fp.on_street && !city_active {
         fp.return_to_office_now(&spec);
+    }
+    if let Some(ts) = traffic_state.as_deref_mut() {
+        ts.set_walker(if fp.active && fp.on_street {
+            Some(fp.pos)
+        } else {
+            None
+        });
     }
 
     // Drain any queued SFX
@@ -2796,7 +2809,13 @@ mod tests {
         rig.polar = 0.08;
         rig.zoom = 4.8;
         rig.set_photo_mode(false);
-        assert!(rig.polar >= 0.35 && rig.zoom <= 2.8);
+        assert!(
+            rig.polar >= 0.55 && rig.polar <= 1.15 && rig.zoom <= rig.max_zoom + 1e-4,
+            "exiting photo mode must clamp polar to [0.55, 1.15] and zoom to max_zoom ({}), got polar={} zoom={}",
+            rig.max_zoom,
+            rig.polar,
+            rig.zoom
+        );
     }
 
     #[test]
@@ -2834,7 +2853,7 @@ mod tests {
             panic!("expected orthographic projection");
         }
 
-        // 3. 30s idle auto_cam orbits gently ONLY when !reduce_motion.
+        // 3. Idle camera must remain steady (no unwanted auto-orbit yaw drift).
         app.world_mut().resource_mut::<CameraRig>().state.photo_unlocked = false;
         let yaw0 = app.world().resource::<CameraRig>().yaw;
         app.world_mut()
@@ -2842,7 +2861,7 @@ mod tests {
             .advance_by(Duration::from_millis(100));
         app.update();
         let yaw1 = app.world().resource::<CameraRig>().yaw;
-        assert!((yaw1 - yaw0).abs() > 1e-4, "30s idle must gently orbit when !reduce_motion");
+        assert_eq!(yaw1, yaw0, "idle camera must not drift yaw");
 
         app.world_mut().resource_mut::<CameraRig>().state.reduce_motion = true;
         let yaw2 = app.world().resource::<CameraRig>().yaw;
@@ -2933,5 +2952,67 @@ mod tests {
             "fog end must shift by hold_above_ground extra ONLY once: got {end}, expected {}",
             96.0 + expected_extra
         );
+    }
+
+    #[test]
+    fn hq_max_zoom_exceeds_server_preset_and_idle_does_not_drift_yaw() {
+        let hq = CameraRigState::default_for(OfficeLayout::Hq);
+        let pro = CameraRigState::default_for(OfficeLayout::Pro);
+        let cozy = CameraRigState::default_for(OfficeLayout::Cozy);
+        assert!(
+            hq.max_zoom > 5.0 && hq.max_zoom > 3.3,
+            "HQ max_zoom must be 3.4 / base_zoom (~6.07), got {}",
+            hq.max_zoom
+        );
+        assert!(pro.max_zoom > 4.0, "Pro max_zoom must be ~4.25, got {}", pro.max_zoom);
+        assert!(cozy.max_zoom > 3.3, "Cozy max_zoom must be ~3.4, got {}", cozy.max_zoom);
+
+        // Ortho near plane must be 0.1
+        let rig = CameraRig::from_layout(&LayoutSpec::for_layout(OfficeLayout::Hq));
+        if let Projection::Orthographic(ortho) = rig.projection() {
+            assert!((ortho.near - 0.1).abs() < 1e-4, "ortho near must be 0.1, got {}", ortho.near);
+        } else {
+            panic!("expected orthographic projection");
+        }
+
+        // 30s idle must NOT drift yaw
+        let mut app = make_camera_test_app();
+        {
+            let mut r = app.world_mut().resource_mut::<CameraRig>();
+            r.state.auto_cam_idle_secs = 40.0;
+            r.state.reduce_motion = false;
+        }
+        let yaw0 = app.world().resource::<CameraRig>().yaw;
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(100));
+        app.update();
+        assert_eq!(
+            app.world().resource::<CameraRig>().yaw,
+            yaw0,
+            "idle camera must not auto-drift yaw"
+        );
+    }
+
+    #[test]
+    fn fp_walker_sets_street_crosswalk_stop_and_fov_zooms() {
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+        let mut fp = FirstPersonController::from_layout(&spec);
+        assert!((fp.fp_fov_deg - 70.0).abs() < 1e-4);
+        fp.adjust_fp_fov(-8.0);
+        assert!((fp.fp_fov_deg - 62.0).abs() < 1e-4);
+        fp.adjust_fp_fov(-100.0);
+        assert!((fp.fp_fov_deg - 40.0).abs() < 1e-4);
+        fp.adjust_fp_fov(100.0);
+        assert!((fp.fp_fov_deg - 90.0).abs() < 1e-4);
+
+        let mut traffic_state = crate::street::traffic::StreetTrafficState::default();
+        traffic_state.set_walker(Some(Vec2::new(10.0, 20.0)));
+        assert_eq!(traffic_state.walker_pos, Some(Vec2::new(10.0, 20.0)));
+        assert!(crate::street::traffic::should_yield_to_walker(
+            Vec2::new(10.0, 18.0),
+            Vec2::new(0.0, 1.0),
+            traffic_state.walker_pos,
+        ));
     }
 }
