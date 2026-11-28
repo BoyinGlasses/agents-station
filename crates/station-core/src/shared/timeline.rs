@@ -115,9 +115,9 @@ pub fn build_timeline(items: &[ReplayItem], from: u64, to: u64, now_ms: u64) -> 
     let mut rows: HashMap<String, RowAcc> = HashMap::new();
     let mut name_of: HashMap<String, String> = HashMap::new();
 
-    let key_of = |sess: &str, names: &HashMap<String, String>| -> String {
-        names.get(sess).cloned().unwrap_or_else(|| sess.to_owned())
-    };
+    // Key rows strictly by session ID (`sess`) so concurrent sessions in the same repo
+    // never collapse into one timeline row.
+    let key_of = |sess: &str, _names: &HashMap<String, String>| -> String { sess.to_owned() };
 
     let get_row = |rows: &mut HashMap<String, RowAcc>,
                    names: &mut HashMap<String, String>,
@@ -541,5 +541,24 @@ mod tests {
         let empty = build_timeline(&[], T0, T0 + 60_000, T0 + 60_000);
         assert!(empty.rows.is_empty());
         assert_eq!(empty.totals.prompts, 0);
+    }
+
+    #[test]
+    fn timeline_separates_same_repo_sids() {
+        let items = vec![
+            ev(0, "sid-1", "prompt", Some("task one")),
+            ev(5, "sid-2", "prompt", Some("task two")),
+            ev(20, "sid-1", "edit", Some("a.rs")),
+            ev(30, "sid-2", "edit", Some("b.rs")),
+            ev(60, "sid-1", "stop", None),
+            ev(70, "sid-2", "stop", None),
+        ];
+        let tl = build_timeline(&items, T0, T0 + 120_000, T0 + 120_000);
+        assert_eq!(
+            tl.rows.len(),
+            2,
+            "two concurrent sessions in same repo must stay separate rows keyed by sid"
+        );
+        assert_ne!(tl.rows[0].key, tl.rows[1].key);
     }
 }

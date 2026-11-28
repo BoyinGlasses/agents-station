@@ -201,9 +201,10 @@ pub fn assign(st: &DutyState, here: &[DutyPerson]) -> DutyState {
     }
     seen.truncate(30);
 
+    let next = (last + 1) % order.len();
     DutyState {
         order,
-        next: (last + 1) % st.order.len().max(1).max(key_set.len()),
+        next,
         who,
         names,
         seen,
@@ -212,27 +213,7 @@ pub fn assign(st: &DutyState, here: &[DutyPerson]) -> DutyState {
 }
 
 pub fn assign_exact(st: &DutyState, here: &[DutyPerson]) -> DutyState {
-    let mut out = assign(st, here);
-    if !out.order.is_empty() && st.who.is_empty() && !here.is_empty() {
-        // Recompute next precisely modulo out.order.len()
-        let key_set: HashSet<&str> = here.iter().map(|p| p.key.as_str()).collect();
-        let n = CHORES.len().min(key_set.len());
-        let mut picked = 0;
-        let mut i = st.next % out.order.len();
-        let mut last = i;
-        for _ in 0..out.order.len() {
-            if picked >= n {
-                break;
-            }
-            if key_set.contains(out.order[i].as_str()) {
-                picked += 1;
-                last = i;
-            }
-            i = (i + 1) % out.order.len();
-        }
-        out.next = (last + 1) % out.order.len();
-    }
-    out
+    assign(st, here)
 }
 
 pub fn saw(st: &DutyState, keys: &[String]) -> DutyState {
