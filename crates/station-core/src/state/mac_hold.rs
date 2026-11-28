@@ -2,11 +2,18 @@ use serde::{Deserialize, Serialize};
 
 pub const BAR_ALIVE_MS: u64 = 8_000;
 pub const BAR_IDLE_MAX_SEC: f64 = 120.0;
+pub const PHONE_AWAY_IDLE_SEC: f64 = 60.0;
 pub const HOLD_MS: u64 = 45_000;
 pub const DENY_HOLD_MS: u64 = 40_000;
 pub const BAR_HOLD_MS: u64 = 20_000;
 pub const PHONE_HOLD_MS: u64 = 600_000;
 pub const BACK_SEC: f64 = 20.0;
+pub const WATCH_BACK_POLL_MS: u64 = 5_000;
+pub const WATCH_BACK_IDLE_SEC: f64 = 8.0;
+
+pub fn watch_back_released(idle_sec: f64) -> bool {
+    idle_sec.is_finite() && idle_sec < WATCH_BACK_IDLE_SEC
+}
 
 pub fn effective_hold_ms() -> u64 {
     std::env::var("OFFICE_HOLD_MS")
@@ -63,7 +70,7 @@ pub struct HoldDecision {
 
 pub fn hold_plan(input: HoldInput) -> HoldDecision {
     let known = input.idle_sec.is_finite();
-    if input.phone && input.phone_ms > 0 && known && input.idle_sec >= BAR_IDLE_MAX_SEC {
+    if input.phone && input.phone_ms > 0 && known && input.idle_sec >= PHONE_AWAY_IDLE_SEC {
         return HoldDecision {
             ms: input.phone_ms,
             by: Some("phone"),
@@ -159,5 +166,25 @@ mod tests {
         assert_eq!(wait_header_ms(Some("20")), Some(15_000));
         assert_eq!(wait_header_ms(Some("600")), Some(595_000));
         assert_eq!(wait_header_ms(Some("9999")), Some(PHONE_HOLD_MS));
+    }
+
+    #[test]
+    fn desktop_hold_is_45s_and_watchback_releases_on_pc_input() {
+        assert_eq!(HOLD_MS, 45_000);
+        assert_eq!(WATCH_BACK_POLL_MS, 5_000);
+        assert!(watch_back_released(7.5), "idle < 8s must release phone hold back to IDE");
+        assert!(!watch_back_released(12.0), "idle >= 8s keeps phone hold");
+        // Phone away threshold is 60s (or unfocused + paired phone).
+        let phone_away = hold_plan(HoldInput {
+            focused: false,
+            bar_alive: false,
+            idle_sec: 65.0,
+            pref: true,
+            normal_ms: HOLD_MS,
+            bar_ms: BAR_HOLD_MS,
+            phone: true,
+            phone_ms: PHONE_HOLD_MS,
+        });
+        assert_eq!(phone_away, HoldDecision { ms: PHONE_HOLD_MS, by: Some("phone") });
     }
 }
