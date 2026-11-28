@@ -2,12 +2,38 @@ use crate::cast::{KaraokeSong, SongMood};
 use bevy::prelude::*;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_1_SQRT_2, TAU};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 pub const SAMPLE_RATE: u32 = 48_000;
+/// Fixed 12 ms exponential attack ramp-in matching WebAudio `sfx.js`.
+pub const TONE_ATTACK_SECS: f32 = 0.012;
 const MAX_MIXER_VOICES: usize = 16;
+
+static SFX_RNG_SEED: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
+
+fn next_sfx_seed(salt: u32) -> u32 {
+    let v = SFX_RNG_SEED
+        .fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed)
+        .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    ((v >> 32) as u32) ^ (v as u32) ^ salt.wrapping_mul(0x27D4_EB2D)
+}
+
+/// Exact `12 ms` exponential attack (`0.0001 -> 1.0`) + exponential decay (`1.0 -> 0.0001`).
+pub fn tone_envelope(elapsed_secs: f32, dur_secs: f32) -> f32 {
+    let dur = dur_secs.max(0.001);
+    let atk = TONE_ATTACK_SECS.min(dur * 0.5);
+    let floor = 0.0001_f32;
+    if elapsed_secs < atk {
+        let u = (elapsed_secs / atk).clamp(0.0, 1.0);
+        floor * (1.0 / floor).powf(u)
+    } else {
+        let decay_dur = (dur - atk).max(0.001);
+        let u = ((elapsed_secs - atk) / decay_dur).clamp(0.0, 1.0);
+        floor.powf(u)
+    }
+}
 
 pub const ALL_SFX_NAMES: [&str; 29] = [
     "perm", "turn", "key", "print", "ding", "deploy", "alarm", "siren", "meow", "pop", "chat",
@@ -209,8 +235,8 @@ fn add_tone(
             Wave::Square => if phase.sin() >= 0.0 { 1.0 } else { -1.0 },
             Wave::Saw => 2.0 * ((phase / TAU).fract()) - 1.0,
         };
-        let attack = (u / 0.04).min(1.0);
-        let env = attack * (1.0 - u).powf(1.2);
+        let elapsed = i as f32 / SAMPLE_RATE as f32;
+        let env = tone_envelope(elapsed, dur);
         buf[start + i] += s * vol * env;
     }
 }
@@ -221,12 +247,13 @@ fn add_noise(buf: &mut Vec<f32>, t0: f32, dur: f32, vol: f32, hp_hz: f32) {
     if buf.len() < start + len {
         buf.resize(start + len, 0.0);
     }
-    let mut seed: u32 = 0x1234_5678 ^ (start as u32);
+    let mut seed: u32 = next_sfx_seed(start as u32);
     let mut hp = BiquadHighPass::new(hp_hz, FRAC_1_SQRT_2, SAMPLE_RATE as f32);
     for i in 0..len {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let raw = (seed as f32 / u32::MAX as f32) * 2.0 - 1.0;
-        let env = 1.0 - (i as f32 / len as f32);
+        let u = i as f32 / len as f32;
+        let env = 0.0001_f32.powf(u);
         let filtered = hp.process(raw * env);
         buf[start + i] += filtered * vol;
     }
@@ -333,8 +360,8 @@ fn synthesize_sfx_samples(name: &str) -> Option<Vec<f32>> {
             }
         }
         "clap" => {
-            // Oracle `sfx.js:53`: 26 jittered claps across 0..1.6s
-            let mut rng = 0x517c_c1b7_u32;
+            // Oracle `sfx.js:53`: 26 jittered claps across 0..1.6s with fresh PRNG seed per call
+            let mut rng = next_sfx_seed(0x517c_c1b7);
             for _ in 0..26 {
                 rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 let r1 = (rng & 0xFFFF) as f32 / 65535.0;
@@ -679,6 +706,7 @@ pub fn gap_secs(name: &str) -> f64 {
 
 enum VoiceSource {
     Mono(&'static [f32]),
+    OwnedMono(Vec<f32>),
     Stereo(StereoBuffer),
 }
 
@@ -695,6 +723,10 @@ impl ActiveVoice {
                 let v = s[frame] * self.gain;
                 (v, v)
             }
+            VoiceSource::OwnedMono(s) => {
+                let v = s[frame] * self.gain;
+                (v, v)
+            }
             VoiceSource::Stereo(st) => (st.left[frame] * self.gain, st.right[frame] * self.gain),
         }
     }
@@ -702,6 +734,7 @@ impl ActiveVoice {
     fn len(&self) -> usize {
         match &self.source {
             VoiceSource::Mono(s) => s.len(),
+            VoiceSource::OwnedMono(s) => s.len(),
             VoiceSource::Stereo(st) => st.left.len().min(st.right.len()),
         }
     }
@@ -739,8 +772,8 @@ impl MixerInner {
                 }
             }
             let _ = frame_idx;
-            let nl = (sum_l.tanh() * i16::MAX as f32).round() as i16;
-            let nr = (sum_r.tanh() * i16::MAX as f32).round() as i16;
+            let nl = (sum_l.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+            let nr = (sum_r.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
             pair[0] = nl;
             pair[1] = nr;
         }
@@ -788,12 +821,18 @@ impl PolyphonicMixer {
     }
 
     pub fn trigger_sfx(&mut self, kind: SfxKind) {
-        let pcm = &prebaked_pcm_bank()[kind as usize];
+        let source = if matches!(kind, SfxKind::Clap | SfxKind::Key | SfxKind::Rustle) {
+            synthesize_sfx_samples(kind.as_str())
+                .map(VoiceSource::OwnedMono)
+                .unwrap_or_else(|| VoiceSource::Mono(&prebaked_pcm_bank()[kind as usize]))
+        } else {
+            VoiceSource::Mono(&prebaked_pcm_bank()[kind as usize])
+        };
         if let Ok(mut guard) = self.inner.lock() {
             guard.push_voice(ActiveVoice {
-                source: VoiceSource::Mono(pcm),
+                source,
                 cursor: 0,
-                gain: 0.78,
+                gain: 1.0,
             });
         }
     }
@@ -949,6 +988,8 @@ fn run_win32_waveout_loop(inner: Arc<Mutex<MixerInner>>, stop: Arc<AtomicBool>) 
 #[derive(Resource, Debug)]
 pub struct SfxEngine {
     pub enabled: bool,
+    pub replay_muted: bool,
+    pub reduce_motion: bool,
     last_played: HashMap<String, f64>,
     epoch: Instant,
     mixer: PolyphonicMixer,
@@ -964,6 +1005,8 @@ impl SfxEngine {
     pub fn new(enabled: bool) -> Self {
         Self {
             enabled,
+            replay_muted: false,
+            reduce_motion: false,
             last_played: HashMap::new(),
             epoch: Instant::now(),
             mixer: PolyphonicMixer::new_headless(SAMPLE_RATE),
@@ -975,7 +1018,7 @@ impl SfxEngine {
     }
 
     pub fn should_play(&mut self, name: &str, now_secs: f64) -> bool {
-        if !self.enabled {
+        if !self.enabled || self.replay_muted || (self.reduce_motion && name == "key") {
             return false;
         }
         let gap = gap_secs(name);
@@ -1040,6 +1083,16 @@ impl SfxEngine {
 
 pub fn play_sfx(engine: &mut SfxEngine, kind: SfxKind) -> bool {
     engine.play_sfx(kind)
+}
+
+/// Automatically mutes `SfxEngine` while `ReplayState.active == true` (`sfx.js` replay guard).
+pub fn sync_audio_replay_mute_system(
+    replay: Option<Res<crate::replay::ReplayState>>,
+    mut sfx: Option<ResMut<SfxEngine>>,
+) {
+    if let (Some(rp), Some(eng)) = (replay.as_deref(), sfx.as_deref_mut()) {
+        eng.replay_muted = rp.active;
+    }
 }
 
 #[cfg(test)]
@@ -1115,5 +1168,44 @@ mod tests {
         let k_buf = synth_karaoke_phrase(song, 2.0);
         assert_eq!(k_buf.left.len(), k_buf.right.len());
         assert!(k_buf.left.iter().any(|&s| s.abs() > 0.01));
+    }
+
+    #[test]
+    fn tone_attack_is_12ms_and_consecutive_claps_differ() {
+        assert!((TONE_ATTACK_SECS - 0.012).abs() < 1e-6);
+        let at_start = tone_envelope(0.0, 0.5);
+        let at_peak = tone_envelope(0.012, 0.5);
+        let at_mid = tone_envelope(0.25, 0.5);
+        let at_end = tone_envelope(0.5, 0.5);
+        assert!(at_start < 0.001, "attack must start near 0.0001");
+        assert!((at_peak - 1.0).abs() < 0.02, "envelope must peak at 12ms");
+        assert!(at_mid < at_peak && at_mid > at_end);
+        assert!(at_end <= 0.001, "exponential decay must settle to ~0.0001");
+
+        let clap_a = synthesize_sfx_samples("clap").expect("clap a");
+        let clap_b = synthesize_sfx_samples("clap").expect("clap b");
+        assert_ne!(
+            clap_a, clap_b,
+            "consecutive clap buffers must use fresh PRNG seeds and never be byte-identical"
+        );
+    }
+
+    #[test]
+    fn whistle_and_clink_synthesize_non_silent_audio_and_replay_mutes() {
+        let whistle = synthesize_sfx_samples("whistle").expect("whistle");
+        let clink = synthesize_sfx_samples("clink").expect("clink");
+        assert!(whistle.iter().any(|&s| s.abs() > 0.05), "whistle must be non-silent");
+        assert!(clink.iter().any(|&s| s.abs() > 0.05), "clink must be non-silent");
+
+        // Replay active automatically mutes SfxEngine; reduce_motion mutes 'key' only
+        let mut eng = SfxEngine::new(true);
+        assert!(eng.should_play("whistle", 1.0));
+        eng.replay_muted = true;
+        assert!(!eng.should_play("whistle", 5.0), "ReplayState.active must mute SFX");
+        assert!(!eng.should_play("clink", 6.0));
+        eng.replay_muted = false;
+        eng.reduce_motion = true;
+        assert!(!eng.should_play("key", 7.0), "reduce_motion must mute typing key clicks");
+        assert!(eng.should_play("clink", 8.0), "reduce_motion must allow non-key SFX");
     }
 }

@@ -195,6 +195,7 @@ fn register_office_runtime(
             Update,
             (
                 quality::sync_quality_system.before(lights::LightingSyncSet),
+                audio::sync_audio_replay_mute_system,
                 lights::sync_lighting_system.in_set(lights::LightingSyncSet),
                 desks::animate_desks_system,
                 furniture::animate_furniture_system,
