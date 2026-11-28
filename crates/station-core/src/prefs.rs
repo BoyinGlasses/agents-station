@@ -77,9 +77,9 @@ impl PrefsStore {
             .as_deref()
         {
             Some("auto") => "auto",
-            Some("high") => "high",
+            Some("medium" | "med") => "medium",
             Some("low") => "low",
-            _ => "medium",
+            _ => "high",
         }
     }
 
@@ -144,22 +144,25 @@ mod tests {
         let mut store = PrefsStore::load_with_env(dir.path(), None);
         assert_eq!(store.lang(), "en");
         assert_eq!(store.auto_close(), 0);
-        assert_eq!(store.quality(), "medium");
+        assert_eq!(store.quality(), "high");
 
         assert!(!store.set_auto_close(3).unwrap());
         assert!(store.set_auto_close(4).unwrap());
         assert!(!store.set_quality("ultra").unwrap());
-        assert!(store.set_quality("high").unwrap());
+        assert!(store.set_quality("medium").unwrap());
         assert!(!store.set_lang("fr").unwrap());
         assert!(store.set_lang("vi").unwrap());
         store
             .set("phoneApprove", Some(Value::Bool(true)))
             .unwrap();
 
-        let reloaded = PrefsStore::load_with_env(dir.path(), None);
+        let mut reloaded = PrefsStore::load_with_env(dir.path(), None);
         assert_eq!(reloaded.lang(), "vi");
         assert_eq!(reloaded.auto_close(), 4);
-        assert_eq!(reloaded.quality(), "high");
+        assert_eq!(reloaded.quality(), "medium");
+        assert!(reloaded.set_quality("high").unwrap());
+        let reloaded_hi = PrefsStore::load_with_env(dir.path(), None);
+        assert_eq!(reloaded_hi.quality(), "high");
         assert_eq!(reloaded.get("phoneApprove"), Some(&Value::Bool(true)));
     }
 }
