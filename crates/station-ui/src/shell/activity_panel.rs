@@ -206,27 +206,14 @@ fn draw_activity_contents(
                 })
                 .show(ui, |ui| {
                     ui.set_max_width(content_w);
-                    let entries: Vec<FeedEntry> = state
-                        .feed
-                        .iter()
-                        .filter(|ev| {
-                            if state.activity_attention_only && !ev.attention && ev.level != "err" && ev.level != "warn" {
-                                return false;
-                            }
-                            if let Some(kind_filter) = &state.activity_type_filter
-                                && ev.kind != *kind_filter
-                            {
-                                return false;
-                            }
-                            true
-                        })
-                        .cloned()
-                        .collect();
+                    let entries = filter_feed_entries(state);
 
                     if entries.is_empty() {
                         let empty_key = if state.activity_attention_only {
                             "activity.empty.att"
-                        } else if state.activity_type_filter.is_some() {
+                        } else if !state.activity_type_filters.is_empty()
+                            || state.activity_type_filter.is_some()
+                        {
                             "activity.empty.type"
                         } else {
                             "activity.empty.all"
@@ -509,7 +496,9 @@ fn draw_type_chips(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
             ("web", IconKind::Globe, "ui.activityPanel.web"),
             ("agent", IconKind::Users, "ui.activityPanel.agent"),
         ] {
-            let active = state.activity_type_filter.as_deref() == Some(kind_key);
+            let active = state.activity_type_filters.contains(kind_key)
+                || (state.activity_type_filters.is_empty()
+                    && state.activity_type_filter.as_deref() == Some(kind_key));
             let txt_col = if active { INK } else { MUTED };
             let galley = ui.painter().layout_no_wrap(
                 i18n.tr(i18n_key),
@@ -545,10 +534,11 @@ fn draw_type_chips(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
             );
             if resp.clicked() {
                 if active {
-                    state.activity_type_filter = None;
+                    state.activity_type_filters.remove(kind_key);
                 } else {
-                    state.activity_type_filter = Some(kind_key.to_owned());
+                    state.activity_type_filters.insert(kind_key.to_owned());
                 }
+                state.activity_type_filter = state.activity_type_filters.iter().next().cloned();
             }
         }
     });
@@ -715,6 +705,38 @@ fn compact_count(n: u64) -> String {
     }
 }
 
+/// Filters feed entries using multi-select `activity_type_filters` and hides alerts whose
+/// originating session has already been closed (`PR #97`).
+pub fn filter_feed_entries(state: &UiState) -> Vec<FeedEntry> {
+    state
+        .feed
+        .iter()
+        .filter(|ev| {
+            let is_alert = ev.attention || ev.level == "err" || ev.level == "warn";
+            if is_alert
+                && !ev.session_id.is_empty()
+                && !state.sessions.iter().any(|s| s.id == ev.session_id)
+            {
+                return false;
+            }
+            if state.activity_attention_only && !is_alert {
+                return false;
+            }
+            if !state.activity_type_filters.is_empty() {
+                if !state.activity_type_filters.contains(&ev.kind) {
+                    return false;
+                }
+            } else if let Some(kind_filter) = &state.activity_type_filter
+                && ev.kind != *kind_filter
+            {
+                return false;
+            }
+            true
+        })
+        .cloned()
+        .collect()
+}
+
 fn clip_chars(s: &str, max_chars: usize) -> String {
     let mut chars = s.chars();
     let collected: String = chars.by_ref().take(max_chars).collect();
@@ -722,5 +744,83 @@ fn clip_chars(s: &str, max_chars: usize) -> String {
         format!("{collected}…")
     } else {
         collected
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::SessionCard;
+
+    #[test]
+    fn multi_select_filters_and_hides_closed_session_alerts() {
+        let mut state = UiState::default();
+        state.sessions = vec![SessionCard {
+            id: "live-1".to_owned(),
+            agent: "claude".to_owned(),
+            project: "agents-station".to_owned(),
+            status: "work".to_owned(),
+            ..Default::default()
+        }];
+        state.feed = vec![
+            FeedEntry {
+                session_id: "live-1".to_owned(),
+                agent: "claude".to_owned(),
+                message: "edit topbar.rs".to_owned(),
+                level: "ok".to_owned(),
+                kind: "edit".to_owned(),
+                attention: false,
+                ..Default::default()
+            },
+            FeedEntry {
+                session_id: "live-1".to_owned(),
+                agent: "claude".to_owned(),
+                message: "cargo test".to_owned(),
+                level: "ok".to_owned(),
+                kind: "cmd".to_owned(),
+                attention: false,
+                ..Default::default()
+            },
+            FeedEntry {
+                session_id: "live-1".to_owned(),
+                agent: "claude".to_owned(),
+                message: "read lib.rs".to_owned(),
+                level: "ok".to_owned(),
+                kind: "read".to_owned(),
+                attention: false,
+                ..Default::default()
+            },
+            FeedEntry {
+                session_id: "live-1".to_owned(),
+                agent: "claude".to_owned(),
+                message: "live alert".to_owned(),
+                level: "warn".to_owned(),
+                kind: "cmd".to_owned(),
+                attention: true,
+                ..Default::default()
+            },
+            FeedEntry {
+                session_id: "closed-99".to_owned(),
+                agent: "codex".to_owned(),
+                message: "stale closed session alert".to_owned(),
+                level: "err".to_owned(),
+                kind: "cmd".to_owned(),
+                attention: true,
+                ..Default::default()
+            },
+        ];
+
+        // Closed-session alert must be hidden immediately.
+        let all = filter_feed_entries(&state);
+        assert_eq!(all.len(), 4);
+        assert!(all.iter().all(|e| e.session_id != "closed-99"));
+
+        // Multi-select: "edit" + "read" keeps both kinds and filters out "cmd".
+        state.activity_type_filters.insert("edit".to_owned());
+        state.activity_type_filters.insert("read".to_owned());
+        let multi = filter_feed_entries(&state);
+        assert_eq!(multi.len(), 2);
+        assert!(multi.iter().any(|e| e.kind == "edit"));
+        assert!(multi.iter().any(|e| e.kind == "read"));
     }
 }
