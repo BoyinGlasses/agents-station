@@ -1825,7 +1825,7 @@ pub fn animate_leisure_system(
                 wtv.timer = 0.0;
                 if let (Some(shared_f), Some(mats), Some(imgs)) = (
                     fonts.as_deref_mut(),
-                    materials.as_deref(),
+                    materials.as_deref_mut(),
                     images.as_deref_mut(),
                 ) {
                     let fe = shared_f.get_or_init();
@@ -2364,7 +2364,7 @@ pub fn animate_leisure_system(
         if (t - ktv.last_draw_t).abs() >= 0.25
             && let (Some(shared_f), Some(mats), Some(imgs)) = (
                 fonts.as_deref_mut(),
-                materials.as_deref(),
+                materials.as_deref_mut(),
                 images.as_deref_mut(),
             )
         {

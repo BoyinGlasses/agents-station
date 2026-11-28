@@ -886,7 +886,7 @@ pub fn animate_microwaves_system(
         if o.last_disp != disp_key
             && let (Some(sf), Some(mats), Some(imgs)) = (
                 aux.fonts.as_deref_mut(),
-                materials.as_deref(),
+                materials.as_deref_mut(),
                 aux.images.as_deref_mut(),
             )
         {

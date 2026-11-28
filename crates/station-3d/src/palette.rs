@@ -602,32 +602,46 @@ impl WorldPalette {
         self.owned_materials.retain(|h| h.id() != old_id);
     }
 
-    /// Re-inserts a freshly rendered `RgbaSurface` in-place under an existing `StandardMaterial`'s
-    /// `base_color_texture` `Handle<Image>` ID (`RENDER_WORLD`), avoiding handle allocations or leaks.
+    /// Updates a freshly rendered `RgbaSurface` in-place under an existing `StandardMaterial`'s
+    /// `base_color_texture` `Handle<Image>` ID (`MAIN_WORLD | RENDER_WORLD`) and touches
+    /// `materials.get_mut(mat_handle)` so Bevy re-syncs the GPU bind group instead of going black.
     pub fn update_material_surface(
         mat_handle: &Handle<StandardMaterial>,
-        materials: &Assets<StandardMaterial>,
+        materials: &mut Assets<StandardMaterial>,
         images: &mut Assets<Image>,
         surface: RgbaSurface,
     ) -> bool {
-        let Some(mat) = materials.get(mat_handle) else {
+        let Some(mat) = materials.get_mut(mat_handle) else {
             return false;
         };
         let Some(tex_handle) = mat.base_color_texture.clone() else {
             return false;
         };
-        let new_img = Image::new(
-            Extent3d {
-                width: surface.width.max(1),
-                height: surface.height.max(1),
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            surface.rgba,
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        images.insert(&tex_handle, new_img);
+        let w = surface.width.max(1);
+        let h = surface.height.max(1);
+        let keep_usage = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+        if let Some(existing) = images.get_mut(&tex_handle)
+            && existing.texture_descriptor.size.width == w
+            && existing.texture_descriptor.size.height == h
+            && existing.asset_usage == keep_usage
+            && let Some(data) = existing.data.as_mut()
+            && data.len() == surface.rgba.len()
+        {
+            data.copy_from_slice(&surface.rgba);
+        } else {
+            let new_img = Image::new(
+                Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                surface.rgba,
+                TextureFormat::Rgba8UnormSrgb,
+                keep_usage,
+            );
+            images.insert(&tex_handle, new_img);
+        }
         true
     }
 
@@ -1405,7 +1419,7 @@ pub fn open_tapered_cylinder_mesh(
         let t0 = b0 + 1;
         let b1 = b0 + 2;
         let t1 = b0 + 3;
-        indices.extend_from_slice(&[b0, b1, t0, b1, t1, t0]);
+        indices.extend_from_slice(&[b0, t0, b1, b1, t0, t1]);
     }
 
     let mut mesh = Mesh::new(
@@ -1540,6 +1554,116 @@ mod tests {
         assert!(
             (lin.red - 1.35).abs() < 0.05,
             "textured_unlit_screen must apply 1.35x ACES pre-compensation, got {lin:?}"
+        );
+    }
+
+    #[test]
+    fn open_tapered_cylinder_triangles_wind_outward_matching_normals() {
+        let mesh = open_tapered_cylinder_mesh(0.36, 0.20, 0.38, 16);
+        let pos = match mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap() {
+            bevy::render::mesh::VertexAttributeValues::Float32x3(v) => v,
+            _ => panic!("expected Float32x3 positions"),
+        };
+        let nrm = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap() {
+            bevy::render::mesh::VertexAttributeValues::Float32x3(v) => v,
+            _ => panic!("expected Float32x3 normals"),
+        };
+        let idx = match mesh.indices().unwrap() {
+            Indices::U32(v) => v,
+            _ => panic!("expected U32 indices"),
+        };
+        assert!(!idx.is_empty());
+        for tri in idx.chunks_exact(3) {
+            let v0 = Vec3::from_array(pos[tri[0] as usize]);
+            let v1 = Vec3::from_array(pos[tri[1] as usize]);
+            let v2 = Vec3::from_array(pos[tri[2] as usize]);
+            let face_n = (v1 - v0).cross(v2 - v0);
+            let avg_n = (Vec3::from_array(nrm[tri[0] as usize])
+                + Vec3::from_array(nrm[tri[1] as usize])
+                + Vec3::from_array(nrm[tri[2] as usize]))
+            .normalize_or_zero();
+            assert!(
+                face_n.dot(avg_n) > 0.0,
+                "triangle {tri:?} winds inward (dot={}) against outward normal {avg_n:?}",
+                face_n.dot(avg_n)
+            );
+        }
+    }
+
+    #[test]
+    fn update_material_surface_mutates_image_in_place_and_marks_material_modified() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>();
+
+        let mat_h = {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            let mut pal = WorldPalette::new(&mut meshes);
+            drop(meshes);
+            app.world_mut().resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                world.resource_scope(|_, mut materials: Mut<Assets<StandardMaterial>>| {
+                    pal.textured_unlit_screen(
+                        &mut images,
+                        &mut materials,
+                        RgbaSurface {
+                            width: 2,
+                            height: 2,
+                            rgba: vec![10, 20, 30, 255].repeat(4),
+                        },
+                    )
+                })
+            })
+        };
+        app.update();
+
+        let updated = app.world_mut().resource_scope(|world, mut images: Mut<Assets<Image>>| {
+            world.resource_scope(|_, mut materials: Mut<Assets<StandardMaterial>>| {
+                WorldPalette::update_material_surface(
+                    &mat_h,
+                    &mut materials,
+                    &mut images,
+                    RgbaSurface {
+                        width: 2,
+                        height: 2,
+                        rgba: vec![200, 100, 50, 255].repeat(4),
+                    },
+                )
+            })
+        });
+        assert!(updated);
+        app.update();
+
+        let tex_h = app
+            .world()
+            .resource::<Assets<StandardMaterial>>()
+            .get(&mat_h)
+            .unwrap()
+            .base_color_texture
+            .clone()
+            .unwrap();
+        let img = app.world().resource::<Assets<Image>>().get(&tex_h).unwrap();
+        assert_eq!(
+            img.asset_usage,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+            "updated image must retain MAIN_WORLD | RENDER_WORLD for live mutation"
+        );
+        assert_eq!(&img.data.as_ref().unwrap()[0..4], &[200, 100, 50, 255]);
+
+        let mut modified_mat = false;
+        let evs = app
+            .world()
+            .resource::<Events<AssetEvent<StandardMaterial>>>();
+        let mut cursor = evs.get_cursor();
+        for ev in cursor.read(evs) {
+            if matches!(ev, AssetEvent::Modified { id } if *id == mat_h.id()) {
+                modified_mat = true;
+            }
+        }
+        assert!(
+            modified_mat,
+            "update_material_surface must touch StandardMaterial so Bevy refreshes the GPU bind group"
         );
     }
 }

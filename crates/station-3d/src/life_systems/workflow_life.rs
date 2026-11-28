@@ -948,7 +948,7 @@ pub fn spawn_workflow_life_with_chibi(
     let tb_at = |lx: f32, ly: f32, lz: f32| Vec3::new(tx, 0.0, tz) + tb_rot * Vec3::new(lx, ly, lz);
     let frame_m = pal.mat(materials, "#1B1F26", 0.45, 0.3);
     let steel_m = pal.mat(materials, "#8E949C", 0.35, 0.6);
-    let tests_mat = pal.textured_unlit(images, materials, draw_tests_board_live(fonts, &[], "en"));
+    let tests_mat = pal.textured_unlit_screen(images, materials, draw_tests_board_live(fonts, &[], "en"));
 
     spawn_box_rot(commands, pal, frame_m.clone(), tb_at(0.0, ty, 0.0), Vec3::new(tw + 0.08, th + 0.08, 0.05), tb_rot);
     if has_stand {
@@ -1274,6 +1274,8 @@ pub struct BoardLiveParams<'w, 's> {
     pub sfx: Option<ResMut<'w, crate::audio::SfxEngine>>,
     pub q_quota_scr: Query<'w, 's, &'static mut QuotaBoardScreen>,
     pub q_tests_scr: Query<'w, 's, &'static mut TestsBoardScreen>,
+    pub q_live_workers: Query<'w, 's, &'static crate::people::LiveSessionWorker>,
+    pub q_preview_workers: Query<'w, 's, (), With<crate::people::PreviewCastWorker>>,
     pub q_lamps: Query<
         'w,
         's,
@@ -1474,7 +1476,7 @@ pub fn update_workflow_life_system(
                     let hhmmss = format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60);
                     if let (Some(sf), Some(mats), Some(imgs)) = (
                         boards.fonts.as_deref_mut(),
-                        materials.as_deref(),
+                        materials.as_deref_mut(),
                         boards.images.as_deref_mut(),
                     ) {
                         let surf = draw_quota_board_live(
@@ -1494,32 +1496,87 @@ pub fn update_workflow_life_system(
         }
     }
 
-    // 4. Server-room Tests lamp board LEDs (amber blink / green / red / fade to grey) & live canvas
+    // 4. Server-room Tests lamp board LEDs (amber blink / green / red / #2E343D idle) & live canvas
     if let Some(tb) = tests.as_deref_mut() {
         tb.sim_secs += dt;
         let t = tb.sim_secs;
         let mut hasher = DefaultHasher::new();
-        let mut snaps = Vec::new();
-        for (row_idx, row) in tb.rows.iter().enumerate() {
-            (row_idx, row.status as u8).hash(&mut hasher);
-            if row.status != TestRunStatus::Idle {
-                snaps.push(TestRowSnap {
-                    name: format!("Suite {}", row_idx + 1),
-                    passed: match row.status {
-                        TestRunStatus::Pass => Some(true),
-                        TestRunStatus::Fail => Some(false),
-                        _ => None,
-                    },
-                    running: row.status == TestRunStatus::Running,
-                    runner: "cargo test".to_owned(),
-                    color_hex: match row.status {
-                        TestRunStatus::Pass => "#3DDC84",
-                        TestRunStatus::Fail => "#FF5F5F",
-                        _ => "#F6D08A",
-                    }
-                    .to_owned(),
-                });
-            }
+        let mut snaps: Vec<TestRowSnap> = Vec::new();
+
+        let mut seated_live: Vec<&crate::people::LiveSessionWorker> =
+            boards.q_live_workers.iter().collect();
+        seated_live.sort_by_key(|w| w.desk_index);
+        let preview_count = if seated_live.is_empty() {
+            boards.q_preview_workers.iter().count().min(MAX_TEST_ROWS)
+        } else {
+            0
+        };
+
+        let active_rows = if !seated_live.is_empty() {
+            seated_live.len().min(MAX_TEST_ROWS)
+        } else if preview_count > 0 {
+            preview_count
+        } else {
+            tb.rows
+                .iter()
+                .rposition(|r| r.status != TestRunStatus::Idle)
+                .map(|i| i + 1)
+                .unwrap_or(0)
+        };
+
+        active_rows.hash(&mut hasher);
+        for row_idx in 0..active_rows {
+            let row = tb.rows[row_idx];
+            let label = if let Some(w) = seated_live.get(row_idx) {
+                if w.name.trim().is_empty() {
+                    format!("Desk {}", w.desk_index + 1)
+                } else {
+                    w.name.clone()
+                }
+            } else if preview_count > 0 {
+                const PREVIEW_NAMES: [&str; 6] = [
+                    "Claude Code",
+                    "Codex",
+                    "Antigravity",
+                    "OpenCode",
+                    "Dev 5",
+                    "Dev 6",
+                ];
+                PREVIEW_NAMES[row_idx % PREVIEW_NAMES.len()].to_owned()
+            } else {
+                format!("Suite {}", row_idx + 1)
+            };
+            let agent_color = seated_live
+                .get(row_idx)
+                .map(|w| match w.agent.as_str() {
+                    "codex" => "#4EC9B0",
+                    "antigravity" => "#5E9BF0",
+                    "opencode" => "#B585E0",
+                    _ => "#D97757",
+                })
+                .unwrap_or("#D97757");
+            (row_idx, row.status as u8, &label).hash(&mut hasher);
+            snaps.push(TestRowSnap {
+                name: label,
+                passed: match row.status {
+                    TestRunStatus::Pass => Some(true),
+                    TestRunStatus::Fail => Some(false),
+                    _ => None,
+                },
+                running: row.status == TestRunStatus::Running,
+                runner: if row.status == TestRunStatus::Idle {
+                    String::new()
+                } else {
+                    "cargo test".to_owned()
+                },
+                color_hex: match row.status {
+                    TestRunStatus::Pass => "#3DDC84",
+                    TestRunStatus::Fail => "#FF5F5F",
+                    TestRunStatus::Running => "#F6D08A",
+                    TestRunStatus::Idle => agent_color,
+                }
+                .to_owned(),
+            });
         }
         let hash_val = hasher.finish();
 
@@ -1527,7 +1584,7 @@ pub fn update_workflow_life_system(
             if tscr.last_hash != hash_val
                 && let (Some(sf), Some(mats), Some(imgs)) = (
                     boards.fonts.as_deref_mut(),
-                    materials.as_deref(),
+                    materials.as_deref_mut(),
                     boards.images.as_deref_mut(),
                 )
             {
@@ -1540,10 +1597,10 @@ pub fn update_workflow_life_system(
 
         for (led, mut vis) in &mut boards.q_lamps {
             let row = tb.rows[led.row.min(MAX_TEST_ROWS - 1)];
-            let want_vis = if row.status == TestRunStatus::Idle {
-                Visibility::Hidden
-            } else {
+            let want_vis = if led.row < active_rows {
                 Visibility::Inherited
+            } else {
+                Visibility::Hidden
             };
             if *vis != want_vis {
                 *vis = want_vis;
@@ -1551,8 +1608,14 @@ pub fn update_workflow_life_system(
             if let Some(mats) = materials.as_deref_mut()
                 && let Some(m) = mats.get_mut(&led.mat)
             {
+                m.base_color = match row.status {
+                    TestRunStatus::Idle => crate::palette::srgb_hex("#2E343D"),
+                    TestRunStatus::Running => crate::palette::srgb_hex("#F6D08A"),
+                    TestRunStatus::Pass => crate::palette::srgb_hex("#3DDC84"),
+                    TestRunStatus::Fail => crate::palette::srgb_hex("#FF5F5F"),
+                };
                 m.emissive = match row.status {
-                    TestRunStatus::Idle => LinearRgba::new(0.08, 0.09, 0.11, 1.0),
+                    TestRunStatus::Idle => LinearRgba::new(0.05, 0.06, 0.08, 1.0),
                     TestRunStatus::Running => {
                         if (t * 7.0).sin() > 0.0 {
                             LinearRgba::new(2.2, 1.5, 0.35, 1.0)
@@ -1918,5 +1981,86 @@ mod tests {
         assert_eq!(world.resource::<Assets<Mesh>>().len(), 0);
         assert_eq!(world.resource::<Assets<StandardMaterial>>().len(), 0);
         assert_eq!(world.resource::<Assets<Image>>().len(), 0);
+    }
+
+    #[test]
+    fn tests_board_renders_all_seated_sessions_and_idle_lamps() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .insert_resource(SharedFontEngine::new(std::path::PathBuf::new()))
+            .insert_resource(TestsBoardState::default())
+            .add_systems(Update, update_workflow_life_system);
+
+        {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            let pal = WorldPalette::new(&mut meshes);
+            app.world_mut().insert_resource(pal);
+        }
+        let spec = crate::layout::LayoutSpec::for_layout(crate::layout::OfficeLayout::Pro);
+        app.world_mut().resource_scope(|world, mut pal: Mut<WorldPalette>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut sf: Mut<SharedFontEngine>| {
+                        let mut cmds = world.commands();
+                        spawn_workflow_life(
+                            &mut cmds,
+                            &mut pal,
+                            &mut mats,
+                            &mut imgs,
+                            sf.get_or_init(),
+                            &spec,
+                        );
+                    });
+                });
+            });
+        });
+        // Spawn 2 seated LiveSessionWorkers (both idle in TestsBoardState)
+        app.world_mut().spawn(crate::people::LiveSessionWorker {
+            session_id: "s1".into(),
+            agent: "claude".into(),
+            name: "Claude".into(),
+            desk_index: 0,
+            status: "work".into(),
+            tool_label: None,
+            git_dirty: 0,
+        });
+        app.world_mut().spawn(crate::people::LiveSessionWorker {
+            session_id: "s2".into(),
+            agent: "codex".into(),
+            name: "Codex".into(),
+            desk_index: 1,
+            status: "rest".into(),
+            tool_label: None,
+            git_dirty: 0,
+        });
+        app.update();
+        app.update();
+
+        let mut visible_leds = 0usize;
+        let mut hidden_leds = 0usize;
+        for (led, vis) in app.world_mut().query::<(&TestLampLed, &Visibility)>().iter(app.world()) {
+            if led.row < 2 {
+                assert_eq!(
+                    *vis,
+                    Visibility::Inherited,
+                    "seated session row {} must show its #2E343D idle LED lamp",
+                    led.row
+                );
+                visible_leds += 1;
+            } else if *vis == Visibility::Hidden {
+                hidden_leds += 1;
+            }
+        }
+        assert_eq!(visible_leds, 2);
+        assert_eq!(hidden_leds, MAX_TEST_ROWS - 2);
+        let scr = app
+            .world_mut()
+            .query::<&TestsBoardScreen>()
+            .single(app.world())
+            .unwrap();
+        assert_ne!(scr.last_hash, 0, "TestsBoard must redraw for seated idle sessions");
     }
 }

@@ -10,11 +10,9 @@ use crate::pro_floor::CoolerScreen;
 use crate::rooms::{PlantKind, RoomPlant, spawn_sofa, spawn_typed_plant};
 use crate::shaders::CupSteamMaterial;
 use crate::SharedFontEngine;
-use bevy::asset::RenderAssetUsages;
 use bevy::ecs::event::EventCursor;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use chrono::{Local, Timelike};
 use station_canvas2d::boards_and_social::{
     WhiteboardInput, WhiteboardTask, draw_cooler_screen_live, draw_sticky_note, draw_whiteboard,
@@ -204,12 +202,13 @@ pub fn redraw_whiteboard_surface(
     images: &mut Assets<Image>,
     fonts: &mut FontEngine,
 ) -> bool {
-    let Some(mat) = materials.get(wb_mat_handle) else {
+    if materials
+        .get(wb_mat_handle)
+        .and_then(|m| m.base_color_texture.as_ref())
+        .is_none()
+    {
         return false;
-    };
-    let Some(tex_handle) = mat.base_color_texture.clone() else {
-        return false;
-    };
+    }
 
     let mut tasks = Vec::new();
     let mut open_todos = 0usize;
@@ -259,22 +258,7 @@ pub fn redraw_whiteboard_surface(
         },
         fonts,
     );
-    let new_img = Image::new(
-        Extent3d {
-            width: surf.width.max(1),
-            height: surf.height.max(1),
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        surf.rgba,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    // Always re-insert under the existing Handle<Image> id: `RenderAssetUsages::RENDER_WORLD`
-    // drops the CPU copy from `Assets<Image>` after frame-1 GPU extraction, so `get_mut` would
-    // return `None` at runtime while `insert` re-queues GPU upload under the same handle.
-    images.insert(&tex_handle, new_img);
-    true
+    WorldPalette::update_material_surface(wb_mat_handle, materials, images, surf)
 }
 
 /// Redraws up to 6 3D sticky notes on the right half of the Whiteboard when todos change.
@@ -1412,7 +1396,7 @@ pub fn animate_furniture_system(
                 cooler.timer = 0.0;
                 if let (Some(sf), Some(mats), Some(imgs)) = (
                     q.fonts.as_deref_mut(),
-                    materials.as_deref(),
+                    materials.as_deref_mut(),
                     q.images.as_deref_mut(),
                 ) {
                     let surf = draw_cooler_screen_live(sf.get_or_init(), pct, temp_c, "COOLER");

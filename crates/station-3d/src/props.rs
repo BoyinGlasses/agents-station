@@ -1718,7 +1718,7 @@ pub fn animate_props_system(
             if bx.port != srv.port
                 && let (Some(sf), Some(mats), Some(imgs)) = (
                     duty.fonts.as_deref_mut(),
-                    materials.as_deref(),
+                    materials.as_deref_mut(),
                     duty.images.as_deref_mut(),
                 )
             {
@@ -1770,7 +1770,7 @@ pub fn animate_props_system(
                 if badge.last_count != lost_count
                     && let (Some(sf), Some(mats), Some(imgs)) = (
                         duty.fonts.as_deref_mut(),
-                        materials.as_deref(),
+                        materials.as_deref_mut(),
                         duty.images.as_deref_mut(),
                     )
                 {
@@ -1835,7 +1835,7 @@ pub fn animate_props_system(
             if scr.last_key != key
                 && let (Some(sf), Some(mats), Some(imgs)) = (
                     duty.fonts.as_deref_mut(),
-                    materials.as_deref(),
+                    materials.as_deref_mut(),
                     duty.images.as_deref_mut(),
                 )
             {
