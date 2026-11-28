@@ -55,8 +55,8 @@ fn frame_scenic_backdrop_camera(
     let Some(rig) = rig.as_deref_mut() else {
         return;
     };
-    rig.target = Vec3::new(-7.0, 0.4, -10.0);
-    rig.viewport_height = 54.0;
+    rig.target = Vec3::new(-3.0, 0.4, -4.0);
+    rig.viewport_height = 24.0;
     rig.max_height = 72.0;
     if let Ok((mut tf, mut proj)) = cam_q.single_mut() {
         *tf = rig.compute_transform();
