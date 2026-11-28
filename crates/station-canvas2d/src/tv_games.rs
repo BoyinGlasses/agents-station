@@ -6,12 +6,12 @@
 
 use std::f32::consts::PI;
 
-pub const TV_W: usize = 256;
-pub const TV_H: usize = 144;
+pub const TV_W: usize = 384;
+pub const TV_H: usize = 216;
 pub const TV_BUF_LEN: usize = TV_W * TV_H * 4;
 
-pub const ARCADE_W: usize = 128;
-pub const ARCADE_H: usize = 96;
+pub const ARCADE_W: usize = 96;
+pub const ARCADE_H: usize = 72;
 pub const ARCADE_BUF_LEN: usize = ARCADE_W * ARCADE_H * 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,10 +169,10 @@ impl<'a> PixBuf<'a> {
     }
 
     fn fill_circle(&mut self, cx: i32, cy: i32, r: i32, col: [u8; 3]) {
-        let r = r.max(1);
-        let r2 = (r * r) as f32;
+        let r = r.clamp(1, self.w.max(self.h));
+        let r2 = (r as f32) * (r as f32);
         for dy in -r..=r {
-            let hw = (r2 - (dy * dy) as f32).max(0.0).sqrt().round() as i32;
+            let hw = (r2 - (dy as f32) * (dy as f32)).max(0.0).sqrt().round() as i32;
             self.fill_rect(cx - hw, cy + dy, hw * 2 + 1, 1, col);
         }
     }
@@ -452,12 +452,12 @@ fn build_skyline(seed: u32, span: i32, min_h: i32, max_h: i32) -> Vec<Building> 
 /* ---------- 1. FOOTBALL ("GOAL STARS", 3v3 pitch) ---------- */
 
 const FB_P0: f32 = 8.0;
-const FB_P1: f32 = 248.0;
-const FB_T0: f32 = 20.0;
-const FB_T1: f32 = 136.0;
-const FB_MID: f32 = 78.0;
-const FB_GOAL: f32 = 32.0;
-const FB_CX: f32 = 128.0;
+const FB_P1: f32 = 374.0;
+const FB_T0: f32 = 24.0;
+const FB_T1: f32 = 204.0;
+const FB_MID: f32 = 114.0;
+const FB_GOAL: f32 = 48.0;
+const FB_CX: f32 = 192.0;
 const FB_FORM: [[f32; 2]; 3] = [[0.03, 0.50], [0.26, 0.30], [0.44, 0.68]];
 const TEAM_KIT: [[u8; 3]; 2] = [[232, 116, 42], [63, 124, 196]];
 const SKINS: [[u8; 3]; 4] = [
@@ -582,7 +582,7 @@ impl FootballState {
         let mut crowd = Vec::with_capacity(140);
         for _ in 0..140 {
             crowd.push((
-                (cr.next_f32() * 128.0) as i32 * 2,
+                (cr.next_f32() * 192.0) as i32 * 2,
                 10 + (cr.next_f32() * 4.0) as i32 * 2,
                 crowd_cols[(cr.next_f32() * crowd_cols.len() as f32) as usize % crowd_cols.len()],
             ));
@@ -1111,8 +1111,8 @@ impl FootballState {
             } else {
                 [70, 166, 80]
             };
-            fb.fill_rect(x, 18, 16, 120, col);
-            x += 16;
+            fb.fill_rect(x, 18, 24, TV_H as i32 - 27, col);
+            x += 24;
             k += 1;
         }
         // Pitch lines
@@ -1169,13 +1169,13 @@ impl FootballState {
         }
 
         // Bottom scrolling LED ad board
-        fb.fill_rect(0, 137, TV_W as i32, 7, [16, 22, 30]);
-        let ad = "MY OFFICE  +  PHO 24  +  CLAUDE CODE  +  BANH MI  +  ";
+        fb.fill_rect(0, TV_H as i32 - 9, TV_W as i32, 9, [16, 22, 30]);
+        let ad = "AGENTS STATION  +  PHO 24  +  CLAUDE CODE  +  BANH MI  +  ";
         let aw = (ad.len() as i32) * 4;
         let off = ((self.t * 14.0) as i32).rem_euclid(aw);
         let mut ax = -off;
         while ax < TV_W as i32 {
-            fb.draw_text(ad, ax, 138, [242, 166, 90], 1, Align::Left, None);
+            fb.draw_text(ad, ax, TV_H as i32 - 7, [242, 166, 90], 1, Align::Left, None);
             ax += aw;
         }
 
@@ -1288,7 +1288,7 @@ const RC_DEPTH: f32 = 0.8391; // 1 / tan(50 deg)
 const RC_DRAW: usize = 44;
 const RC_VMAX: f32 = 9000.0;
 const RC_LAPS: i32 = 3;
-const RC_HALF: i32 = 70;
+const RC_HALF: i32 = 106;
 const RC_AHEAD: f32 = RC_CAMH * RC_DEPTH;
 
 #[derive(Clone, Copy)]
@@ -1350,6 +1350,14 @@ struct TrafficBike {
     kind: u8, // 0=grab, 1=nonla, 2=box, 3=be
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RacePhase {
+    Countdown,
+    Racing,
+    Finish,
+    Results,
+}
+
 struct RacingState {
     rng: Rng,
     segs: Vec<RoadSeg>,
@@ -1359,6 +1367,9 @@ struct RacingState {
     race_t: f32,
     t: f32,
     count_t: f32,
+    phase: RacePhase,
+    phase_t: f32,
+    podium: [usize; 3],
     flash: f32,
     shake: f32,
 }
@@ -1529,10 +1540,18 @@ impl RacingState {
             bikes,
             race_t: 0.0,
             t: 0.0,
-            count_t: 0.4,
+            count_t: 3.4,
+            phase: RacePhase::Countdown,
+            phase_t: 0.0,
+            podium: [0, 1, 2],
             flash: 0.0,
             shake: 0.0,
         }
+    }
+
+    #[cfg(test)]
+    fn is_results_podium(&self) -> bool {
+        self.phase == RacePhase::Results
     }
 
     fn track_len(&self) -> f32 {
@@ -1602,9 +1621,34 @@ impl RacingState {
 
     fn step_fixed(&mut self, h: f32, p1: Option<PadInput>, p2: Option<PadInput>) {
         self.t += h;
-        if self.count_t > 0.0 {
-            self.count_t -= h;
-            return;
+        match self.phase {
+            RacePhase::Countdown => {
+                self.count_t = (self.count_t - h).max(0.0);
+                if self.count_t <= 0.0 {
+                    self.phase = RacePhase::Racing;
+                }
+                return;
+            }
+            RacePhase::Finish => {
+                self.phase_t -= h;
+                for c in &mut self.cars {
+                    c.speed = (c.speed - RC_VMAX * 0.4 * h).max(0.0);
+                    c.d += c.speed * h;
+                }
+                if self.phase_t <= 0.0 {
+                    self.phase = RacePhase::Results;
+                    self.phase_t = 4.0;
+                }
+                return;
+            }
+            RacePhase::Results => {
+                self.phase_t -= h;
+                if self.phase_t <= 0.0 {
+                    *self = Self::new(self.rng.0.wrapping_add(13));
+                }
+                return;
+            }
+            RacePhase::Racing => {}
         }
         self.race_t += h;
         let len = self.track_len();
@@ -1671,7 +1715,7 @@ impl RacingState {
                 }
             }
             c.d += c.speed * h;
-            c.lap = ((c.d / len).floor() as i32).rem_euclid(RC_LAPS);
+            c.lap = (c.d / len).floor().max(0.0) as i32;
         }
 
         // Update standings (fixed 4-element sort, zero alloc)
@@ -1679,6 +1723,12 @@ impl RacingState {
         ord.sort_by(|&a, &b| self.cars[b].d.total_cmp(&self.cars[a].d));
         for (rank, &ci) in ord.iter().enumerate() {
             self.cars[ci].pos = rank + 1;
+        }
+        if self.cars.iter().any(|c| c.lap >= RC_LAPS) {
+            self.podium = [ord[0], ord[1], ord[2]];
+            self.phase = RacePhase::Finish;
+            self.phase_t = 1.6;
+            self.flash = 0.65;
         }
     }
 
@@ -1912,7 +1962,7 @@ impl RacingState {
         );
         let mut lap_s = StackStr::new();
         lap_s.push_str("LAP ");
-        lap_s.push_u32((c.lap + 1) as u32, 1);
+        lap_s.push_u32(((c.lap + 1).min(RC_LAPS)) as u32, 1);
         lap_s.push_byte(b'/');
         lap_s.push_u32(RC_LAPS as u32, 1);
         fb.draw_text(lap_s.as_str(), w - 3, y0 + 2, [255, 255, 255], 1, Align::Right, Some([0, 0, 0]));
@@ -1936,11 +1986,45 @@ impl RacingState {
     }
 
     fn draw(&self, fb: &mut PixBuf<'_>) {
+        if self.phase == RacePhase::Results {
+            fb.fill_vgrad(0, TV_H as i32, [24, 20, 52], [84, 42, 74], [190, 96, 86], 0.6);
+            fb.draw_banner("RESULTS", 14, [247, 211, 84], 3);
+            let slots: [(usize, i32, i32, &str, [u8; 3]); 3] = [
+                (1, TV_W as i32 / 2 - 96, 54, "2ND", [198, 206, 218]),
+                (0, TV_W as i32 / 2, 74, "1ST", [247, 211, 84]),
+                (2, TV_W as i32 / 2 + 96, 42, "3RD", [214, 142, 92]),
+            ];
+            for (rank, x, ph, lbl, col) in slots {
+                let car = &self.cars[self.podium[rank]];
+                let top_y = TV_H as i32 - 22 - ph;
+                fb.fill_rect(x - 36, top_y, 72, ph, [38, 42, 58]);
+                fb.fill_rect(x - 36, top_y, 72, 4, col);
+                draw_car_back(fb, x as f32, (top_y - 2) as f32, 34.0 / 620.0, car.col, false, self.t, 0.0);
+                fb.draw_text(lbl, x, top_y + 10, col, 2, Align::Center, Some([0, 0, 0]));
+                fb.draw_text(car.name, x, top_y + 28, [255, 255, 255], 1, Align::Center, Some([0, 0, 0]));
+            }
+            return;
+        }
         self.draw_half(fb, 0, 0);
         self.draw_half(fb, 1, TV_H as i32 - RC_HALF);
         fb.fill_rect(0, RC_HALF, TV_W as i32, TV_H as i32 - 2 * RC_HALF, [10, 12, 16]);
-        if self.count_t > 0.0 {
-            fb.draw_banner("GO!", TV_H as i32 / 2 - 10, [124, 252, 124], 4);
+        match self.phase {
+            RacePhase::Countdown => {
+                let (txt, col) = if self.count_t > 2.4 {
+                    ("3", [255, 95, 95])
+                } else if self.count_t > 1.4 {
+                    ("2", [247, 211, 84])
+                } else if self.count_t > 0.45 {
+                    ("1", [247, 211, 84])
+                } else {
+                    ("GO!", [124, 252, 124])
+                };
+                fb.draw_banner(txt, TV_H as i32 / 2 - 14, col, 4);
+            }
+            RacePhase::Finish => {
+                fb.draw_banner("FINISH!", TV_H as i32 / 2 - 14, [247, 211, 84], 4);
+            }
+            _ => {}
         }
     }
 }
@@ -2015,8 +2099,8 @@ fn draw_bike(fb: &mut PixBuf<'_>, x: f32, y: f32, k: f32, kind: u8) {
 
 /* ---------- 3. FIGHTING ("ROOFTOP FIGHT", twilight Saigon skyline) ---------- */
 
-const FT_AW: f32 = 346.0;
-const FT_FLOOR: i32 = 122;
+const FT_AW: f32 = 516.0;
+const FT_FLOOR: i32 = 184;
 const FT_ROUND_T: f32 = 40.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2131,7 +2215,7 @@ impl FightingState {
             prev_a: [false, false],
             prev_b: [false, false],
             phase: FtPhase::Intro,
-            phase_t: 0.6,
+            phase_t: 1.9,
             round: 1,
             round_t: FT_ROUND_T,
             freeze: 0.0,
@@ -2443,14 +2527,36 @@ impl FightingState {
             self.f[1].x = (self.f[1].x - s * p).clamp(14.0, FT_AW - 14.0);
         }
 
-        // Fireballs
+        // Fireballs + mid-air fireball-vs-fireball collision explosion
         for s_idx in 0..self.shots.len() {
             if !self.shots[s_idx].active {
                 continue;
             }
             self.shots[s_idx].x += self.shots[s_idx].vx * h;
             let sx = self.shots[s_idx].x;
+            let sy = self.shots[s_idx].y;
             let owner = self.shots[s_idx].owner;
+            let mut collided = false;
+            for other in 0..self.shots.len() {
+                if other != s_idx
+                    && self.shots[other].active
+                    && self.shots[other].owner != owner
+                    && (self.shots[other].x - sx).abs() < 12.0
+                    && (self.shots[other].y - sy).abs() < 16.0
+                {
+                    let mx = (sx + self.shots[other].x) * 0.5;
+                    self.shots[s_idx].active = false;
+                    self.shots[other].active = false;
+                    self.push_spark(mx, sy, false, false);
+                    self.flash = self.flash.max(0.35);
+                    self.shake = self.shake.max(3.5);
+                    collided = true;
+                    break;
+                }
+            }
+            if collided {
+                continue;
+            }
             let enemy = 1 - owner;
             if (self.f[enemy].x - sx).abs() < 10.0 && self.f[enemy].y < 30.0 && self.f[enemy].st != FtAct::Ko {
                 let dir = self.shots[s_idx].vx.signum();
@@ -2470,8 +2576,17 @@ impl FightingState {
             }
         }
         if self.phase == FtPhase::Fight && self.round_t <= 0.0 {
+            if self.f[0].hp > self.f[1].hp {
+                self.f[0].wins += 1;
+                self.f[0].st = FtAct::Win;
+                self.f[0].st_t = 0.0;
+            } else if self.f[1].hp > self.f[0].hp {
+                self.f[1].wins += 1;
+                self.f[1].st = FtAct::Win;
+                self.f[1].st_t = 0.0;
+            }
             self.phase = FtPhase::End;
-            self.phase_t = 2.0;
+            self.phase_t = 2.4;
         }
     }
 
@@ -2684,7 +2799,9 @@ impl FightingState {
                 fb.fill_rect(if left { x0 } else { x0 + bw - gw }, 6, gw, 5, [217, 64, 64]);
             }
             if hw > 0 {
-                fb.fill_rect(if left { x0 } else { x0 + bw - hw }, 6, hw, 5, [247, 211, 84]);
+                let low_flash = f.hp < 25.0 && ((self.t * 10.0) as i32 & 1) != 0;
+                let hcol = if low_flash { [255, 95, 95] } else { [247, 211, 84] };
+                fb.fill_rect(if left { x0 } else { x0 + bw - hw }, 6, hw, 5, hcol);
             }
             fb.draw_text(
                 if left { "CLAUDE" } else { "CODEX" },
@@ -2735,9 +2852,33 @@ impl FightingState {
         );
 
         match self.phase {
-            FtPhase::Intro => fb.draw_banner("FIGHT!", 48, [247, 211, 84], 4),
-            FtPhase::Ko => fb.draw_banner("K.O.", 44, [255, 75, 62], 5),
-            FtPhase::End => fb.draw_banner("TIME UP", 48, [255, 255, 255], 3),
+            FtPhase::Intro => {
+                if self.phase_t > 0.65 {
+                    let lbl = match self.round {
+                        1 => "ROUND 1",
+                        2 => "ROUND 2",
+                        _ => "FINAL ROUND",
+                    };
+                    fb.draw_banner(lbl, 68, [255, 255, 255], 3);
+                } else {
+                    fb.draw_banner("FIGHT!", 66, [247, 211, 84], 4);
+                }
+            }
+            FtPhase::Ko => {
+                let perfect = (self.f[0].hp >= 99.9 && self.f[1].hp <= 0.0)
+                    || (self.f[1].hp >= 99.9 && self.f[0].hp <= 0.0);
+                fb.draw_banner(if perfect { "PERFECT!" } else { "K.O." }, 62, [255, 75, 62], 5);
+            }
+            FtPhase::End => {
+                let lbl = if self.f[0].hp > self.f[1].hp {
+                    "CLAUDE WINS"
+                } else if self.f[1].hp > self.f[0].hp {
+                    "CODEX WINS"
+                } else {
+                    "DRAW GAME"
+                };
+                fb.draw_banner(lbl, 68, [247, 211, 84], 3);
+            }
             FtPhase::Fight => {}
         }
     }
@@ -3000,48 +3141,46 @@ impl ArcadeScreenSim {
         fb.clear([5, 3, 12]);
         if coin {
             if ((t * 4.0).floor() as i32 & 1) != 0 {
-                fb.draw_text("INSERT", 64, 28, [255, 209, 102], 2, Align::Center, Some([0, 0, 0]));
-                fb.draw_text("COIN", 64, 46, [255, 209, 102], 2, Align::Center, Some([0, 0, 0]));
+                fb.draw_text("INSERT", 48, 22, [255, 209, 102], 2, Align::Center, Some([0, 0, 0]));
+                fb.draw_text("COIN", 48, 38, [255, 209, 102], 2, Align::Center, Some([0, 0, 0]));
             }
-            fb.draw_text("READY 1P", 64, 74, [76, 201, 240], 1, Align::Center, None);
+            fb.draw_text("READY 1P", 48, 60, [76, 201, 240], 1, Align::Center, None);
             return;
         }
         // Subtle starfield
         for i in 0..16_i32 {
             let sx = (i * 37 + 11) % ARCADE_W as i32;
-            let sy = (i * 23 + (t * 8.0) as i32) % (ARCADE_H as i32 - 12);
+            let sy = (i * 23 + (t * 8.0) as i32) % (ARCADE_H as i32 - 10);
             fb.put_px(sx, sy, [60, 52, 92]);
         }
-        // 3×6 marching Space Invaders
-        let sweep = (t * 0.8).sin() * 14.0;
+        // 3×6 marching Space Invaders (`arcade.js:26-35`: 96×72 native coords)
+        let sweep = (t * 0.8).sin() * 10.0;
         let row_cols = [[247, 37, 133], [76, 201, 240], [255, 209, 102]];
         let frame = ((t * 2.0).floor() as i32) & 1;
         for (r, &col) in row_cols.iter().enumerate() {
             for c in 0..6 {
-                let x = (18.0 + c as f32 * 16.0 + sweep).round() as i32;
-                let y = 10 + (r as i32) * 12;
-                fb.fill_rect(x, y, 9, 5, col);
-                fb.fill_rect(x + 2, y + 1, 1, 2, [5, 3, 12]);
-                fb.fill_rect(x + 6, y + 1, 1, 2, [5, 3, 12]);
-                fb.fill_rect(x + if frame != 0 { 0 } else { 2 }, y + 5, 2, 3, col);
-                fb.fill_rect(x + if frame != 0 { 7 } else { 5 }, y + 5, 2, 3, col);
+                let x = (14.0 + c as f32 * 12.0 + sweep).round() as i32;
+                let y = 8 + (r as i32) * 9;
+                fb.fill_rect(x, y, 7, 4, col);
+                fb.fill_rect(x + if frame != 0 { 0 } else { 1 }, y + 4, 2, 2, col);
+                fb.fill_rect(x + if frame != 0 { 5 } else { 4 }, y + 4, 2, 2, col);
             }
         }
         // Player ship + laser bolt
-        let sx = (64.0 + (t * 1.3).sin() * 40.0).round() as i32;
-        fb.fill_rect(sx - 6, 80, 13, 5, [124, 252, 154]);
-        fb.fill_rect(sx - 2, 76, 5, 4, [124, 252, 154]);
-        let by = (74.0 - (t * 78.0).rem_euclid(64.0)).round() as i32;
-        fb.fill_rect(sx, by, 2, 5, [255, 255, 255]);
+        let sx = (48.0 + (t * 1.3).sin() * 30.0).round() as i32;
+        fb.fill_rect(sx - 5, 61, 10, 4, [124, 252, 154]);
+        fb.fill_rect(sx - 1, 58, 2, 3, [124, 252, 154]);
+        let by = (57.0 - (t * 60.0).rem_euclid(50.0)).round() as i32;
+        fb.fill_rect(sx, by, 1, 3, [255, 255, 255]);
         // Shields
-        for bx in [24, 60, 96] {
-            fb.fill_rect(bx, 68, 10, 4, [76, 201, 240]);
+        for bx in [16, 44, 72] {
+            fb.fill_rect(bx, 50, 8, 3, [76, 201, 240]);
         }
         // Score HUD (stack formatted, zero alloc)
         let mut sc = StackStr::new();
         sc.push_u32(((t * 37.0).abs() as u32) % 99_999, 5);
-        fb.draw_text(sc.as_str(), 4, 88, [255, 209, 102], 1, Align::Left, None);
-        fb.draw_text("HI 99999", 124, 88, [247, 37, 133], 1, Align::Right, None);
+        fb.draw_text(sc.as_str(), 3, 66, [255, 209, 102], 1, Align::Left, None);
+        fb.draw_text("HI 99999", 93, 66, [247, 37, 133], 1, Align::Right, None);
     }
 
     pub fn rgba(&self) -> &[u8] {
@@ -3145,5 +3284,62 @@ mod tests {
         let ah_coin = fnv1a_hash(arc.rgba());
         assert_eq!(arc.rgba().as_ptr(), aptr);
         assert_ne!(ah1, ah_coin, "Arcade coin-insert mode must render distinct frame");
+    }
+
+    #[test]
+    fn saigon_rush_runs_countdown_and_reaches_results_podium_after_3_laps() {
+        assert_eq!((TV_W, TV_H), (384, 216), "GameTv resolution must match 384x216");
+        assert_eq!((ARCADE_W, ARCADE_H), (96, 72), "Arcade resolution must match 96x72");
+        let mut r = RacingState::new(7);
+        assert!(r.count_t >= 3.0, "SAIGON RUSH must start with 3..2..1..GO! countdown");
+        // Advance past countdown
+        for _ in 0..80 {
+            r.step_fixed(1.0 / 20.0, None, None);
+        }
+        assert!(r.count_t <= 0.0);
+        // Push car 0 across 3 full laps
+        let finish_d = r.track_len() * RC_LAPS as f32 + 50.0;
+        r.cars[0].d = finish_d;
+        r.step_fixed(1.0 / 20.0, None, None);
+        assert_eq!(r.cars[0].lap, RC_LAPS, "lap must reach RC_LAPS (3) instead of wrapping modulo 3");
+        // Step through FINISH overlay into RESULTS podium
+        let mut saw_results = false;
+        for _ in 0..100 {
+            r.step_fixed(1.0 / 20.0, None, None);
+            if r.is_results_podium() {
+                saw_results = true;
+                break;
+            }
+        }
+        assert!(saw_results, "completing 3 laps must reach RESULTS 3-car podium phase");
+    }
+
+    #[test]
+    fn rooftop_fight_collides_fireballs_and_awards_timeout_to_higher_hp() {
+        let mut f = FightingState::new(9);
+        assert!(f.phase_t >= 1.8, "ROOFTOP FIGHT intro must run 1.9s ROUND banner");
+        f.phase = FtPhase::Fight;
+        f.phase_t = 0.0;
+        // 1. Mid-air fireball-vs-fireball collision cancels both and spawns spark
+        f.push_shot(0, 120.0, 20.0, 145.0);
+        f.push_shot(1, 126.0, 20.0, -145.0);
+        f.step_fixed(1.0 / 30.0, None, None);
+        assert!(
+            f.shots.iter().all(|s| !s.active),
+            "opposing fireballs colliding mid-air must cancel both projectiles"
+        );
+        assert!(
+            f.sparks.iter().any(|sp| sp.active),
+            "fireball collision must emit mid-air explosion spark"
+        );
+        // 2. Timeout awards round to higher-HP fighter
+        f.f[0].hp = 72.0;
+        f.f[1].hp = 40.0;
+        f.f[0].wins = 0;
+        f.f[1].wins = 0;
+        f.round_t = 0.01;
+        f.step_fixed(0.05, None, None);
+        assert_eq!(f.f[0].wins, 1, "timeout must award round to higher-HP fighter");
+        assert_eq!(f.f[1].wins, 0);
     }
 }
