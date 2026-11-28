@@ -4,8 +4,53 @@
 //! spans, and restores live state cleanly on exit.
 
 use bevy::prelude::*;
+use chrono::{DateTime, Local, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// Oracle replay playback speed presets (`replay.js`: `10x | 30x | 60x | 120x`).
+pub const REPLAY_SPEEDS: [f32; 4] = [10.0, 30.0, 60.0, 120.0];
+/// Character walking/animation speed multiplier while scrubbing history (`replay.js`: `REPLAY_MOTION = 2`).
+pub const REPLAY_MOTION: f32 = 2.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayRangeKind {
+    Today,
+    Yesterday,
+}
+
+/// Computes `[start_ms, end_ms]` snapped strictly to local `00:00:00` midnight (`replay.js`).
+pub fn local_midnight_range(kind: ReplayRangeKind, now: DateTime<Local>) -> (u64, u64) {
+    let today_date = now.date_naive();
+    let midnight = NaiveTime::from_hms_opt(0, 0, 0).expect("valid midnight");
+    let today_start = Local
+        .from_local_datetime(&today_date.and_time(midnight))
+        .earliest()
+        .unwrap_or(now);
+    let now_ms = now.timestamp_millis().max(0) as u64;
+    let today_ms = today_start.timestamp_millis().max(0) as u64;
+    match kind {
+        ReplayRangeKind::Today => (today_ms, now_ms.max(today_ms)),
+        ReplayRangeKind::Yesterday => {
+            let yday_date = today_date.pred_opt().unwrap_or(today_date);
+            let yday_start = Local
+                .from_local_datetime(&yday_date.and_time(midnight))
+                .earliest()
+                .unwrap_or(today_start);
+            let yday_ms = yday_start.timestamp_millis().max(0) as u64;
+            (yday_ms, today_ms.max(yday_ms))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplayHeatBin {
+    pub intensity: f32,
+    pub color_hex: &'static str,
+    pub count: usize,
+    pub has_fail: bool,
+    pub has_deploy: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReplayEvent {
@@ -27,14 +72,20 @@ pub struct ReplayEvent {
     pub event_type: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplaySessionSnap {
     pub id: String,
+    #[serde(default)]
     pub agent: String,
+    #[serde(default)]
     pub project: String,
+    #[serde(default)]
     pub status: String,
+    #[serde(default)]
     pub tool: Option<String>,
+    #[serde(default)]
     pub last_summary: String,
+    #[serde(default)]
     pub desk: usize,
 }
 
@@ -76,7 +127,7 @@ impl Default for ReplayState {
         Self {
             active: false,
             playing: false,
-            speed: 4.0,
+            speed: REPLAY_SPEEDS[0],
             start_ms: 0,
             end_ms: 0,
             cursor_ms: 0,
@@ -178,6 +229,53 @@ impl ReplayState {
         spans
     }
 
+    /// Builds `sqrt`-scaled activity heatmap buckets with `#FF5A5A` (`fail`) and `#FFD166` (`deploy`) highlights.
+    pub fn build_heatmap_buckets(&self, bins: usize) -> Vec<ReplayHeatBin> {
+        let bins = bins.max(1);
+        let mut counts = vec![0usize; bins];
+        let mut fails = vec![false; bins];
+        let mut deploys = vec![false; bins];
+        let span = self.end_ms.saturating_sub(self.start_ms).max(1);
+        for ev in &self.events {
+            let rel = ev.ts.saturating_sub(self.start_ms);
+            let idx = ((rel as f64 / span as f64) * bins as f64)
+                .floor()
+                .clamp(0.0, (bins - 1) as f64) as usize;
+            counts[idx] += 1;
+            let ty = if ev.event_type.is_empty() {
+                ev.kind.as_str()
+            } else {
+                ev.event_type.as_str()
+            };
+            if ty == "fail" || ty == "testfail" {
+                fails[idx] = true;
+            }
+            if ty == "deploy" || ty == "release" {
+                deploys[idx] = true;
+            }
+        }
+        let max_c = counts.iter().copied().max().unwrap_or(1).max(1) as f32;
+        (0..bins)
+            .map(|i| {
+                let intensity = (counts[i] as f32 / max_c).sqrt();
+                let color_hex = if fails[i] {
+                    "#FF5A5A"
+                } else if deploys[i] {
+                    "#FFD166"
+                } else {
+                    "#6BA4F8"
+                };
+                ReplayHeatBin {
+                    intensity,
+                    color_hex,
+                    count: counts[i],
+                    has_fail: fails[i],
+                    has_deploy: deploys[i],
+                }
+            })
+            .collect()
+    }
+
     fn compute_snapshot_at(&self, target_ms: u64) -> ReplayWorldSnapshot {
         let mut sessions_map: BTreeMap<String, ReplaySessionSnap> = BTreeMap::new();
         let mut visible_events = 0usize;
@@ -197,6 +295,59 @@ impl ReplayState {
             } else {
                 ev.event_type.as_str()
             };
+
+            // Baseline `"snap"` records restore pre-existing sessions at playback start (`replay.js`).
+            if ev.kind == "snap" {
+                if ev.session_id.is_empty() && ev.summary.trim_start().starts_with('[') {
+                    if let Ok(snaps) = serde_json::from_str::<Vec<ReplaySessionSnap>>(&ev.summary) {
+                        for mut s in snaps {
+                            if s.agent.is_empty() {
+                                s.agent = "claude".to_owned();
+                            }
+                            if s.status.is_empty() {
+                                s.status = "rest".to_owned();
+                            }
+                            if s.project.is_empty() {
+                                s.project = s.id.clone();
+                            }
+                            sessions_map.insert(s.id.clone(), s);
+                        }
+                    }
+                    continue;
+                }
+                if !ev.session_id.is_empty() {
+                    let desk = ev.desk.unwrap_or(sessions_map.len());
+                    sessions_map.insert(
+                        ev.session_id.clone(),
+                        ReplaySessionSnap {
+                            id: ev.session_id.clone(),
+                            agent: if ev.agent.is_empty() {
+                                "claude".to_owned()
+                            } else {
+                                ev.agent.clone()
+                            },
+                            project: if ev.project.is_empty() {
+                                ev.session_id.clone()
+                            } else {
+                                ev.project.clone()
+                            },
+                            status: if ev.status.is_empty() {
+                                "rest".to_owned()
+                            } else {
+                                ev.status.clone()
+                            },
+                            tool: if ev.tool.is_empty() {
+                                None
+                            } else {
+                                Some(ev.tool.clone())
+                            },
+                            last_summary: ev.summary.clone(),
+                            desk,
+                        },
+                    );
+                    continue;
+                }
+            }
 
             match ev_type {
                 "commit" => commits += 1,
@@ -348,5 +499,88 @@ mod tests {
         assert!(!rep.active);
         assert!(!rep.playing);
         assert!(rep.needs_live_restore);
+    }
+
+    #[test]
+    fn compute_snapshot_applies_baseline_snap_records() {
+        let mut rep = ReplayState::default();
+        let batch_snap = ReplayEvent {
+            ts: 1_000,
+            session_id: String::new(),
+            kind: "snap".into(),
+            summary: serde_json::to_string(&vec![
+                ReplaySessionSnap {
+                    id: "s-base-1".into(),
+                    agent: "claude".into(),
+                    project: "shop-api".into(),
+                    status: "work".into(),
+                    tool: Some("edit".into()),
+                    last_summary: "baseline edit".into(),
+                    desk: 0,
+                },
+                ReplaySessionSnap {
+                    id: "s-base-2".into(),
+                    agent: "codex".into(),
+                    project: "landing".into(),
+                    status: "rest".into(),
+                    tool: None,
+                    last_summary: "idle".into(),
+                    desk: 1,
+                },
+            ])
+            .unwrap(),
+            agent: String::new(),
+            project: String::new(),
+            status: String::new(),
+            tool: String::new(),
+            desk: None,
+            event_type: String::new(),
+        };
+        let single_snap = ReplayEvent {
+            ts: 1_000,
+            session_id: "s-base-3".into(),
+            kind: "snap".into(),
+            summary: "antigravity baseline".into(),
+            agent: "antigravity".into(),
+            project: "docs-site".into(),
+            status: "wait".into(),
+            tool: String::new(),
+            desk: Some(2),
+            event_type: String::new(),
+        };
+        rep.load_events(vec![
+            batch_snap,
+            single_snap,
+            mk_ev(5_000, "s-base-1", "ev", "fail", "work", "ci failed"),
+            mk_ev(8_000, "s-base-2", "ev", "deploy", "work", "v2.4.1"),
+        ]);
+
+        let snap0 = rep.seek_to(1_000);
+        assert_eq!(snap0.sessions.len(), 3, "baseline snap records must populate all 3 pre-existing sessions");
+        assert!(snap0.sessions.iter().any(|s| s.id == "s-base-1" && s.status == "work"));
+        assert!(snap0.sessions.iter().any(|s| s.id == "s-base-2" && s.status == "rest"));
+        assert!(snap0.sessions.iter().any(|s| s.id == "s-base-3" && s.status == "wait"));
+        assert_eq!(REPLAY_SPEEDS, [10.0, 30.0, 60.0, 120.0]);
+        assert!((REPLAY_MOTION - 2.0).abs() < 1e-5);
+
+        let heat = rep.build_heatmap_buckets(8);
+        assert!(heat.iter().any(|b| b.has_fail && b.color_hex == "#FF5A5A"));
+        assert!(heat.iter().any(|b| b.has_deploy && b.color_hex == "#FFD166"));
+    }
+
+    #[test]
+    fn today_and_yesterday_snap_to_local_midnight() {
+        use chrono::Timelike;
+        let now = Local::now();
+        let (t_start, t_end) = local_midnight_range(ReplayRangeKind::Today, now);
+        let (y_start, y_end) = local_midnight_range(ReplayRangeKind::Yesterday, now);
+
+        let dt_t0 = Local.timestamp_millis_opt(t_start as i64).single().unwrap();
+        let dt_y0 = Local.timestamp_millis_opt(y_start as i64).single().unwrap();
+        assert_eq!((dt_t0.hour(), dt_t0.minute(), dt_t0.second()), (0, 0, 0));
+        assert_eq!((dt_y0.hour(), dt_y0.minute(), dt_y0.second()), (0, 0, 0));
+        assert_eq!(y_end, t_start, "Yesterday must end exactly at Today's local 00:00 midnight");
+        assert!(t_end >= t_start);
+        assert!(dt_y0.date_naive() < dt_t0.date_naive());
     }
 }
