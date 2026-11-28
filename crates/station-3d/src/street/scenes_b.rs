@@ -3,9 +3,12 @@
 //! (`street-repair`), lunar votive bins (`street-lunar`), *công viên dưỡng sinh/đá cầu/cờ tướng*
 //! (`street-park`), evening *quán nhậu* (`street-nhau`), and weekend *rạp cưới* (`street-wedding`).
 
+use crate::audio::{SfxEngine, SfxKind};
 use crate::backdrops::{BackdropAssets, BackdropEntity};
+use crate::life::OfficeLifeState;
 use crate::palette::WorldEntity;
 use crate::street::city_grid::{CityGridData, STREET_W, ShopDir};
+use crate::street::traffic::CityVehicle;
 use crate::street::{GY, LAWN_Y, PAVE_Y, SpotFinder, SpotFrame, StreetMeshBuilder, spawn_backdrop_uv_quad};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -24,6 +27,9 @@ pub enum VignetteKind {
     ParkDaCau,
     ParkKids,
     ParkCoTuong,
+    CsgtCheckpoint,
+    Pickleball,
+    PhotoStudio,
 }
 
 #[derive(Component, Debug, Clone, Copy)]
@@ -38,6 +44,17 @@ pub struct StreetClockOverride {
     pub is_lunar_1_or_15: bool,
 }
 
+impl Default for StreetClockOverride {
+    fn default() -> Self {
+        let now = chrono::Local::now();
+        Self {
+            hour: now.hour() as f32 + now.minute() as f32 / 60.0,
+            weekday: now.weekday(),
+            is_lunar_1_or_15: is_vn_lunar_1_or_15(now.date_naive()),
+        }
+    }
+}
+
 pub struct VignetteSchedule;
 
 impl VignetteSchedule {
@@ -48,6 +65,17 @@ impl VignetteSchedule {
         is_lunar_1_or_15: bool,
         city: &str,
     ) -> bool {
+        Self::is_active_with_weather(kind, hour, weekday, is_lunar_1_or_15, city, false)
+    }
+
+    pub fn is_active_with_weather(
+        kind: VignetteKind,
+        hour: f32,
+        weekday: Weekday,
+        is_lunar_1_or_15: bool,
+        city: &str,
+        raining: bool,
+    ) -> bool {
         match kind {
             VignetteKind::HanoiLezSign => {
                 city.eq_ignore_ascii_case("hn") || city.eq_ignore_ascii_case("hanoi")
@@ -55,34 +83,96 @@ impl VignetteSchedule {
             VignetteKind::StreetWedding => {
                 matches!(weekday, Weekday::Sat | Weekday::Sun) && (6.0..=22.5).contains(&hour)
             }
-            VignetteKind::MorningXoi => (5.5..=8.5).contains(&hour),
-            VignetteKind::QuanNhau => (16.5..=23.0).contains(&hour),
+            VignetteKind::MorningXoi => !raining && (5.5..=8.5).contains(&hour),
+            VignetteKind::QuanNhau => !raining && (16.5..=23.0).contains(&hour),
             VignetteKind::LunarVotive => {
-                is_lunar_1_or_15
+                !raining
+                    && is_lunar_1_or_15
                     && ((7.5..=9.0).contains(&hour) || (17.5..=19.0).contains(&hour))
             }
-            VignetteKind::ParkDuongSinh => (5.0..=7.5).contains(&hour),
+            VignetteKind::ParkDuongSinh => !raining && (5.0..=7.5).contains(&hour),
             VignetteKind::ParkBadminton => {
-                (6.0..=8.5).contains(&hour) || (16.3..=19.0).contains(&hour)
+                !raining && ((6.0..=8.5).contains(&hour) || (16.3..=19.0).contains(&hour))
             }
-            VignetteKind::ParkDaCau => (16.0..=19.5).contains(&hour),
-            VignetteKind::ParkKids => (15.5..=19.5).contains(&hour),
+            VignetteKind::ParkDaCau => !raining && (16.0..=19.5).contains(&hour),
+            VignetteKind::ParkKids => !raining && (15.5..=19.5).contains(&hour),
             VignetteKind::ParkCoTuong => {
-                (7.0..=11.5).contains(&hour) || (14.0..=21.5).contains(&hour)
+                !raining && ((7.0..=11.5).contains(&hour) || (14.0..=21.5).contains(&hour))
             }
+            VignetteKind::CsgtCheckpoint => {
+                !raining
+                    && ((7.0..=10.0).contains(&hour)
+                        || (16.0..=20.0).contains(&hour)
+                        || (21.0..=23.5).contains(&hour))
+            }
+            VignetteKind::Pickleball => {
+                !raining && ((6.0..=9.0).contains(&hour) || (16.0..=22.0).contains(&hour))
+            }
+            VignetteKind::PhotoStudio => (9.0..=22.0).contains(&hour),
         }
     }
 }
 
-pub fn is_vn_lunar_1_or_15(date: NaiveDate) -> bool {
-    const SYNODIC_MONTH_DAYS: f64 = 29.530588853;
-    let Some(ref_new_moon) = NaiveDate::from_ymd_opt(2000, 1, 6) else {
-        return false;
+fn jd_from_gregorian(day: i32, month: i32, year: i32) -> i64 {
+    let a = (14 - month) / 12;
+    let y = year + 4800 - a;
+    let m = month + 12 * a - 3;
+    (day + (153 * m + 2) / 5 + 365 * y + y / 4 - y / 100 + y / 400 - 32045) as i64
+}
+
+/// Ho Ngoc Duc astronomical Vietnamese new-moon day index in `UTC+7` (`vn-lunar.js`).
+fn vn_new_moon_day(k: i32) -> i64 {
+    let kf = k as f64;
+    let t = kf / 1236.85;
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let dr = std::f64::consts::PI / 180.0;
+    let mut jd1 = 2_415_020.759_33 + 29.530_588_68 * kf + 0.000_117_8 * t2 - 0.000_000_155 * t3;
+    jd1 += 0.000_33 * ((166.56 + 132.87 * t - 0.009_173 * t2) * dr).sin();
+    let m = 359.224_2 + 29.105_356_08 * kf - 0.000_033_3 * t2 - 0.000_003_47 * t3;
+    let mpr = 306.025_3 + 385.816_918_06 * kf + 0.010_730_6 * t2 + 0.000_012_36 * t3;
+    let f = 21.296_4 + 390.670_506_46 * kf - 0.001_652_8 * t2 - 0.000_002_39 * t3;
+    let c1 = (0.1734 - 0.000_393 * t) * (m * dr).sin()
+        + 0.0021 * (2.0 * dr * m).sin()
+        - 0.4068 * (mpr * dr).sin()
+        + 0.0161 * (dr * 2.0 * mpr).sin()
+        - 0.0004 * (dr * 3.0 * mpr).sin()
+        + 0.0104 * (dr * 2.0 * f).sin()
+        - 0.0051 * (dr * (m + mpr)).sin()
+        - 0.0074 * (dr * (m - mpr)).sin()
+        + 0.0004 * (dr * (2.0 * f + m)).sin()
+        - 0.0004 * (dr * (2.0 * f - m)).sin()
+        - 0.0006 * (dr * (2.0 * f + mpr)).sin()
+        + 0.0010 * (dr * (2.0 * f - mpr)).sin()
+        + 0.0005 * (dr * (2.0 * mpr + m)).sin();
+    let deltat = if t < -11.0 {
+        0.001 + 0.000_839 * t + 0.000_226_1 * t2 - 0.000_008_45 * t3 - 0.000_000_081 * t * t3
+    } else {
+        -0.000_278 + 0.000_265 * t + 0.000_262 * t2
     };
-    let delta_days = date.signed_duration_since(ref_new_moon).num_days() as f64 - 0.051;
-    let phase = delta_days.rem_euclid(SYNODIC_MONTH_DAYS);
-    let lunar_day = (phase.floor() as i32) + 1;
-    lunar_day == 1 || lunar_day == 15
+    let jd_new = jd1 + c1 - deltat;
+    (jd_new + 0.5 + 7.0 / 24.0).floor() as i64
+}
+
+/// Returns the Vietnamese lunar day of the month (`1..=30`) in `UTC+7` using Ho Ngoc Duc's method.
+pub fn vn_lunar_day(date: NaiveDate) -> u8 {
+    let jd = jd_from_gregorian(date.day() as i32, date.month() as i32, date.year());
+    let mut k = ((jd as f64 - 2_415_021.076_998_695) / 29.530_588_853).floor() as i32;
+    let mut month_start = vn_new_moon_day(k);
+    if month_start > jd {
+        k -= 1;
+        month_start = vn_new_moon_day(k);
+    } else {
+        let next_start = vn_new_moon_day(k + 1);
+        if next_start <= jd {
+            month_start = next_start;
+        }
+    }
+    ((jd - month_start + 1).clamp(1, 30)) as u8
+}
+
+pub fn is_vn_lunar_1_or_15(date: NaiveDate) -> bool {
+    matches!(vn_lunar_day(date), 1 | 15)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -275,6 +365,9 @@ pub struct CsgtCheckpointState {
     pub rider_name: String,
     pub officer_name: String,
     pub impounded_count: u8,
+    pub checkpoint_pos: Vec3,
+    pub on_duty: bool,
+    pub whistle_count: u32,
 }
 
 impl Default for CsgtCheckpointState {
@@ -288,6 +381,9 @@ impl Default for CsgtCheckpointState {
             rider_name: MOCK_RIDERS[0].to_string(),
             officer_name: MOCK_OFFICERS[0].to_string(),
             impounded_count: 0,
+            checkpoint_pos: Vec3::ZERO,
+            on_duty: true,
+            whistle_count: 0,
         }
     }
 }
@@ -301,10 +397,46 @@ impl CsgtCheckpointState {
         self.officer_name = MOCK_OFFICERS[idx % MOCK_OFFICERS.len()].to_string();
     }
 
+    /// Pulls over a live passing street violator (`helmet`/`three`/`phone`/`red`/`alc1..3`),
+    /// transitioning immediately into `SignalPullOver` with populated Decree 168 ticket fields.
+    pub fn pull_over_violator(
+        &mut self,
+        plate: impl Into<String>,
+        offence_code: &str,
+        rider_name: Option<String>,
+    ) {
+        self.stop_index = self.stop_index.wrapping_add(1);
+        let idx = self.stop_index as usize;
+        self.active_offence = DECREE_168_OFFENCES
+            .iter()
+            .find(|o| o.code == offence_code)
+            .cloned()
+            .unwrap_or_else(|| DECREE_168_OFFENCES[idx % DECREE_168_OFFENCES.len()].clone());
+        let p = plate.into();
+        self.plate = if p.is_empty() {
+            MOCK_PLATES[idx % MOCK_PLATES.len()].to_string()
+        } else {
+            p
+        };
+        self.rider_name =
+            rider_name.unwrap_or_else(|| MOCK_RIDERS[idx % MOCK_RIDERS.len()].to_string());
+        self.officer_name = MOCK_OFFICERS[idx % MOCK_OFFICERS.len()].to_string();
+        self.step = CsgtStep::SignalPullOver;
+        self.step_elapsed = 0.0;
+        self.on_duty = true;
+        self.whistle_count = self.whistle_count.wrapping_add(1);
+    }
+
     pub fn advance(&mut self, dt: f32) {
+        let _ = self.advance_and_detect_whistle(dt);
+    }
+
+    /// Advances the 8-step CSGT stop choreography and returns `true` when entering `SignalPullOver`.
+    pub fn advance_and_detect_whistle(&mut self, dt: f32) -> bool {
         if !dt.is_finite() || dt <= 0.0 {
-            return;
+            return false;
         }
+        let mut whistled = false;
         self.step_elapsed += dt;
         let mut guard = 0usize;
         while self.step_elapsed >= self.step.duration_secs() && guard < 16 {
@@ -315,6 +447,8 @@ impl CsgtCheckpointState {
             if prev == CsgtStep::IdleScan && self.step == CsgtStep::SignalPullOver {
                 self.stop_index = self.stop_index.wrapping_add(1);
                 self.sync_stop_details();
+                self.whistle_count = self.whistle_count.wrapping_add(1);
+                whistled = true;
             } else if prev == CsgtStep::SignOrImpound
                 && self.step == CsgtStep::ReleaseResume
                 && self.active_offence.impound_days > 0
@@ -322,6 +456,17 @@ impl CsgtCheckpointState {
                 self.impounded_count = self.impounded_count.saturating_add(1).min(4);
             }
         }
+        whistled
+    }
+
+    pub fn step_with_shift(&mut self, dt: f32, shift_active: bool) -> bool {
+        self.on_duty = shift_active;
+        if !shift_active {
+            self.step = CsgtStep::IdleScan;
+            self.step_elapsed = 0.0;
+            return false;
+        }
+        self.advance_and_detect_whistle(dt)
     }
 }
 
@@ -389,6 +534,52 @@ pub struct CsgtBeaconStrobe {
 /// Marker on Quán Nhậu overhead string bulbs so Day↔Night toggling updates their glow live.
 #[derive(Component)]
 pub struct NhauBulbNight;
+
+/// Animated rising steam puff on morning *bánh cuốn* brazier or *quán nhậu* charcoal grill.
+#[derive(Component)]
+pub struct StreetSteamPuff {
+    pub origin: Vec3,
+    pub phase: f32,
+    pub rise_h: f32,
+}
+
+/// Tire-repair mechanic (`fixer`) crouching beside scooter with animated wrench motion.
+#[derive(Component)]
+pub struct StreetFixer {
+    pub base_pos: Vec3,
+    pub base_rot: Quat,
+}
+
+/// Animated Lunar votive paper feeder tossing gold notes into the burning bin.
+#[derive(Component)]
+pub struct LunarPaperFeeder {
+    pub base_rot: Quat,
+}
+
+/// Animated *dưỡng sinh* morning exercise stretching arm.
+#[derive(Component)]
+pub struct DuongSinhArm {
+    pub base_rot: Quat,
+    pub phase: f32,
+}
+
+/// Walking *quán nhậu* waiter carrying beer crates/plates between tables.
+#[derive(Component)]
+pub struct NhauWaiter {
+    pub origin: Vec3,
+    pub along: Vec2,
+    pub base_yaw: f32,
+}
+
+/// 44-move canonical *cờ tướng* opening & middlegame coordinate sequence `(rank_0..9, file_0..8)`.
+pub const CO_TUONG_MOVES: [(i8, i8); 44] = [
+    (2, 1), (2, 4), (7, 7), (7, 4), (0, 1), (2, 2), (9, 7), (7, 6),
+    (0, 0), (0, 1), (9, 8), (9, 7), (3, 2), (4, 2), (6, 2), (5, 2),
+    (0, 7), (2, 6), (9, 1), (7, 2), (0, 8), (0, 7), (9, 0), (9, 1),
+    (0, 1), (6, 1), (9, 7), (5, 7), (3, 6), (4, 6), (6, 6), (5, 6),
+    (2, 7), (4, 7), (7, 1), (5, 1), (0, 2), (2, 4), (9, 2), (7, 4),
+    (0, 3), (1, 4), (9, 3), (8, 4),
+];
 
 fn push_street_person(b: &mut StreetMeshBuilder, pos: Vec3, yaw: f32, shirt: &str, pants: &str, hat: Option<&str>) {
     let rot = Quat::from_rotation_y(yaw);
@@ -485,6 +676,7 @@ pub fn spawn_street_scenes_b_with_city(
     _city: &str,
 ) {
     let mut b = StreetMeshBuilder::default();
+    let mut b_csgt = StreetMeshBuilder::default();
     let mut b_morning = StreetMeshBuilder::default();
     let mut b_lunar = StreetMeshBuilder::default();
     let mut b_duong_sinh = StreetMeshBuilder::default();
@@ -504,15 +696,15 @@ pub fn spawn_street_scenes_b_with_city(
     let csgt_pos = Vec3::new(grid.sb.x1 - 1.2, PAVE_Y, csgt_z);
     for dx in [-1.8_f32, -0.6, 0.6, 1.8] {
         // Orange traffic cones along the kerb
-        b.push_cyl(csgt_pos + Vec3::new(dx, 0.22, 0.35), 0.04, 0.16, 0.44, 8, "#F26419");
-        b.push_cyl(csgt_pos + Vec3::new(dx, 0.26, 0.35), 0.09, 0.11, 0.08, 8, "#F4F6F8");
+        b_csgt.push_cyl(csgt_pos + Vec3::new(dx, 0.22, 0.35), 0.04, 0.16, 0.44, 8, "#F26419");
+        b_csgt.push_cyl(csgt_pos + Vec3::new(dx, 0.26, 0.35), 0.09, 0.11, 0.08, 8, "#F4F6F8");
     }
     // 2 white C.S.G.T patrol motorbikes + blue stripe + strobe lights
     for (mx, yaw) in [(-1.3_f32, 0.15_f32), (-0.3, -0.10)] {
-        push_parked_scooter(&mut b, csgt_pos + Vec3::new(mx, 0.0, -0.35), yaw, "#F2F4F6");
+        push_parked_scooter(&mut b_csgt, csgt_pos + Vec3::new(mx, 0.0, -0.35), yaw, "#F2F4F6");
         let mrot = Quat::from_rotation_y(yaw);
-        b.push_box_rot(csgt_pos + Vec3::new(mx, 0.0, -0.35) + mrot * Vec3::new(-0.56, 0.90, 0.0), Vec3::new(0.42, 0.08, 0.44), mrot, "#1C4FA6");
-        b.push_cyl(csgt_pos + Vec3::new(mx, 0.0, -0.35) + mrot * Vec3::new(-0.68, 1.24, 0.0), 0.02, 0.02, 0.32, 6, "#2B2F36");
+        b_csgt.push_box_rot(csgt_pos + Vec3::new(mx, 0.0, -0.35) + mrot * Vec3::new(-0.56, 0.90, 0.0), Vec3::new(0.42, 0.08, 0.44), mrot, "#1C4FA6");
+        b_csgt.push_cyl(csgt_pos + Vec3::new(mx, 0.0, -0.35) + mrot * Vec3::new(-0.68, 1.24, 0.0), 0.02, 0.02, 0.32, 6, "#2B2F36");
     }
     for (is_red, sx) in [(true, -1.3_f32), (false, -0.3_f32)] {
         let m = ba.add_mesh(meshes, Mesh::from(Cuboid::new(0.07, 0.06, 0.14)));
@@ -520,6 +712,7 @@ pub fn spawn_street_scenes_b_with_city(
         commands.spawn((
             WorldEntity,
             BackdropEntity,
+            ScheduledVignette { kind: VignetteKind::CsgtCheckpoint },
             CsgtBeaconStrobe { is_red },
             Mesh3d(m),
             MeshMaterial3d(lmat),
@@ -528,8 +721,8 @@ pub fn spawn_street_scenes_b_with_city(
     }
     // 2 yellow-uniform officers (reflective vest after dark) + officer arm with whistle/baton + breathalyzer wand
     let officer_top = if night { "#C9F23A" } else { "#D3AF48" };
-    push_street_person(&mut b, csgt_pos + Vec3::new(0.85, 0.0, 0.0), FRAC_PI_2, officer_top, "#D3AF48", Some("#D3AF48"));
-    push_street_person(&mut b, csgt_pos + Vec3::new(-0.8, 0.0, -0.85), 0.4, officer_top, "#D3AF48", Some("#D3AF48"));
+    push_street_person(&mut b_csgt, csgt_pos + Vec3::new(0.85, 0.0, 0.0), FRAC_PI_2, officer_top, "#D3AF48", Some("#D3AF48"));
+    push_street_person(&mut b_csgt, csgt_pos + Vec3::new(-0.8, 0.0, -0.85), 0.4, officer_top, "#D3AF48", Some("#D3AF48"));
     // Officer articulated right arm + traffic baton
     let mut arm_b = StreetMeshBuilder::default();
     arm_b.push_box(Vec3::new(0.0, -0.18, 0.0), Vec3::new(0.09, 0.36, 0.09), officer_top);
@@ -540,6 +733,7 @@ pub fn spawn_street_scenes_b_with_city(
     commands.spawn((
         WorldEntity,
         BackdropEntity,
+        ScheduledVignette { kind: VignetteKind::CsgtCheckpoint },
         CsgtOfficerArm { base_rot: officer_arm_base },
         Mesh3d(arm_mesh),
         MeshMaterial3d(arm_mat.clone()),
@@ -568,19 +762,21 @@ pub fn spawn_street_scenes_b_with_city(
     commands.spawn((
         WorldEntity,
         BackdropEntity,
+        ScheduledVignette { kind: VignetteKind::CsgtCheckpoint },
         CsgtPulledRider { bay_pos: pull_bay, yaw: 0.0 },
         Mesh3d(pull_mesh),
-        MeshMaterial3d(arm_mat),
+        MeshMaterial3d(arm_mat.clone()),
         Transform::from_translation(pull_bay).with_scale(Vec3::ZERO),
     ));
-    push_parked_scooter(&mut b, csgt_pos + Vec3::new(-2.1, 0.0, -0.75), 0.25, "#D9534F");
-    push_parked_scooter(&mut b, csgt_pos + Vec3::new(-2.7, 0.0, -0.75), 0.22, "#3B3B3B");
+    push_parked_scooter(&mut b_csgt, csgt_pos + Vec3::new(-2.1, 0.0, -0.75), 0.25, "#D9534F");
+    push_parked_scooter(&mut b_csgt, csgt_pos + Vec3::new(-2.7, 0.0, -0.75), 0.22, "#3B3B3B");
     // Checkpoint A-frame sign [0, 256, 256, 128]
-    b.push_box(csgt_pos + Vec3::new(1.65, 0.48, -0.15), Vec3::new(0.84, 0.56, 0.06), "#1C4FA6");
-    spawn_backdrop_uv_quad(
+    b_csgt.push_box(csgt_pos + Vec3::new(1.65, 0.48, -0.15), Vec3::new(0.84, 0.56, 0.06), "#1C4FA6");
+    let csgt_sign_q = spawn_backdrop_uv_quad(
         commands, meshes, ba, signs_mat.clone(), 512.0, 512.0, [0.0, 256.0, 256.0, 128.0],
         csgt_pos + Vec3::new(1.65, 0.48, -0.11), Vec2::new(0.80, 0.48), Quat::IDENTITY,
     );
+    commands.entity(csgt_sign_q).insert(ScheduledVignette { kind: VignetteKind::CsgtCheckpoint });
     commands.spawn((WorldEntity, BackdropEntity, StreetCultureScene::CsgtCheckpoint, Transform::from_translation(csgt_pos)));
 
     // ==================== 2. MORNING XÔI & BÁNH CUỐN (`street-morning.js`) ====================
@@ -607,6 +803,27 @@ pub fn spawn_street_scenes_b_with_city(
         push_street_person(&mut b_morning, f.at(-1.15, -0.30, 0.0), f.yaw, "#8E5B9A", "#2B2B2B", Some("#E3C88B"));
         push_street_person(&mut b_morning, f.at(0.55, -0.58, 0.0), f.yaw, "#E8D9C4", "#5B4B3B", None);
         push_seated_person(&mut b_morning, f.at(1.92, 0.12, 0.0), f.yaw + PI, 0.24, "#3F7CC4", "#2B2F36");
+        // Commuter scooter stopped at kerb buying morning xôi
+        push_parked_scooter(&mut b_morning, f.at(-1.85, 0.85, 0.0), f.yaw + 0.15, "#C83E3B");
+        push_street_person(&mut b_morning, f.at(-1.45, 0.65, 0.0), f.yaw + PI, "#2F6FB5", "#2B2F36", Some("#F4F5F7"));
+        // Rising steam puffs above the bánh cuốn steaming pot
+        let steam_mesh = ba.add_mesh(meshes, Mesh::from(Sphere::new(0.085)));
+        let steam_mat = ba.mat_blend(materials, "#FFFFFF", 0.34, 0.9, true);
+        for k in 0..3 {
+            commands.spawn((
+                WorldEntity,
+                BackdropEntity,
+                ScheduledVignette { kind: VignetteKind::MorningXoi },
+                StreetSteamPuff {
+                    origin: f.at(0.55, -0.12, 0.52),
+                    phase: k as f32 * 2.1,
+                    rise_h: 0.72,
+                },
+                Mesh3d(steam_mesh.clone()),
+                MeshMaterial3d(steam_mat.clone()),
+                Transform::from_translation(f.at(0.55, -0.12, 0.56)),
+            ));
+        }
         // UV-cropped "XÔI · BÁNH CUỐN" sign [0, 0, 256, 128]
         let sign_q = spawn_backdrop_uv_quad(
             commands, meshes, ba, signs_mat.clone(), 512.0, 512.0, [0.0, 0.0, 256.0, 128.0],
@@ -700,6 +917,24 @@ pub fn spawn_street_scenes_b_with_city(
         b.push_cyl_rot(f.at(1.15, -0.35, 0.26), 0.16, 0.16, 0.56, 10, rot * Quat::from_rotation_z(FRAC_PI_2), "#C8102E");
         b.push_cyl(f.at(1.15, 0.25, 0.10), 0.22, 0.18, 0.18, 10, "#2E86DE");
         push_parked_scooter(&mut b, f.at(1.80, 0.15, 0.0), f.yaw, "#D9534F");
+        // Tire-repair mechanic (`fixer`) crouching beside scooter wheel with wrench
+        let mut fixer_b = StreetMeshBuilder::default();
+        push_seated_person(&mut fixer_b, Vec3::ZERO, 0.0, 0.22, "#2B4C7E", "#23262B");
+        fixer_b.push_box(Vec3::new(0.28, 0.34, 0.08), Vec3::new(0.24, 0.03, 0.04), "#B9C0C8");
+        let fixer_mesh = ba.add_mesh(meshes, fixer_b.build());
+        let fixer_pos = f.at(1.42, 0.42, 0.0);
+        let fixer_rot = Quat::from_rotation_y(f.yaw - 0.5);
+        commands.spawn((
+            WorldEntity,
+            BackdropEntity,
+            StreetFixer {
+                base_pos: fixer_pos,
+                base_rot: fixer_rot,
+            },
+            Mesh3d(fixer_mesh),
+            MeshMaterial3d(arm_mat.clone()),
+            Transform::from_translation(fixer_pos).with_rotation(fixer_rot),
+        ));
         // UV-cropped "VÁ XE" board [256, 0, 256, 128]
         b.push_box_rot(f.at(1.55, 0.72, 0.42), Vec3::new(0.76, 0.44, 0.05), rot, "#1E2125");
         spawn_backdrop_uv_quad(
@@ -729,24 +964,45 @@ pub fn spawn_street_scenes_b_with_city(
     b_lunar.push_sphere(tab + Vec3::new(-0.12, 0.60, 0.0), Vec3::splat(0.055), "#F28C28");
     b_lunar.push_cyl(tab + Vec3::new(0.12, 0.60, 0.04), 0.04, 0.05, 0.16, 8, "#3A6FB0");
     b_lunar.push_sphere(tab + Vec3::new(0.12, 0.72, 0.04), Vec3::splat(0.075), "#F2C200");
+    // Second votive burning bin further down the shophouse frontage (`street-lunar.js`: 2 bins)
+    let lunar_bin2 = lunar_origin + Vec3::new(4.2, 0.0, 0.0);
+    b_lunar.push_cyl(lunar_bin2 + Vec3::new(0.0, 0.28, 0.0), 0.21, 0.19, 0.42, 12, "#4A4C50");
+    b_lunar.push_box(lunar_bin2 + Vec3::new(0.38, 0.08, 0.0), Vec3::new(0.22, 0.13, 0.16), "#E8C14A");
+    // Animated paper-money feeder crouching by the primary bin tossing gold notes
+    let mut feeder_b = StreetMeshBuilder::default();
+    push_seated_person(&mut feeder_b, Vec3::ZERO, 0.0, 0.22, "#7C5286", "#2B2F36");
+    feeder_b.push_box(Vec3::new(0.28, 0.48, 0.06), Vec3::new(0.14, 0.015, 0.09), "#F2C94C");
+    let feeder_mesh = ba.add_mesh(meshes, feeder_b.build());
+    let feeder_rot = Quat::from_rotation_y(-FRAC_PI_2);
+    commands.spawn((
+        WorldEntity,
+        BackdropEntity,
+        ScheduledVignette { kind: VignetteKind::LunarVotive },
+        LunarPaperFeeder { base_rot: feeder_rot },
+        Mesh3d(feeder_mesh),
+        MeshMaterial3d(arm_mat.clone()),
+        Transform::from_translation(lunar_origin + Vec3::new(0.0, 0.0, 0.56)).with_rotation(feeder_rot),
+    ));
     let flame_mesh = ba.add_mesh(meshes, Mesh::from(Cone::new(0.08, 0.38)));
     let flame_mat_a = ba.mat_emissive(materials, "#FF8A24", 2.8);
     let flame_mat_b = ba.mat_emissive(materials, "#FFD84A", 2.8);
-    for k in 0..4 {
-        let ang = (k as f32 / 4.0) * PI * 2.0;
-        let mat = if k % 2 == 0 { flame_mat_a.clone() } else { flame_mat_b.clone() };
-        commands.spawn((
-            WorldEntity,
-            BackdropEntity,
-            ScheduledVignette { kind: VignetteKind::LunarVotive },
-            LunarFlame {
-                base_scale: Vec3::ONE,
-                phase: k as f32 * 1.4,
-            },
-            Mesh3d(flame_mesh.clone()),
-            MeshMaterial3d(mat),
-            Transform::from_translation(lunar_origin + Vec3::new(ang.cos() * 0.07, 0.62, ang.sin() * 0.07)),
-        ));
+    for (bin_idx, bin_pos) in [lunar_origin, lunar_bin2].iter().enumerate() {
+        for k in 0..3 {
+            let ang = (k as f32 / 3.0) * TAU + bin_idx as f32 * 0.7;
+            let mat = if (k + bin_idx) % 2 == 0 { flame_mat_a.clone() } else { flame_mat_b.clone() };
+            commands.spawn((
+                WorldEntity,
+                BackdropEntity,
+                ScheduledVignette { kind: VignetteKind::LunarVotive },
+                LunarFlame {
+                    base_scale: Vec3::ONE,
+                    phase: (bin_idx * 3 + k) as f32 * 1.4,
+                },
+                Mesh3d(flame_mesh.clone()),
+                MeshMaterial3d(mat),
+                Transform::from_translation(*bin_pos + Vec3::new(ang.cos() * 0.07, 0.62, ang.sin() * 0.07)),
+            ));
+        }
     }
     commands.spawn((WorldEntity, BackdropEntity, StreetCultureScene::LunarVotive, Transform::from_translation(lunar_origin)));
 
@@ -764,9 +1020,31 @@ pub fn spawn_street_scenes_b_with_city(
     ] {
         b.push_box(park_center + Vec3::new(dx, 0.22, dz), Vec3::new(bw, 0.44, bd), "#C9C5BC");
     }
-    // Morning dưỡng sinh exercise line + bluetooth speaker
+    // Park bench sitters enjoying the shade (`street-park.js`)
+    push_seated_person(&mut b_chess, park_center + Vec3::new(-0.35, 0.0, -3.6), FRAC_PI_2, 0.44, "#4A78B5", "#2B2F36");
+    push_seated_person(&mut b_chess, park_center + Vec3::new(0.40, 0.0, -3.6), FRAC_PI_2, 0.44, "#D98A6C", "#363D4C");
+    push_seated_person(&mut b_chess, park_center + Vec3::new(-3.6, 0.0, 0.25), 0.0, 0.44, "#5E8C61", "#2B2F36");
+    // Morning dưỡng sinh exercise line + animated stretching arms + bluetooth speaker
+    let ds_arm_mesh = ba.add_mesh(meshes, Mesh::from(Cuboid::new(0.08, 0.38, 0.08)));
+    let ds_arm_mat = ba.mat(materials, "#F2F2F2", 0.78, 0.0);
     for k in 0..4 {
-        push_street_person(&mut b_duong_sinh, park_center + Vec3::new(-2.4 + k as f32 * 1.1, 0.0, -2.0), FRAC_PI_2, "#F2F2F2", "#363D4C", None);
+        let p = park_center + Vec3::new(-2.4 + k as f32 * 1.1, 0.0, -2.0);
+        push_street_person(&mut b_duong_sinh, p, FRAC_PI_2, "#F2F2F2", "#363D4C", None);
+        for side in [-0.22_f32, 0.22] {
+            let base_rot = Quat::from_rotation_y(FRAC_PI_2);
+            commands.spawn((
+                WorldEntity,
+                BackdropEntity,
+                ScheduledVignette { kind: VignetteKind::ParkDuongSinh },
+                DuongSinhArm {
+                    base_rot,
+                    phase: k as f32 * 0.25 + if side > 0.0 { 0.0 } else { 0.35 },
+                },
+                Mesh3d(ds_arm_mesh.clone()),
+                MeshMaterial3d(ds_arm_mat.clone()),
+                Transform::from_translation(p + Vec3::new(side, 1.16, 0.0)).with_rotation(base_rot),
+            ));
+        }
     }
     b_duong_sinh.push_box(park_center + Vec3::new(-0.8, 0.14, -1.2), Vec3::new(0.24, 0.28, 0.18), "#22262E");
     // Badminton net + 2 players + flying shuttlecock
@@ -899,19 +1177,57 @@ pub fn spawn_street_scenes_b_with_city(
                 }
             }
         }
-        // Beer crates + charcoal grill with 4 legs smoking at end
+        // Beer crates + charcoal grill with 4 legs smoking at end + hotpot steam + walking waiter
         b_nhau.push_box_rot(f.at(-2.45, -0.25, 0.18), Vec3::new(0.45, 0.34, 0.34), rot, "#1E9E4A");
         b_nhau.push_box_rot(f.at(-2.45, -0.25, 0.52), Vec3::new(0.45, 0.34, 0.34), rot, "#C8102E");
         b_nhau.push_box_rot(f.at(2.45, 0.45, 0.65), Vec3::new(0.75, 0.22, 0.38), rot, "#3B3F45");
         push_table_legs(&mut b_nhau, &f, 2.45, 0.45, 0.32, 0.15, 0.54, "#2B2F36");
         b_nhau.push_box_rot(f.at(2.45, 0.45, 0.78), Vec3::new(0.65, 0.04, 0.30), rot, "#FF6A24");
+        // Charcoal grill smoke puffs + bubbling hotpot steam
+        let smoke_mesh = ba.add_mesh(meshes, Mesh::from(Sphere::new(0.11)));
+        let smoke_mat = ba.mat_blend(materials, "#E5E7EB", 0.30, 0.9, true);
+        for k in 0..3 {
+            commands.spawn((
+                WorldEntity,
+                BackdropEntity,
+                ScheduledVignette { kind: VignetteKind::QuanNhau },
+                StreetSteamPuff {
+                    origin: f.at(2.45, 0.45, 0.86),
+                    phase: k as f32 * 1.9,
+                    rise_h: 1.05,
+                },
+                Mesh3d(smoke_mesh.clone()),
+                MeshMaterial3d(smoke_mat.clone()),
+                Transform::from_translation(f.at(2.45, 0.45, 0.90)),
+            ));
+        }
+        // Walking quán nhậu waiter carrying a tray of chilled beer bottles
+        let mut waiter_b = StreetMeshBuilder::default();
+        push_street_person(&mut waiter_b, Vec3::ZERO, 0.0, "#1E9E4A", "#23262B", None);
+        waiter_b.push_cyl(Vec3::new(0.24, 1.02, 0.0), 0.18, 0.18, 0.02, 8, "#C9CED6");
+        waiter_b.push_cyl(Vec3::new(0.24, 1.11, -0.05), 0.028, 0.032, 0.16, 6, "#1E9E4A");
+        waiter_b.push_cyl(Vec3::new(0.24, 1.11, 0.05), 0.028, 0.032, 0.16, 6, "#1E9E4A");
+        let waiter_mesh = ba.add_mesh(meshes, waiter_b.build());
+        commands.spawn((
+            WorldEntity,
+            BackdropEntity,
+            ScheduledVignette { kind: VignetteKind::QuanNhau },
+            NhauWaiter {
+                origin: f.at(0.0, -0.68, 0.0),
+                along: f.along,
+                base_yaw: f.yaw,
+            },
+            Mesh3d(waiter_mesh),
+            MeshMaterial3d(shared_piece_mat.clone()),
+            Transform::from_translation(f.at(0.0, -0.68, 0.0)),
+        ));
         b_nhau.push_box_rot(f.at(-1.75, 1.15, 0.75), Vec3::new(1.24, 0.62, 0.06), rot, "#1F4FA0");
         let nhau_q = spawn_backdrop_uv_quad(
             commands, meshes, ba, signs_mat.clone(), 512.0, 512.0, [0.0, 128.0, 256.0, 128.0],
             f.at(-1.75, 1.19, 0.75), Vec2::new(1.18, 0.56), rot,
         );
         commands.entity(nhau_q).insert(ScheduledVignette { kind: VignetteKind::QuanNhau });
-        let bulb_mesh = ba.add_mesh(meshes, Mesh::from(Sphere::new(0.055)));
+        let bulb_mesh = ba.add_mesh(meshes, Mesh::from(Sphere::new(0.05)));
         let bulb_lin = crate::palette::srgb_hex("#FFD47A").to_linear();
         let bulb_str = if night { 2.6 } else { 0.4 };
         let bulb_mat = ba.add_material(
@@ -928,8 +1244,12 @@ pub fn spawn_street_scenes_b_with_city(
                 ..default()
             },
         );
-        for k in 0..6 {
-            let lx = -2.1 + k as f32 * 0.84;
+        // 15-bulb parabolic catenary string lights overhead (`street-nhau.js`)
+        let bulb_count = 15usize;
+        for k in 0..bulb_count {
+            let u = k as f32 / (bulb_count - 1) as f32;
+            let lx = -2.45 + u * 4.90;
+            let sag = 0.28 * 4.0 * u * (1.0 - u);
             commands.spawn((
                 WorldEntity,
                 BackdropEntity,
@@ -937,7 +1257,7 @@ pub fn spawn_street_scenes_b_with_city(
                 NhauBulbNight,
                 Mesh3d(bulb_mesh.clone()),
                 MeshMaterial3d(bulb_mat.clone()),
-                Transform::from_translation(f.at(lx, 0.15, 2.25)),
+                Transform::from_translation(f.at(lx, 0.15, 2.38 - sag)),
             ));
         }
         commands.spawn((WorldEntity, BackdropEntity, StreetCultureScene::QuanNhau, Transform::from_translation(f.origin)));
@@ -970,17 +1290,26 @@ pub fn spawn_street_scenes_b_with_city(
             b_wed.push_cyl(wed_frame.at(sx, sz, eave * 0.5), 0.035, 0.035, eave, 8, "#F4F1EA");
         }
     }
-    // 48-pleat marquee canopy (24 front slope + 24 rear slope) + gold eave bands + pink swags
-    for slope_z in [-0.48_f32, 0.48] {
+    // Pitched gable 48-pleat marquee canopy (front & rear pitched slopes meeting at ridge)
+    for &(slope_z, pitch) in &[(-0.48_f32, -0.26_f32), (0.48, 0.26)] {
+        let slope_rot = wed_rot * Quat::from_rotation_x(pitch);
         for k in 0..24 {
             let px = -3.0 + (k as f32 + 0.5) * (6.0 / 24.0);
             let col = if k % 2 == 0 { "#F7C6D3" } else { "#FFFFFF" };
-            b_wed.push_box_rot(wed_frame.at(px, slope_z, eave + 0.14), Vec3::new(6.0 / 24.0, 0.04, 1.04), wed_rot, col);
+            b_wed.push_box_rot(wed_frame.at(px, slope_z, eave + 0.22), Vec3::new(6.0 / 24.0, 0.04, 1.08), slope_rot, col);
         }
     }
+    // Ridge beam + crimson/gold 囍 double-happiness crest emblem above floral arch
+    b_wed.push_box_rot(wed_frame.at(0.0, 0.0, eave + 0.36), Vec3::new(6.1, 0.07, 0.07), wed_rot, "#E0B23F");
     for ez in [-0.98_f32, 0.98] {
         b_wed.push_box_rot(wed_frame.at(0.0, ez, eave - 0.03), Vec3::new(6.1, 0.07, 0.04), wed_rot, "#E0B23F");
     }
+    b_wed.push_cyl_rot(wed_frame.at(0.0, 1.15, 2.74), 0.24, 0.24, 0.04, 12, wed_rot * Quat::from_rotation_x(FRAC_PI_2), "#C8102E");
+    for gx in [-0.07_f32, 0.07] {
+        b_wed.push_box_rot(wed_frame.at(gx, 1.18, 2.74), Vec3::new(0.04, 0.26, 0.02), wed_rot, "#FFD24A");
+    }
+    b_wed.push_box_rot(wed_frame.at(0.0, 1.18, 2.78), Vec3::new(0.24, 0.04, 0.02), wed_rot, "#FFD24A");
+    b_wed.push_box_rot(wed_frame.at(0.0, 1.18, 2.70), Vec3::new(0.24, 0.04, 0.02), wed_rot, "#FFD24A");
     // Floral arch + "LỄ VU QUY" sign
     for sx in [-1.15_f32, 1.15] {
         b_wed.push_cyl(wed_frame.at(sx, 1.05, 1.15), 0.14, 0.16, 2.30, 8, "#F7C6D3");
@@ -995,10 +1324,14 @@ pub fn spawn_street_scenes_b_with_city(
         wed_frame.at(0.0, 1.19, 2.35), Vec2::new(1.75, 0.56), wed_rot,
     );
     commands.entity(wed_q).insert(ScheduledVignette { kind: VignetteKind::StreetWedding });
-    // 4 ribboned banquet tables + white/pink-sash chairs + bride, groom & guests
+    // 4 ribboned banquet tables + feast platters + white/pink-sash chairs + bride, groom & guests
     for tx in [-2.0_f32, -0.7, 0.7, 2.0] {
         b_wed.push_cyl(wed_frame.at(tx, 0.0, 0.38), 0.46, 0.48, 0.76, 12, "#E8476A");
         b_wed.push_cyl(wed_frame.at(tx, 0.0, 0.77), 0.47, 0.47, 0.02, 12, "#FFF4F7");
+        // Feast centerpiece & banquet dishes
+        b_wed.push_cyl(wed_frame.at(tx, 0.0, 0.80), 0.13, 0.11, 0.04, 10, "#E0B23F");
+        b_wed.push_cyl(wed_frame.at(tx - 0.18, 0.14, 0.795), 0.09, 0.08, 0.025, 8, "#FFFFFF");
+        b_wed.push_cyl(wed_frame.at(tx + 0.18, -0.14, 0.795), 0.09, 0.08, 0.025, 8, "#FFFFFF");
         for &(cx, cz) in &[(-0.56_f32, 0.0_f32), (0.56, 0.0)] {
             b_wed.push_box_rot(wed_frame.at(tx + cx, cz, 0.24), Vec3::new(0.28, 0.48, 0.28), wed_rot, "#FAFAFA");
             b_wed.push_box_rot(wed_frame.at(tx + cx * 1.16, cz, 0.52), Vec3::new(0.06, 0.10, 0.30), wed_rot, "#E86A92");
@@ -1030,6 +1363,7 @@ pub fn spawn_street_scenes_b_with_city(
 
     let mat = ba.mat(materials, "#FFFFFF", 0.72, 0.08);
     spawn_scheduled_mesh(b, None, commands, meshes, ba, mat.clone());
+    spawn_scheduled_mesh(b_csgt, Some(VignetteKind::CsgtCheckpoint), commands, meshes, ba, mat.clone());
     spawn_scheduled_mesh(b_morning, Some(VignetteKind::MorningXoi), commands, meshes, ba, mat.clone());
     spawn_scheduled_mesh(b_lunar, Some(VignetteKind::LunarVotive), commands, meshes, ba, mat.clone());
     spawn_scheduled_mesh(b_duong_sinh, Some(VignetteKind::ParkDuongSinh), commands, meshes, ba, mat.clone());
@@ -1041,19 +1375,47 @@ pub fn spawn_street_scenes_b_with_city(
     spawn_scheduled_mesh(b_wed, Some(VignetteKind::StreetWedding), commands, meshes, ba, mat);
 }
 
+#[allow(clippy::type_complexity)]
 #[derive(SystemParam)]
 pub struct ScenesBAnimParams<'w, 's> {
     clock_override: Option<Res<'w, StreetClockOverride>>,
-    flames: Query<'w, 's, (&'static LunarFlame, &'static mut Transform), (Without<HammockSway>, Without<ParkShuttle>, Without<ChessMovingPiece>, Without<NhauClinkingArm>, Without<CsgtOfficerArm>, Without<CsgtPulledRider>, Without<CsgtBeaconStrobe>)>,
-    hammocks: Query<'w, 's, (&'static HammockSway, &'static mut Transform), (Without<LunarFlame>, Without<ParkShuttle>, Without<ChessMovingPiece>, Without<NhauClinkingArm>, Without<CsgtOfficerArm>, Without<CsgtPulledRider>, Without<CsgtBeaconStrobe>)>,
-    shuttles: Query<'w, 's, (&'static ParkShuttle, &'static mut Transform), (Without<LunarFlame>, Without<HammockSway>, Without<ChessMovingPiece>, Without<NhauClinkingArm>, Without<CsgtOfficerArm>, Without<CsgtPulledRider>, Without<CsgtBeaconStrobe>)>,
-    chess_pieces: Query<'w, 's, (&'static ChessMovingPiece, &'static mut Transform), (Without<LunarFlame>, Without<HammockSway>, Without<ParkShuttle>, Without<NhauClinkingArm>, Without<CsgtOfficerArm>, Without<CsgtPulledRider>, Without<CsgtBeaconStrobe>)>,
-    nhau_arms: Query<'w, 's, (&'static NhauClinkingArm, &'static mut Transform), (Without<LunarFlame>, Without<HammockSway>, Without<ParkShuttle>, Without<ChessMovingPiece>, Without<CsgtOfficerArm>, Without<CsgtPulledRider>, Without<CsgtBeaconStrobe>)>,
-    csgt_arm: Query<'w, 's, (&'static CsgtOfficerArm, &'static mut Transform), (Without<LunarFlame>, Without<HammockSway>, Without<ParkShuttle>, Without<ChessMovingPiece>, Without<NhauClinkingArm>, Without<CsgtPulledRider>, Without<CsgtBeaconStrobe>)>,
-    csgt_rider: Query<'w, 's, (&'static CsgtPulledRider, &'static mut Transform), (Without<LunarFlame>, Without<HammockSway>, Without<ParkShuttle>, Without<ChessMovingPiece>, Without<NhauClinkingArm>, Without<CsgtOfficerArm>, Without<CsgtBeaconStrobe>)>,
-    csgt_strobes: Query<'w, 's, (&'static CsgtBeaconStrobe, &'static mut Transform), (Without<LunarFlame>, Without<HammockSway>, Without<ParkShuttle>, Without<ChessMovingPiece>, Without<NhauClinkingArm>, Without<CsgtOfficerArm>, Without<CsgtPulledRider>)>,
-    scheduled: Query<'w, 's, (&'static ScheduledVignette, &'static mut Visibility), Without<CsgtBreathalyzer>>,
-    csgt_wand: Query<'w, 's, &'static mut Visibility, (With<CsgtBreathalyzer>, Without<ScheduledVignette>)>,
+    life: Option<Res<'w, OfficeLifeState>>,
+    sfx: Option<ResMut<'w, SfxEngine>>,
+    vis_set: ParamSet<
+        'w,
+        's,
+        (
+            Query<'w, 's, (&'static ScheduledVignette, &'static mut Visibility)>,
+            Query<'w, 's, &'static mut Visibility, With<CsgtBreathalyzer>>,
+        ),
+    >,
+    tf_set_a: ParamSet<
+        'w,
+        's,
+        (
+            Query<'w, 's, (&'static LunarFlame, &'static mut Transform)>,
+            Query<'w, 's, (&'static HammockSway, &'static mut Transform)>,
+            Query<'w, 's, (&'static ParkShuttle, &'static mut Transform)>,
+            Query<'w, 's, (&'static ChessMovingPiece, &'static mut Transform)>,
+            Query<'w, 's, (&'static NhauClinkingArm, &'static mut Transform)>,
+            Query<'w, 's, (&'static CsgtOfficerArm, &'static mut Transform)>,
+            Query<'w, 's, (&'static CsgtPulledRider, &'static mut Transform)>,
+            Query<'w, 's, (&'static CsgtBeaconStrobe, &'static mut Transform)>,
+        ),
+    >,
+    tf_set_b: ParamSet<
+        'w,
+        's,
+        (
+            Query<'w, 's, (&'static StreetSteamPuff, &'static mut Transform)>,
+            Query<'w, 's, (&'static StreetFixer, &'static mut Transform)>,
+            Query<'w, 's, (&'static LunarPaperFeeder, &'static mut Transform)>,
+            Query<'w, 's, (&'static DuongSinhArm, &'static mut Transform)>,
+            Query<'w, 's, (&'static NhauWaiter, &'static mut Transform)>,
+            Query<'w, 's, (&'static StreetCultureScene, &'static Transform)>,
+            Query<'w, 's, (&'static CityVehicle, &'static Transform)>,
+        ),
+    >,
 }
 
 /// Zero-allocation Update system animating all scheduled cultural street modules & 8-step CSGT choreography.
@@ -1061,10 +1423,10 @@ pub fn animate_street_scenes_b_system(
     time: Res<Time>,
     mut csgt: ResMut<CsgtCheckpointState>,
     mut p: ScenesBAnimParams,
+    mut last_clink_bucket: Local<u32>,
 ) {
     let dt = time.delta_secs();
     let t = time.elapsed_secs();
-    csgt.advance(dt);
 
     let (hour, weekday, is_lunar) = if let Some(ov) = p.clock_override.as_deref() {
         (ov.hour, ov.weekday, ov.is_lunar_1_or_15)
@@ -1076,36 +1438,130 @@ pub fn animate_street_scenes_b_system(
             is_vn_lunar_1_or_15(now.date_naive()),
         )
     };
-    for (sv, mut vis) in &mut p.scheduled {
-        *vis = if VignetteSchedule::is_active(sv.kind, hour, weekday, is_lunar, "hn") {
+    let (city, raining) = p
+        .life
+        .as_deref()
+        .map(|l| {
+            let c = if l.weather_city.is_empty() {
+                "hn"
+            } else {
+                l.weather_city.as_str()
+            };
+            (c.to_owned(), l.rain_intensity > 0.05)
+        })
+        .unwrap_or_else(|| ("hn".to_owned(), false));
+
+    for (sv, mut vis) in &mut p.vis_set.p0() {
+        *vis = if VignetteSchedule::is_active_with_weather(
+            sv.kind, hour, weekday, is_lunar, &city, raining,
+        ) {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
     }
 
-    for (fl, mut tf) in &mut p.flames {
+    // Track live CSGT checkpoint position & pull over passing street scooters during dry shifts.
+    for (scene, tf) in &p.tf_set_b.p5() {
+        if *scene == StreetCultureScene::CsgtCheckpoint {
+            csgt.checkpoint_pos = tf.translation;
+            break;
+        }
+    }
+    let csgt_active = VignetteSchedule::is_active_with_weather(
+        VignetteKind::CsgtCheckpoint,
+        hour,
+        weekday,
+        is_lunar,
+        &city,
+        raining,
+    );
+    let mut whistle_now = csgt.step_with_shift(dt, csgt_active);
+    if csgt_active && csgt.step == CsgtStep::IdleScan && csgt.step_elapsed > 1.5 {
+        let cp = csgt.checkpoint_pos;
+        let mut violator_hit = false;
+        for (veh, vtf) in &p.tf_set_b.p6() {
+            if !veh.is_siren && vtf.translation.distance_squared(cp) < 12.0 * 12.0 {
+                violator_hit = true;
+                break;
+            }
+        }
+        if violator_hit {
+            let code = if hour >= 20.5 {
+                match csgt.stop_index % 3 {
+                    0 => "alc1",
+                    1 => "alc2",
+                    _ => "alc3",
+                }
+            } else {
+                match csgt.stop_index % 4 {
+                    0 => "helmet",
+                    1 => "three",
+                    2 => "phone",
+                    _ => "red",
+                }
+            };
+            csgt.pull_over_violator("", code, None);
+            whistle_now = true;
+        }
+    }
+    if whistle_now {
+        if let Some(sfx) = p.sfx.as_deref_mut() {
+            sfx.play_sfx(SfxKind::Whistle);
+        }
+    }
+
+    for (fl, mut tf) in &mut p.tf_set_a.p0() {
         let s = (0.75 + 0.35 * (t * 9.5 + fl.phase).sin() + 0.15 * (t * 21.0 + fl.phase * 2.0).sin()).max(0.35);
         tf.scale = Vec3::new(fl.base_scale.x, fl.base_scale.y * s, fl.base_scale.z);
         tf.rotation = Quat::from_rotation_z((t * 5.2 + fl.phase).sin() * 0.22);
     }
-    for (h, mut tf) in &mut p.hammocks {
+    for (h, mut tf) in &mut p.tf_set_a.p1() {
         tf.rotation = h.base_rot * Quat::from_rotation_x((t * 1.4).sin() * 0.16);
     }
-    for (sh, mut tf) in &mut p.shuttles {
+    for (sh, mut tf) in &mut p.tf_set_a.p2() {
         let u = (t * sh.speed).sin() * 0.5 + 0.5;
         let pt = sh.a.lerp(sh.b, u);
         let arc = 4.0 * u * (1.0 - u) * sh.peak;
         tf.translation = Vec3::new(pt.x, pt.y + arc, pt.z);
     }
-    for (cp, mut tf) in &mut p.chess_pieces {
-        let u = ((t * 0.35).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+    // 44-move canonical cờ tướng sequence stepping smoothly from move to move
+    for (cp, mut tf) in &mut p.tf_set_a.p3() {
+        let move_f = (t * 0.45).rem_euclid(CO_TUONG_MOVES.len() as f32);
+        let idx = move_f.floor() as usize % CO_TUONG_MOVES.len();
+        let next_idx = (idx + 1) % CO_TUONG_MOVES.len();
+        let u = move_f.fract();
         let sq = 0.044_f32;
-        tf.translation = cp.origin + Vec3::new((-1.5 + u) * sq, (PI * u).sin() * 0.04, 0.0);
+        let (r0, f0) = CO_TUONG_MOVES[idx];
+        let (r1, f1) = CO_TUONG_MOVES[next_idx];
+        let r = r0 as f32 + (r1 - r0) as f32 * u;
+        let fl = f0 as f32 + (f1 - f0) as f32 * u;
+        tf.translation = cp.origin + Vec3::new((r - 4.5) * sq, (PI * u).sin() * 0.045, (fl - 4.0) * sq);
     }
-    for (arm, mut tf) in &mut p.nhau_arms {
+    let nhau_active = VignetteSchedule::is_active_with_weather(
+        VignetteKind::QuanNhau,
+        hour,
+        weekday,
+        is_lunar,
+        &city,
+        raining,
+    );
+    let mut clink_peak = false;
+    for (arm, mut tf) in &mut p.tf_set_a.p4() {
         let toast = ((t * 0.65 + arm.phase).sin().max(0.0)).powi(2);
+        if toast > 0.92 {
+            clink_peak = true;
+        }
         tf.rotation = arm.base_rot * Quat::from_rotation_z(toast * 0.45);
+    }
+    if nhau_active && clink_peak {
+        let bucket = (t / 6.0).floor() as u32;
+        if bucket != *last_clink_bucket {
+            *last_clink_bucket = bucket;
+            if let Some(sfx) = p.sfx.as_deref_mut() {
+                sfx.play_sfx(SfxKind::Clink);
+            }
+        }
     }
 
     let u = (csgt.step_elapsed / csgt.step.duration_secs().max(0.1)).clamp(0.0, 1.0);
@@ -1115,14 +1571,18 @@ pub fn animate_street_scenes_b_system(
         CsgtStep::WriteBienBan => -0.7 + (t * 6.0).sin() * 0.08,
         _ => -0.1,
     };
-    for (oa, mut tf) in &mut p.csgt_arm {
+    for (oa, mut tf) in &mut p.tf_set_a.p5() {
         tf.rotation = oa.base_rot * Quat::from_rotation_x(arm_pitch);
     }
-    let show_wand = csgt.step == CsgtStep::BreathalyzerTest;
-    for mut vis in &mut p.csgt_wand {
+    let show_wand = csgt_active && csgt.step == CsgtStep::BreathalyzerTest;
+    for mut vis in &mut p.vis_set.p1() {
         *vis = if show_wand { Visibility::Inherited } else { Visibility::Hidden };
     }
-    for (rd, mut tf) in &mut p.csgt_rider {
+    for (rd, mut tf) in &mut p.tf_set_a.p6() {
+        if !csgt_active {
+            tf.scale = Vec3::ZERO;
+            continue;
+        }
         match csgt.step {
             CsgtStep::IdleScan => {
                 tf.scale = Vec3::ZERO;
@@ -1145,9 +1605,35 @@ pub fn animate_street_scenes_b_system(
         }
     }
     let strobe_flip = ((t * 4.0).floor() as u32) % 2 == 0;
-    for (st, mut tf) in &mut p.csgt_strobes {
+    for (st, mut tf) in &mut p.tf_set_a.p7() {
         let on = if st.is_red { strobe_flip } else { !strobe_flip };
         tf.scale = Vec3::splat(if on { 1.35 } else { 0.85 });
+    }
+
+    // Secondary vignette animations: steam/smoke puffs, tire fixer, lunar feeder, dưỡng sinh arms, nhậu waiter
+    for (sp, mut tf) in &mut p.tf_set_b.p0() {
+        let cyc = (t * 0.55 + sp.phase).rem_euclid(1.0);
+        let drift_x = (t * 1.4 + sp.phase).sin() * 0.08 * cyc;
+        tf.translation = sp.origin + Vec3::new(drift_x, cyc * sp.rise_h, 0.0);
+        tf.scale = Vec3::splat(0.55 + cyc * 0.95);
+    }
+    for (fx, mut tf) in &mut p.tf_set_b.p1() {
+        let bob = (t * 4.2).sin() * 0.03;
+        tf.translation = fx.base_pos + Vec3::new(0.0, bob.abs(), 0.0);
+        tf.rotation = fx.base_rot * Quat::from_rotation_x(bob * 1.8);
+    }
+    for (fd, mut tf) in &mut p.tf_set_b.p2() {
+        tf.rotation = fd.base_rot * Quat::from_rotation_x((t * 1.8).sin() * 0.18);
+    }
+    for (da, mut tf) in &mut p.tf_set_b.p3() {
+        let lift = ((t * 0.85 + da.phase).sin() * 0.5 + 0.5) * 1.35;
+        tf.rotation = da.base_rot * Quat::from_rotation_z(lift);
+    }
+    for (w, mut tf) in &mut p.tf_set_b.p4() {
+        let offset = (t * 0.42).sin() * 1.85;
+        tf.translation = w.origin + Vec3::new(w.along.x * offset, 0.0, w.along.y * offset);
+        let dir_flip = if (t * 0.42).cos() >= 0.0 { 0.0 } else { PI };
+        tf.rotation = Quat::from_rotation_y(w.base_yaw + dir_flip);
     }
 }
 
@@ -1356,5 +1842,103 @@ mod tests {
         assert_eq!(world.resource::<Assets<StandardMaterial>>().len(), 0);
         assert_eq!(world.resource::<Assets<Image>>().len(), 0);
         let _ = unload_backdrop;
+    }
+
+    #[test]
+    fn rain_hides_outdoor_park_nhau_pickle_and_csgt_shifts() {
+        // Dry schedule checks
+        assert!(VignetteSchedule::is_active_with_weather(
+            VignetteKind::ParkBadminton, 17.5, Weekday::Wed, false, "hcm", false
+        ));
+        assert!(VignetteSchedule::is_active_with_weather(
+            VignetteKind::QuanNhau, 19.5, Weekday::Fri, false, "hcm", false
+        ));
+        assert!(VignetteSchedule::is_active_with_weather(
+            VignetteKind::Pickleball, 18.0, Weekday::Thu, false, "hcm", false
+        ));
+        assert!(VignetteSchedule::is_active_with_weather(
+            VignetteKind::CsgtCheckpoint, 8.5, Weekday::Mon, false, "hn", false
+        ));
+        assert!(VignetteSchedule::is_active_with_weather(
+            VignetteKind::CsgtCheckpoint, 22.0, Weekday::Fri, false, "hn", false
+        ));
+        assert!(!VignetteSchedule::is_active_with_weather(
+            VignetteKind::CsgtCheckpoint, 13.0, Weekday::Mon, false, "hn", false
+        ));
+
+        // Rain MUST hide all rain-sensitive outdoor scenes & pack up CSGT shifts
+        for (kind, hour) in [
+            (VignetteKind::MorningXoi, 7.0),
+            (VignetteKind::ParkDuongSinh, 6.0),
+            (VignetteKind::ParkBadminton, 17.5),
+            (VignetteKind::ParkDaCau, 17.5),
+            (VignetteKind::ParkKids, 17.5),
+            (VignetteKind::ParkCoTuong, 16.0),
+            (VignetteKind::QuanNhau, 19.5),
+            (VignetteKind::Pickleball, 18.0),
+            (VignetteKind::CsgtCheckpoint, 8.5),
+            (VignetteKind::LunarVotive, 8.0),
+        ] {
+            assert!(
+                !VignetteSchedule::is_active_with_weather(kind, hour, Weekday::Fri, true, "hn", true),
+                "rain must hide outdoor vignette {kind:?} at {hour}h"
+            );
+        }
+        // Indoor Korean Photo Studio stays open during rain in business hours
+        assert!(VignetteSchedule::is_active_with_weather(
+            VignetteKind::PhotoStudio, 15.0, Weekday::Wed, false, "hcm", true
+        ));
+        // Ho Ngoc Duc lunar calendar: 2026-02-17 = Mùng 1 Tết (day 1), 2026-03-03 = Rằm (day 15)
+        assert_eq!(vn_lunar_day(NaiveDate::from_ymd_opt(2026, 2, 17).unwrap()), 1);
+        assert!(is_vn_lunar_1_or_15(NaiveDate::from_ymd_opt(2026, 2, 17).unwrap()));
+        assert_eq!(vn_lunar_day(NaiveDate::from_ymd_opt(2026, 3, 3).unwrap()), 15);
+        assert!(is_vn_lunar_1_or_15(NaiveDate::from_ymd_opt(2026, 3, 3).unwrap()));
+        assert!(!is_vn_lunar_1_or_15(NaiveDate::from_ymd_opt(2026, 2, 20).unwrap()));
+    }
+
+    #[test]
+    fn csgt_pulls_over_violator_and_advances_8_step_ticket_state() {
+        let mut csgt = CsgtCheckpointState::default();
+        assert_eq!(csgt.step, CsgtStep::IdleScan);
+        assert_eq!(csgt.whistle_count, 0);
+
+        // Pulling over a real alcohol violator transitions immediately to SignalPullOver with Decree 168 details
+        csgt.pull_over_violator("59-X1 888.99", "alc2", Some("Trần Văn Bình".to_owned()));
+        assert_eq!(csgt.step, CsgtStep::SignalPullOver);
+        assert_eq!(csgt.plate, "59-X1 888.99");
+        assert_eq!(csgt.rider_name, "Trần Văn Bình");
+        assert_eq!(csgt.active_offence.code, "alc2");
+        assert_eq!(csgt.active_offence.points_deducted, 10);
+        assert_eq!(csgt.active_offence.impound_days, 7);
+        assert_eq!(csgt.whistle_count, 1);
+
+        // Step through remaining 7 stages to ReleaseResume -> IdleScan and verify impound tally
+        let mut steps = vec![csgt.step];
+        for _ in 0..7 {
+            let dur = csgt.step.duration_secs();
+            csgt.step_with_shift(dur + 0.05, true);
+            steps.push(csgt.step);
+        }
+        assert_eq!(
+            steps,
+            vec![
+                CsgtStep::SignalPullOver,
+                CsgtStep::RiderSlows,
+                CsgtStep::SaluteExplain,
+                CsgtStep::BreathalyzerTest,
+                CsgtStep::WriteBienBan,
+                CsgtStep::SignOrImpound,
+                CsgtStep::ReleaseResume,
+                CsgtStep::IdleScan,
+            ]
+        );
+        assert_eq!(csgt.impounded_count, 1);
+
+        // Rain / off-shift packs up checkpoint immediately
+        csgt.pull_over_violator("29-B2 123.45", "red", None);
+        assert_eq!(csgt.step, CsgtStep::SignalPullOver);
+        assert!(!csgt.step_with_shift(0.5, false));
+        assert!(!csgt.on_duty);
+        assert_eq!(csgt.step, CsgtStep::IdleScan);
     }
 }
