@@ -801,8 +801,8 @@ pub(crate) fn draw_chat_peek_toast(
     egui::Area::new(egui::Id::new("station_chat_peek_toast"))
         .order(egui::Order::Foreground)
         .anchor(
-            egui::Align2::LEFT_TOP,
-            vec2(layout.left_width + 14.0, layout.topbar_height + 10.0),
+            egui::Align2::RIGHT_TOP,
+            vec2(-12.0, layout.topbar_height + 10.0),
         )
         .show(ctx, |ui| {
             let resp = egui::Frame::NONE
