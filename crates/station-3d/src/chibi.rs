@@ -707,7 +707,7 @@ pub fn sample_pose_targets_ex(
             };
             head_euler = Vec3::new(if big { 0.02 } else { 0.12 }, (ph * 0.9).sin() * 0.04, 0.0);
             let y = if sit { 0.82 } else { 1.0 };
-            let z = if sit { 0.44 } else { 0.40 };
+            let z = if sit { 0.48 } else { 0.42 };
             let j1 = (ph * 22.0).sin() * 0.012;
             let j2 = (ph * 22.0 + 1.7).sin() * 0.012;
             (upper_l, fore_l) = reach_w(-1.0, -0.11, y + j1, z, root_y, lean);
@@ -1501,7 +1501,7 @@ pub fn spawn_chibi(
             spawn_mesh(
                 commands,
                 torso,
-                cache.box_mesh.clone(),
+                palette.unit_rbox.clone(),
                 top_dark_m.clone(),
                 Transform::from_xyz(0.0, h * 0.24, tr * 0.96)
                     .with_scale(Vec3::new(tr * 1.0, h * 0.20, 0.05)),
@@ -1653,8 +1653,8 @@ pub fn spawn_chibi(
         }
     }
 
-    // Optional open coat overlay
-    if cfg.has_coat {
+    // Optional static open coat overlay (ONLY when dynamic OuterwearRig is not spawned)
+    if cfg.has_coat && !cfg.has_outerwear {
         let coat_m = palette.mat_double_sided(materials, cfg.coat_color, 0.82, 0.0);
         let (cdr, cdg, cdb) = darken_rgb(cfg.coat_color, 0.72);
         let coat_dark = palette.mat_rgb(materials, cdr, cdg, cdb, 0.85, 0.0, false);
@@ -1741,7 +1741,7 @@ pub fn spawn_chibi(
         spawn_mesh(
             commands,
             sh,
-            cache.cyl.clone(),
+            cache.capsule.clone(),
             top_m.clone(),
             Transform::from_xyz(0.0, -d.upper * 0.5, 0.0)
                 .with_scale(Vec3::new(d.arm_r, d.upper, d.arm_r)),
@@ -1761,7 +1761,7 @@ pub fn spawn_chibi(
         spawn_mesh(
             commands,
             el,
-            cache.cyl.clone(),
+            cache.capsule.clone(),
             top_m.clone(),
             Transform::from_xyz(0.0, -d.fore * 0.5, 0.0)
                 .with_scale(Vec3::new(d.arm_r * 0.94, d.fore, d.arm_r * 0.94)),
@@ -1933,20 +1933,20 @@ pub fn spawn_chibi(
             );
         }
 
-        // 3. 9-part 3D backpack mounted on spine (`chibi-rig.js:598-608`)
+        // 3. RoundedBox 3D backpack mounted on spine (`chibi-rig.js:598-608`, no extra top flap)
         let back = -(d.torso_mid_r * 0.82 * 1.09 + 0.01);
         let bw = tr * 1.25;
         let bh = h * 0.62;
         let bd = 0.13;
         spawn_outer(
             spine,
-            cache.box_mesh.clone(),
+            palette.unit_rbox.clone(),
             bag_m.clone(),
             Transform::from_xyz(0.0, h * 0.50, back - bd * 0.5).with_scale(Vec3::new(bw, bh, bd)),
         );
         spawn_outer(
             spine,
-            cache.box_mesh.clone(),
+            palette.unit_rbox.clone(),
             bag_m,
             Transform::from_xyz(0.0, h * 0.36, back - bd - 0.02)
                 .with_scale(Vec3::new(bw * 0.72, bh * 0.38, 0.05)),
@@ -1957,13 +1957,6 @@ pub fn spawn_chibi(
             bag_dark.clone(),
             Transform::from_xyz(0.0, h * 0.46, back - bd - 0.046)
                 .with_scale(Vec3::new(bw * 0.74, 0.012, 0.012)),
-        );
-        spawn_outer(
-            spine,
-            cache.box_mesh.clone(),
-            bag_dark.clone(),
-            Transform::from_xyz(0.0, h * 0.50 + bh * 0.44, back - bd * 0.5 - 0.008)
-                .with_scale(Vec3::new(bw * 0.82, 0.016, bd * 0.86)),
         );
         spawn_outer(
             spine,
@@ -2736,5 +2729,58 @@ mod tests {
         let tgt = sample_pose_targets(ChibiPose::Celebrate, 0.25, 0.0);
         damp_rig_joints(&mut cur, &tgt, 1.0 / 60.0);
         assert!(cur.right_arm_pitch > idle.right_arm_pitch && cur.right_arm_pitch < tgt.right_arm_pitch);
+    }
+
+    #[test]
+    fn arms_use_capsules_and_props_include_ministop_chicken_and_phone() {
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut mats = Assets::<StandardMaterial>::default();
+        let mut imgs = Assets::<Image>::default();
+        let mut pal = WorldPalette::new(&mut meshes);
+        let cache = ChibiMeshCache::build(&mut meshes, &mut mats, &mut imgs);
+        let capsule_id = cache.capsule.id();
+        let cfg = ChibiConfig::for_agent("claude", "Mai", 1);
+        let mut cmds = world.commands();
+        let _root = spawn_chibi(
+            &mut cmds,
+            &cache,
+            &mut pal,
+            &mut mats,
+            &cfg,
+            Vec3::ZERO,
+            0.0,
+            WorkerAnim::Rest,
+            0.0,
+            false,
+        );
+        world.flush();
+        // 2 thumbs + 2 upper arms + 2 forearms = at least 6 capsule meshes
+        let capsules = world
+            .query::<&Mesh3d>()
+            .iter(&world)
+            .filter(|m| m.0.id() == capsule_id)
+            .count();
+        assert!(
+            capsules >= 6,
+            "Chibi upper/lower arms must use Capsule meshes (found only {capsules} capsules)"
+        );
+        // Verify Ministop Chicken & Phone props exist and spawn geometry
+        let chicken_parts = crate::chibi_props::build_prop_parts(
+            &cache,
+            &mut pal,
+            &mut mats,
+            crate::chibi_props::PropKind::Chicken,
+            &crate::chibi_props::PropColorOverrides::default(),
+        );
+        let phone_parts = crate::chibi_props::build_prop_parts(
+            &cache,
+            &mut pal,
+            &mut mats,
+            crate::chibi_props::PropKind::Phone,
+            &crate::chibi_props::PropColorOverrides::default(),
+        );
+        assert!(chicken_parts.len() >= 4);
+        assert!(phone_parts.len() >= 2);
     }
 }

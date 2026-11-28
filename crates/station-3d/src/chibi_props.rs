@@ -107,7 +107,7 @@ pub struct HeldPropRoot {
     pub kind: PropKind,
 }
 
-struct PropPart {
+pub(crate) struct PropPart {
     mesh: Handle<Mesh>,
     mat: Handle<StandardMaterial>,
     transform: Transform,
@@ -131,7 +131,7 @@ fn part(
     }
 }
 
-fn build_prop_parts(
+pub(crate) fn build_prop_parts(
     cache: &ChibiMeshCache,
     palette: &mut WorldPalette,
     materials: &mut Assets<StandardMaterial>,
