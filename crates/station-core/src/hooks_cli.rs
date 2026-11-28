@@ -278,6 +278,45 @@ export const createOfficePlugin = (port = {port}) => async ({{ directory }}) => 
   'tool.execute.before': async (input, output) => send(port, input.sessionID, 'PreToolUse', {{ tool_name: input.tool, tool_input: output?.args }}),
   'tool.execute.after': async (input) => send(port, input.sessionID, 'PostToolUse', {{ tool_name: input.tool, tool_input: input.args }}),
 }});
+export const createOpenCode2Plugin = (port = {port}) => async ({{ directory, client }}) => ({{
+  event: async ({{ event }}) => {{
+    const p = event?.properties || {{}}, sid = p.sessionID || p.sessionId || p.info?.id;
+    const cwd = p.info?.directory || p.directory || directory || '';
+    if (event?.type === 'session.created') await send(port, sid, 'SessionStart', {{ cwd }});
+    else if (event?.type === 'session.deleted') await send(port, sid, 'SessionEnd', {{ cwd }});
+    else if (event?.type === 'session.idle' || (event?.type === 'session.status' && p.status?.type === 'idle')) await send(port, sid, 'Stop', {{ cwd }});
+    else if (event?.type === 'session.status' && p.status?.type === 'busy') await send(port, sid, 'UserPromptSubmit', {{ cwd, prompt: '' }});
+    else if (event?.type === 'session.tool.start') await send(port, sid, 'PreToolUse', {{ cwd, tool_name: p.tool || p.name || 'tool', tool_input: p.input || p.args || {{}} }});
+    else if (event?.type === 'session.tool.end') await send(port, sid, 'PostToolUse', {{ cwd, tool_name: p.tool || p.name || 'tool', tool_input: p.input || p.args || {{}} }});
+    else if (event?.type === 'session.error') await send(port, sid, 'StopFailure', {{ cwd, error: String(p.error?.message || p.error || 'error') }});
+    else if (event?.type === 'session.interrupted') await send(port, sid, 'Stop', {{ cwd, interrupted: true }});
+    else if (event?.type === 'permission.asked') {{
+      const reply = await postHold(port, '/hook/permission', {{
+        agent: 'opencode',
+        session_id: sid,
+        cwd,
+        tool_name: p.permission || p.type || p.title || 'tool',
+        tool_input: p.metadata || p.input || p || {{}},
+      }});
+      const dec = reply?.hookSpecificOutput?.permissionDecision || reply?.hookSpecificOutput?.decision?.behavior;
+      if (client?.permission?.reply && p.id && (dec === 'allow' || dec === 'deny')) {{
+        await client.permission.reply({{ id: p.id, reply: dec === 'allow' ? 'once' : 'reject' }}).catch(() => {{}});
+      }}
+    }} else if (event?.type === 'question.asked') {{
+      const reply = await postHold(port, '/hook/question', {{
+        agent: 'opencode',
+        session_id: sid,
+        cwd,
+        tool_name: 'AskUserQuestion',
+        tool_input: {{ questions: p.questions || [] }},
+      }});
+      const ans = reply?.hookSpecificOutput?.updatedInput?.answers;
+      if (client?.question?.reply && p.id && ans) {{
+        await client.question.reply({{ id: p.id, answers: ans }}).catch(() => {{}});
+      }}
+    }}
+  }},
+}});
 export default createOfficePlugin({port});
 "#
     )
@@ -1183,5 +1222,17 @@ mod tests {
             Path::new("C:/fake-home/.claude/statusline-prev.json"),
             "default install without data_dir must anchor statusline-prev.json to data_dir, not .claude/"
         );
+    }
+
+    #[test]
+    fn opencode_plugin_exports_v2_with_permission_and_question() {
+        let src = opencode_plugin_source(4310);
+        assert!(src.contains("createOfficePlugin"));
+        assert!(src.contains("createOpenCode2Plugin"));
+        assert!(src.contains("permission.asked"));
+        assert!(src.contains("question.asked"));
+        assert!(src.contains("/hook/question"));
+        assert!(src.contains("session.error"));
+        assert!(src.contains("session.interrupted"));
     }
 }
