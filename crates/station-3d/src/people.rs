@@ -287,8 +287,9 @@ fn infer_pose_from_worker(
 }
 
 /// Reusable scratch buffers for `sync_live_workers_and_screens` (zero per-frame heap churn).
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub struct LiveSyncScratch {
+    pub initial_sync_done: bool,
     assigned_desks: HashSet<usize>,
     desired_indices: HashMap<String, (usize, usize)>,
     desk_screen_kinds: HashMap<usize, ScreenKind>,
@@ -311,15 +312,19 @@ pub fn anim_for_status(status: &str) -> WorkerAnim {
 }
 
 /// Maps active tool kind/label to an office station (`Read` -> Library, `Web` -> Globe,
-/// `Bash` -> Server Racks, `Plan`/`Todo` -> Whiteboard, `Coffee`/`Break` -> Pantry/Coffee).
+/// `Bash` -> Server Racks, `Test` -> Tests board, `Plan`/`Todo` -> Whiteboard,
+/// `Coffee`/`Break` -> Pantry/Coffee, `Wc`/`Sink` -> Restroom).
 pub fn tool_station_for(tool_kind: Option<&str>, tool_label: Option<&str>) -> Option<StationKind> {
     let k = tool_kind.unwrap_or_default().trim().to_ascii_lowercase();
     match k.as_str() {
         "read" | "grep" | "glob" | "search" => return Some(StationKind::Library),
         "web" | "fetch" | "browse" => return Some(StationKind::Globe),
-        "bash" | "cmd" | "shell" | "run" | "test" => return Some(StationKind::Server),
+        "test" | "testok" | "testfail" => return Some(StationKind::Tests),
+        "bash" | "cmd" | "shell" | "run" => return Some(StationKind::Server),
         "plan" | "todo" => return Some(StationKind::Board),
         "coffee" | "break" => return Some(StationKind::Coffee),
+        "wc" | "restroom" | "toilet" => return Some(StationKind::Wc),
+        "sink" | "wash" => return Some(StationKind::Sink),
         _ => {}
     }
     let l = tool_label.unwrap_or_default().trim().to_ascii_lowercase();
@@ -327,15 +332,35 @@ pub fn tool_station_for(tool_kind: Option<&str>, tool_label: Option<&str>) -> Op
         Some(StationKind::Library)
     } else if l.contains("web") || l.contains("http") || l.contains("fetch") {
         Some(StationKind::Globe)
+    } else if l.contains("pytest") || l.contains("vitest") || l.contains("playwright") || l.contains("jest") {
+        Some(StationKind::Tests)
     } else if l.contains("bash") || l.contains("cargo") || l.contains("test") || l.contains("npm") {
         Some(StationKind::Server)
     } else if l.contains("plan") || l.contains("todo") {
         Some(StationKind::Board)
     } else if l.contains("coffee") || l.contains("break") {
         Some(StationKind::Coffee)
+    } else if l.contains("restroom") || l.contains("wc") {
+        Some(StationKind::Wc)
+    } else if l.contains("sink") || l.contains("wash") {
+        Some(StationKind::Sink)
     } else {
         None
     }
+}
+
+/// Walks a completed subagent back to its parent desk to report before exiting through the lift.
+pub fn trigger_subagent_report_and_exit(
+    nav: &NavGraph,
+    walker: &mut NavWalker,
+    current_pos: Vec3,
+    parent_pos: Vec3,
+) {
+    let mut path = nav.shortest_path(current_pos, parent_pos);
+    let exit_path = nav.shortest_path(parent_pos, nav.door_in().pos);
+    path.extend(exit_path.into_iter().skip(1));
+    walker.set_path(path, nav.door_in().face, false, WorkerAnim::Rest);
+    walker.despawn_on_arrive = true;
 }
 
 fn prop_for_worker_state(station: Option<StationKind>, _anim: WorkerAnim) -> Option<PropKind> {
@@ -372,14 +397,6 @@ fn stable_seed(session_id: &str) -> usize {
         acc.wrapping_mul(31).wrapping_add(b as usize)
     })
 }
-
-pub const KARAOKE_SONGS: [(&str, &str); 5] = [
-    ("Lạc Trôi", "Người theo hương hoa mây mù giăng lối ♪"),
-    ("Sóng Gió", "Hồng trần trên đôi cánh tay ♫"),
-    ("Nàng Thơ", "Em, ngày em đánh rơi nụ cười vào anh ♪"),
-    ("Có Chàng Trai Viết Lên Cây", "Có chàng trai viết lên cây lời yêu thương ♫"),
-    ("Bật Tình Yêu Lên", "Rót mật ngọt vào tai, bật tình yêu lên ♪"),
-];
 
 pub const TEAM_CHAT_LINES: [&str; 6] = [
     "Build xanh rồi, đi làm ly cà phê sữa đá thôi!",
@@ -473,6 +490,7 @@ pub fn spawn_office_cast(
             gamer_ent,
             Some(PropKind::Gamepad),
         );
+        commands.entity(gamer_ent).insert(PreviewCastWorker);
 
         if let Some([kx, kz, kry]) = spec.ktv {
             let mut sing_cfg = ChibiConfig::for_agent("npc", "An", 13);
@@ -501,6 +519,7 @@ pub fn spawn_office_cast(
                 sing_ent,
                 Some(PropKind::Mic),
             );
+            commands.entity(sing_ent).insert(PreviewCastWorker);
         }
     }
 }
@@ -521,7 +540,15 @@ fn spawn_team_line_dashes(
     parent_pos: Vec3,
     sub_pos: Vec3,
 ) {
+    // Depth-biased unlit translucent dashes remain readable over desks & partitions (`team-lines.js`)
+    // Reuses WorldPalette's cached handle so repeated spawn/despawn cycles leak 0 materials.
     let dash_mat = palette.emissive(materials, "#8EC2FF", 1.35);
+    if let Some(m) = materials.get_mut(&dash_mat) {
+        m.base_color = Color::srgba(0.56, 0.76, 1.0, 0.88);
+        m.unlit = true;
+        m.alpha_mode = AlphaMode::Blend;
+        m.depth_bias = 100.0;
+    }
     let a = parent_pos + Vec3::Y * 1.1;
     let b = sub_pos + Vec3::Y * 0.8;
     let delta = b - a;
@@ -753,8 +780,11 @@ pub fn sync_live_workers_and_screens(
             .insert(live.session_id.clone(), (ent, desk_spot_pos.0, desk_spot_pos.1));
     }
 
-    // 4. Spawn newly arrived live session workers at lift entrance walking via NavGraph to desk.
+    // 4. Spawn newly arrived live session workers:
+    // - Initial snapshot / Demo boot (`!scratch.initial_sync_done`): spawn seated at desks (`WorkerLifecycle::Seated`)
+    // - Subsequent newly arriving live sessions: walk in from the lift via NavGraph (`WorkerLifecycle::Arriving`)
     let door_in = nav.door_in();
+    let spawn_seated_batch = !scratch.initial_sync_done;
     for (sid, &(spec_idx, desk_idx)) in &scratch.desired_indices {
         if scratch.existing_ids.contains(sid.as_str()) {
             continue;
@@ -779,26 +809,50 @@ pub fn sync_live_workers_and_screens(
             cfg.lanyard_color = "#F28C28";
         }
         let anim = anim_for_status(&spec.status);
+        let spawn_seated = spawn_seated_batch || spec.session_id.starts_with("demo-");
+        let (spawn_pos, spawn_yaw, spawn_anim, sitting, walker, lifecycle) = if spawn_seated {
+            let lc = if anim == WorkerAnim::Sleep {
+                WorkerLifecycle::Resting
+            } else {
+                WorkerLifecycle::Seated
+            };
+            (
+                desk_spot.pos,
+                desk_spot.face,
+                anim,
+                true,
+                NavWalker::idle_at(desk_spot.face, true, anim),
+                lc,
+            )
+        } else {
+            (
+                door_in.pos,
+                FRAC_PI_2,
+                WorkerAnim::Walk,
+                false,
+                NavWalker::walk_to(
+                    nav,
+                    door_in.pos,
+                    desk_spot.pos,
+                    desk_spot.face,
+                    true,
+                    anim,
+                    2.7,
+                ),
+                WorkerLifecycle::Arriving,
+            )
+        };
         let root = spawn_chibi(
             commands,
             chibi_cache,
             palette,
             materials,
             &cfg,
-            door_in.pos,
-            FRAC_PI_2,
-            WorkerAnim::Walk,
+            spawn_pos,
+            spawn_yaw,
+            spawn_anim,
             (desk_idx as f32) * 0.75,
-            false,
-        );
-        let walker = NavWalker::walk_to(
-            nav,
-            door_in.pos,
-            desk_spot.pos,
-            desk_spot.face,
-            true,
-            anim,
-            2.7,
+            sitting,
         );
         commands.entity(root).insert((
             LiveSessionWorker {
@@ -812,12 +866,13 @@ pub fn sync_live_workers_and_screens(
             },
             ChibiScale(1.0),
             walker,
-            WorkerLifecycle::Arriving,
+            lifecycle,
         ));
         scratch
             .parent_entities
             .insert(spec.session_id.clone(), (root, desk_spot.pos, desk_spot.face));
     }
+    scratch.initial_sync_done = true;
 
     // 5. Reconcile 0.78x SubagentWorker chibis & dashed TeamLineDash links.
     for &(spec_idx, _) in scratch.desired_indices.values() {
@@ -883,7 +938,10 @@ pub fn sync_live_workers_and_screens(
                 continue;
             }
             let seed = stable_seed(&sub_spec.id);
+            let parent_cfg = ChibiConfig::for_agent(&spec.agent, &spec.name, stable_seed(&spec.session_id));
             let mut cfg = ChibiConfig::for_agent(&spec.agent, &sub_spec.label, seed);
+            // Subagent inherits its parent agent's shirt palette (visual team identity)
+            cfg.shirt = parent_cfg.shirt;
             cfg.look = look;
             cfg.pants = "#4C566A";
             cfg.accessory = if (seed % 3) == 0 {
@@ -961,6 +1019,8 @@ pub fn sync_live_workers_and_screens(
 pub fn sync_live_workers_in_world(world: &mut World, specs: &[LiveWorkerSpec], look: ChibiLook) {
     use bevy::ecs::system::SystemState;
 
+    world.init_resource::<LiveSyncScratch>();
+
     #[allow(clippy::type_complexity)]
     let mut state: SystemState<(
         Commands,
@@ -970,6 +1030,7 @@ pub fn sync_live_workers_in_world(world: &mut World, specs: &[LiveWorkerSpec], l
         Option<Res<ScreenMaterials>>,
         Option<Res<NavGraph>>,
         Option<Res<OfficeLayout>>,
+        ResMut<LiveSyncScratch>,
         Query<Entity, With<PreviewCastWorker>>,
         Query<(
             Entity,
@@ -986,7 +1047,6 @@ pub fn sync_live_workers_in_world(world: &mut World, specs: &[LiveWorkerSpec], l
         Query<(&DeskScreen, &mut MeshMaterial3d<StandardMaterial>)>,
     )> = SystemState::new(world);
 
-    let mut scratch = LiveSyncScratch::default();
     {
         let (
             mut commands,
@@ -996,6 +1056,7 @@ pub fn sync_live_workers_in_world(world: &mut World, specs: &[LiveWorkerSpec], l
             scr_mats,
             nav_res,
             layout,
+            mut scratch,
             preview_q,
             mut workers_q,
             mut subagents_q,
@@ -1039,6 +1100,7 @@ pub fn sync_live_workers_in_world(world: &mut World, specs: &[LiveWorkerSpec], l
 /// smoothly along their `NavGraph` doorway waypoints with zero per-frame allocations.
 pub fn step_nav_walkers_system(
     time: Res<Time>,
+    nav: Option<Res<NavGraph>>,
     mut commands: Commands,
     mut walkers: Query<(
         Entity,
@@ -1051,11 +1113,20 @@ pub fn step_nav_walkers_system(
     if dt <= 0.0 {
         return;
     }
+    let elapsed = time.elapsed_secs();
     for (ent, mut walker, mut chibi, lifecycle) in &mut walkers {
         if !walker.is_walking() {
             continue;
         }
         let target = walker.waypoints[walker.cursor];
+        // Outdoor walkers obey front crosswalk red lights before stepping onto asphalt
+        if let Some(n) = nav.as_deref()
+            && target.y < -0.1
+            && n.crosswalk_signal_red(chibi.base_pos, elapsed)
+        {
+            chibi.anim = WorkerAnim::Rest;
+            continue;
+        }
         let dx = target.x - chibi.base_pos.x;
         let dz = target.z - chibi.base_pos.z;
         let dist = dx.hypot(dz);
@@ -1505,7 +1576,7 @@ mod tests {
             assert_eq!(c.agent, *ag);
             assert!(c.shirt.starts_with('#'));
         }
-        assert_eq!(KARAOKE_SONGS.len(), 5);
+        assert_eq!(crate::cast::KARAOKE_SONGS.len(), 4);
         assert_eq!(TEAM_CHAT_LINES.len(), 6);
     }
 
@@ -1937,5 +2008,157 @@ mod tests {
             coat_meshes, 1,
             "arriving worker with has_outerwear+has_coat must spawn exactly 1 coat mesh (no duplicate z-fighting)"
         );
+    }
+
+    #[test]
+    fn preview_huy_and_an_despawn_when_live_sessions_sync() {
+        use crate::backdrops::BackdropKind;
+        use crate::{SharedFontEngine, spawn_full_office_world};
+        use std::path::PathBuf;
+
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(SharedFontEngine::new(assets_dir.clone()));
+
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut shared_fonts: Mut<SharedFontEngine>| {
+                        let fonts = shared_fonts.get_or_init();
+                        let mut cmds = world.commands();
+                        spawn_full_office_world(
+                            &mut cmds,
+                            &mut meshes,
+                            &mut mats,
+                            &mut imgs,
+                            fonts,
+                            &assets_dir,
+                            OfficeLayout::Pro,
+                            BackdropKind::City,
+                            ChibiLook::Pixar,
+                            false,
+                        );
+                    });
+                });
+            });
+        });
+        world.flush();
+
+        // Both preview lounge gamer "Huy" and karaoke singer "An" MUST carry PreviewCastWorker
+        let preview_names: Vec<String> = world
+            .query_filtered::<&ChibiWorker, With<PreviewCastWorker>>()
+            .iter(&world)
+            .map(|w| w.name.clone())
+            .collect();
+        assert!(preview_names.iter().any(|n| n == "Huy"), "Huy must be tagged PreviewCastWorker");
+        assert!(preview_names.iter().any(|n| n == "An"), "An must be tagged PreviewCastWorker");
+
+        // Live sync despawns every preview NPC cleanly (0 ghost Huy/An remaining)
+        sync_live_workers_in_world(&mut world, &[], ChibiLook::Pixar);
+        let remaining_names: Vec<String> = world
+            .query::<&ChibiWorker>()
+            .iter(&world)
+            .map(|w| w.name.clone())
+            .collect();
+        assert!(!remaining_names.iter().any(|n| n == "Huy" || n == "An"), "Huy & An must despawn on live sync");
+    }
+
+    #[test]
+    fn initial_snapshot_spawns_workers_seated_not_piled_at_door() {
+        use crate::backdrops::BackdropKind;
+        use crate::{SharedFontEngine, spawn_full_office_world};
+        use std::path::PathBuf;
+
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(SharedFontEngine::new(assets_dir.clone()));
+
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut shared_fonts: Mut<SharedFontEngine>| {
+                        let fonts = shared_fonts.get_or_init();
+                        let mut cmds = world.commands();
+                        spawn_full_office_world(
+                            &mut cmds,
+                            &mut meshes,
+                            &mut mats,
+                            &mut imgs,
+                            fonts,
+                            &assets_dir,
+                            OfficeLayout::Pro,
+                            BackdropKind::City,
+                            ChibiLook::Pixar,
+                            false,
+                        );
+                    });
+                });
+            });
+        });
+        world.flush();
+
+        let initial_specs = vec![
+            LiveWorkerSpec {
+                session_id: "sess-1".to_owned(),
+                agent: "claude".to_owned(),
+                name: "shop-api".to_owned(),
+                status: "work".to_owned(),
+                desk_hint: 0,
+                tool_kind: None,
+                tool_label: None,
+                git_dirty: 0,
+                subagents: vec![],
+            },
+            LiveWorkerSpec {
+                session_id: "sess-2".to_owned(),
+                agent: "codex".to_owned(),
+                name: "landing".to_owned(),
+                status: "work".to_owned(),
+                desk_hint: 1,
+                tool_kind: None,
+                tool_label: None,
+                git_dirty: 0,
+                subagents: vec![],
+            },
+        ];
+        sync_live_workers_in_world(&mut world, &initial_specs, ChibiLook::Pixar);
+
+        // Initial snapshot workers must be seated directly at their desks (not piled at lift door)
+        for (live, chibi, lc, wlk) in world
+            .query::<(&LiveSessionWorker, &ChibiWorker, &WorkerLifecycle, &NavWalker)>()
+            .iter(&world)
+        {
+            assert_eq!(*lc, WorkerLifecycle::Seated, "{} must spawn seated", live.session_id);
+            assert!(chibi.sitting, "{} must sit at desk on initial snapshot", live.session_id);
+            assert!(!wlk.is_walking(), "{} must not walk in from lift on initial snapshot", live.session_id);
+        }
+
+        // Subsequent newly arriving live session MUST walk in from lift door (WorkerLifecycle::Arriving)
+        let mut with_third = initial_specs;
+        with_third.push(LiveWorkerSpec {
+            session_id: "sess-3".to_owned(),
+            agent: "antigravity".to_owned(),
+            name: "docs".to_owned(),
+            status: "work".to_owned(),
+            desk_hint: 2,
+            tool_kind: None,
+            tool_label: None,
+            git_dirty: 0,
+            subagents: vec![],
+        });
+        sync_live_workers_in_world(&mut world, &with_third, ChibiLook::Pixar);
+        let third = world
+            .query::<(&LiveSessionWorker, &WorkerLifecycle, &NavWalker)>()
+            .iter(&world)
+            .find(|(w, _, _)| w.session_id == "sess-3")
+            .expect("sess-3 spawned");
+        assert_eq!(*third.1, WorkerLifecycle::Arriving);
+        assert!(third.2.is_walking());
     }
 }
