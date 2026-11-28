@@ -211,6 +211,7 @@ pub struct TrophiesShelfState {
     pub dirty: bool,
     pub last_sig: Option<(u64, u64)>,
     pub needs_sync: bool,
+    pub last_celebrated_count: usize,
 }
 
 impl Default for TrophiesShelfState {
@@ -221,6 +222,7 @@ impl Default for TrophiesShelfState {
             dirty: false,
             last_sig: None,
             needs_sync: true,
+            last_celebrated_count: 0,
         }
     }
 }
@@ -1451,6 +1453,9 @@ pub fn update_workflow_life_system(
             q.remaining_secs = (q.remaining_secs - dt).max(0.0);
             if q.remaining_secs <= 0.0 {
                 q.exhausted = false;
+                if let Some(eng) = boards.sfx.as_deref_mut() {
+                    eng.play_sfx(crate::audio::SfxKind::Bell);
+                }
             }
         }
         let dir = if q.exhausted { 1.0 } else { -1.0 };
@@ -1652,6 +1657,14 @@ pub fn update_workflow_life_system(
         let count = tr.entries.len();
         if let Some(l) = life.as_deref_mut() {
             l.earned_trophies = count;
+        }
+        if count > tr.last_celebrated_count {
+            if tr.last_celebrated_count > 0
+                && let Some(eng) = boards.sfx.as_deref_mut()
+            {
+                eng.play_sfx(crate::audio::SfxKind::Clap);
+            }
+            tr.last_celebrated_count = count;
         }
         if tr.dirty {
             tr.dirty = false;
