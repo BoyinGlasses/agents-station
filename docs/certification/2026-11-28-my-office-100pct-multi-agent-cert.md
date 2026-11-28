@@ -1,0 +1,63 @@
+# Agents Station v4 — 100% `my-office` v0.6.0 + 4-Agent Native Parity Certification
+
+- **Date:** 2026-11-28
+- **Branch:** `main` (direct inline execution)
+- **Golden Oracle:** `khanh020905/my-office` `v0.6.0` (commit `b682288`)
+- **Desktop Brand:** `Agents Station`
+- **First-Class Agents Certified:** `Claude Code`, `Codex`, `Antigravity`, `OpenCode`
+- **Parity Ledger:** `587 / 587` verified `[x]` (`0` partial, `0` unported) — see [PARITY_LEDGER.md](../../PARITY_LEDGER.md)
+
+---
+
+## 1. Execution Scope (Plans 1 → 6)
+
+| Plan | Focus | Key Delivered Parity | Status |
+|---|---|---|---|
+| **Plan 1** | RAM Guard & Multi-Agent Backend | 4-agent real adapters (`claude`, `codex`, `antigravity`, `opencode`), zero-PowerShell Win32 telemetry/process/window/service layer, atomic persistence, SSE/HTTP/OTLP parity, `tasks.rs` runner, `undo.rs`, `vault.rs`, `mac_hold.rs`, `auto_resume.rs` | Verified `[x]` |
+| **Plan 2** | PBR Lighting, Shaders, Sky & Camera | Full mipmapped repeating textures (`aniso: 8`), ACES/EV100 studio exposure, day/night IBL & room lamps, sky dome & fog, `ShopInteriorMaterial`/`VelvetSheenMaterial`/`HoverOutlineMaterial`/`CupSteamMaterial`, ortho/FP camera & obstacle grid | Verified `[x]` |
+| **Plan 3** | 3D Rooms, Furniture, Props & Chibi | Cozy/Pro/HQ rooms, 44-desk HQ wing, 22+ interactive props (`GameTv` `384x216`, `ArcadeCabinet` `96x72`, billiards, foosball, karaoke, rocket, shredder, microwave, cat, altar), 6 sculpted chibi hairstyles, Pixar/Toy rigs, 2-bone arm IK | Verified `[x]` |
+| **Plan 4** | Backdrops, Ministop, VN Shops & Street Life | 8 VN walk-in chains incl. `Ministop` (`ministop.svg`), 13 regional eateries, `32x64` UV1 facades, 4-corner traffic signals, 13 vehicle specs + offstage sirens, 12 rain-gated street vignettes + live 8-step CSGT + 2026-07-01 Hanoi LEZ, shadow-free Countryside paddies & ChibiRig kites (zero material leak on unload), Beach shoreline foam/palms/boats | Verified `[x]` |
+| **Plan 5** | Cast, Nav, Life Systems, Replay & Audio | 7 office staff roles (workday schedule, 18:30 Mop cleaner, altar incense), meals/breaks (`comnha`/`comtrua`/Friday teatime), office games, street outings (`ministop`/`evswap`/`pickleball`/`photobooth`/`nhau`/`payday`), fire drill muster evacuation, Hung Kings + day swaps + 13:30 nap bell, polyphonic 27-SFX WebAudio parity | Verified `[x]` |
+| **Plan 6** | UI, Zalo Chat, Settings, Drawers, i18n & Cert | 5 `BeVietnamPro` weights + `JetBrainsMono-600` + `PlexThaiLooped`, collision-free `1280x720` TopBar (`en`/`vi`/`th`), Light Zalo `460px` GroupChat + 4-agent Task Sheet + Quick Commands + Prompt Coach + stickers + lightbox, `408px` 4-tab Settings + all 7 `More` controls, compact 2D Lite (`<= 52px` rows), per-session `SessionDrawer` todos, local-tz `Timeline`, `MacDrawer` Verdict Hero + 30m sparklines + 6-cat RAM bar + Stranded assign, `BurnDrawer` 2 tabs + model colors, `ReplayBar` `10..120x` + `#rp-rec`, `PhotoBar` `KeyP` flash, cream CSGT card, `/panel` Enter IDE focus + hover card, float-safe `f64` plurals + `fmt_num` + 23 Thai keys synced + localized whereabouts/photostrip | Verified `[x]` |
+
+---
+
+## 2. Final Low-RAM Sequential Single-Crate Test Gate
+
+Executed strictly sequentially (`-j 1`, `--test-threads=1`, zero `--workspace` runs, verified `FreeSwap_MB >= 18,000 MB`):
+
+| # | Crate | Command | Result | Warnings |
+|---|---|---|---|---|
+| 1 | `station-core` | `cargo test -j 1 -p station-core --lib -- --test-threads=1` | **228 / 228 PASS** | 0 |
+| 2 | `station-launcher` | `cargo test -j 1 -p station-launcher --lib -- --test-threads=1` | **13 / 13 PASS** | 0 |
+| 3 | `station-canvas2d` | `cargo test -j 1 -p station-canvas2d --lib -- --test-threads=1` | **25 / 25 PASS** | 0 |
+| 4 | `station-3d` | `cargo rustc -j 1 -p station-3d --lib --profile test -- -C codegen-units=64` + `station_3d.exe --test-threads=1` | **179 / 179 PASS** | 0 |
+| 5 | `station-ui` | `cargo test -j 1 -p station-ui --lib -- --test-threads=1` | **97 / 97 PASS** | 0 |
+| 6 | `station-app` | `cargo test -j 1 -p station-app --bin agents-station -- --test-threads=1` | **73 / 73 PASS** | 0 |
+| **Total** | **All 6 crates** | Sequential single-crate gates | **615 / 615 PASS** | **0** |
+
+---
+
+## 3. Sequential Single-Scene Visual Certification
+
+Captured strictly **1 scene per process invocation** via `agents-station.exe --capture-scene <scene> --out artifacts/native-<scene>.png` (`1280x720`) and visually verified against `artifacts/oracle-*.png`:
+
+| Scene | Artifact | Visual Verdict |
+|---|---|---|
+| Pro Day (City) | `artifacts/native-pro.png` | PASS — warm studio daylight, crisp hardwood/pantry/conference/director/lounge zones, clean 4-corner traffic & VN street |
+| Pro Night (City) | `artifacts/native-pro-night.png` | PASS — navy sky, glowing street lamp pools, twinkling fairy lights, warm interior lamps, neon signs |
+| Cozy Day | `artifacts/native-cozy.png` | PASS — 12-desk wood studio, bookcase/globe/racks/rocket/arcade/fish tank, zero clipping |
+| HQ Day (44 Desks) | `artifacts/native-hq.png` | PASS — 4-department tinted carpets, Mixue/GS25/ATM/park/pickleball exterior, zero terrace overlap |
+| Pro Countryside | `artifacts/native-pro-country.png` | PASS — shadow-free green/gold/flooded paddies, sparkling meandering river, flying egret, zero material leak on backdrop unload |
+| Pro Beach | `artifacts/native-pro-beach.png` | PASS — smooth shoreline wave fade (zero perpendicular stripes), basket boats, umbrellas/loungers, coconut palms |
+| Street Shops | `artifacts/native-street-shops.png` | PASS — GS25 walk-in interior, `29K` banner, bánh mì cart, VinFast VF3, Grab bike, overhead wires |
+| Chibi Close-Up | `artifacts/native-chibi-closeup.png` | PASS — Pixar & Toy proportions, all 6 sculpted hair shells, layered eyes, accessories, 2-bone IK typing pose, held props |
+| HUD Pro (Vietnamese) | `artifacts/native-hud-pro-vi.png` | PASS — zero TopBar overlap at `1280x720` VI, top-right white Zalo Chat Peek toast with zero permission-card collision, 4-agent SessionRail + `+` Harnesses + subagent chip, multi-select Activity filters |
+| 2D Lite (Vietnamese) | `artifacts/native-lite-2d-vi.png` | PASS — 2-row header, unified top permission card, rounded grouped rows (`<= 52px`), indented subagent row, zero 3D overlays |
+| Settings 4-Tab Popover | `artifacts/native-settings-4tab.png` | PASS — `408px` 4-tab popover (`Office | Characters | Display | More`), `.q-bars` signal bars, persisted toggles |
+
+---
+
+## 4. Certification Verdict
+
+**CERTIFIED 100% PASS.** All 6 plans (`Plan 1` → `Plan 6`), all `615 / 615` unit/integration tests across all 6 crates, all `587 / 587` parity ledger entries, and all `11 / 11` single-scene visual captures pass with zero warnings, zero regressions, zero PowerShell/wmic/ffmpeg spawns in production code, and zero GPU/CPU leaks across layout/backdrop/view-mode cycles.
