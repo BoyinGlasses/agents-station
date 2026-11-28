@@ -1062,10 +1062,9 @@ pub fn draw_framed_photo() -> RgbaSurface {
     c.into_surface()
 }
 
-/// Exact Oracle `neon.js:14` 512×128 glowing `"SHIP IT ✦"` neon wall sign.
+/// Exact Oracle `neon.js:14` 512×128 glowing `"SHIP IT ✦"` neon wall sign (transparent backdrop).
 pub fn draw_neon_ship_it(fonts: &mut FontEngine) -> RgbaSurface {
     let mut c = Canvas2d::new(512, 128);
-    c.fill(hex("#1C1F26"));
     // Soft pink neon back-glow behind "SHIP IT"
     for &(rx, ry, alpha) in &[(188.0, 46.0, 38u8), (156.0, 34.0, 56), (124.0, 24.0, 72)] {
         c.fill_ellipse(222.0, 64.0, rx, ry, hex_rgba("#FF4FA3", alpha));
@@ -1116,6 +1115,68 @@ pub fn draw_neon_ship_it(fonts: &mut FontEngine) -> RgbaSurface {
     };
     c.fill_polygon(&star(438.0, 64.0, 26.0, 8.0), hex_rgba("#4CC9F0", 180));
     c.fill_polygon(&star(438.0, 64.0, 21.0, 6.0), hex("#BFF0FF"));
+    c.into_surface()
+}
+
+/// Exact Oracle `terrace.js:78-82` 512×512 8×8 slate stone terrace tile texture.
+pub fn draw_terrace_tiles_8x8() -> RgbaSurface {
+    const W: u32 = 512;
+    let mut c = Canvas2d::new(W, W);
+    c.fill(hex("#2B3038"));
+    let mut rng = SeedRng(71_808);
+    let n = 8usize;
+    let sz = W as f32 / n as f32;
+    for i in 0..n {
+        for j in 0..n {
+            // hsl(216°, 9%, 25% ± 3%) converted directly to sRGB
+            let l = (0.25 + (rng.next_f32() * 0.06 - 0.03)).clamp(0.18, 0.32);
+            let chroma = (1.0 - (2.0 * l - 1.0).abs()) * 0.09;
+            let x = chroma * 0.4; // 216° -> sector [180..240), (240 - 216)/60 = 0.4
+            let m = l - chroma * 0.5;
+            let r = ((m) * 255.0).round().clamp(0.0, 255.0) as u8;
+            let g = ((m + x) * 255.0).round().clamp(0.0, 255.0) as u8;
+            let b = ((m + chroma) * 255.0).round().clamp(0.0, 255.0) as u8;
+            c.fill_rect(
+                i as f32 * sz + 2.0,
+                j as f32 * sz + 2.0,
+                sz - 4.0,
+                sz - 4.0,
+                [r, g, b, 255],
+            );
+        }
+    }
+    c.into_surface()
+}
+
+/// Exact Oracle `net/live.js:79-100` 128×128 white-tinted translucent project `areaRug` carpet.
+pub fn draw_team_area_rug() -> RgbaSurface {
+    const S: u32 = 128;
+    let mut c = Canvas2d::new(S, S);
+    c.round_rect(4.0, 4.0, (S - 8) as f32, (S - 8) as f32, 12.0, [255, 255, 255, 58]);
+    c.stroke_round_rect(6.0, 6.0, (S - 12) as f32, (S - 12) as f32, 10.0, 4.0, [255, 255, 255, 190]);
+    c.into_surface()
+}
+
+/// Exact Oracle `hr.js:121-132` 256×64 pod rail name tab clip (`#FBF9F4` + `#E8865F` top bar).
+pub fn draw_pod_name_tab(name: &str, fonts: &mut FontEngine) -> RgbaSurface {
+    const W: u32 = 256;
+    const H: u32 = 64;
+    let mut c = Canvas2d::new(W, H);
+    c.fill(hex("#FBF9F4"));
+    c.fill_rect(0.0, 0.0, W as f32, 7.0, hex("#E8865F"));
+    let label = if name.trim().is_empty() { " " } else { name.trim() };
+    fonts.draw_text(
+        &mut c,
+        label,
+        W as f32 * 0.5,
+        20.0,
+        26.0,
+        hex("#1E232B"),
+        TextAlign::Center,
+        Some((W - 20) as f32),
+        true,
+        false,
+    );
     c.into_surface()
 }
 
