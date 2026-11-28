@@ -265,19 +265,27 @@ pub fn render_compact_panel_window(ctx: &egui::Context, state: &mut UiState, i18
                         };
                         ui.label(RichText::new(msg).size(11.5).color(MUTED));
                     } else {
+                        let pointer_active = ctx.input(|i| i.pointer.hover_pos().is_some());
+                        let mut any_card_hovered = false;
                         for (st, list) in [
                             ("wait", &grouped.wait),
                             ("work", &grouped.work),
                             ("rest", &grouped.rest),
                         ] {
                             for sess in list {
-                                let steer_focused =
+                                let (steer_focused, card_hovered) =
                                     draw_compact_session_card(ui, sess, st, state, i18n);
                                 if steer_focused {
                                     input_focused = true;
                                 }
+                                if card_hovered {
+                                    any_card_hovered = true;
+                                }
                                 ui.add_space(5.0);
                             }
+                        }
+                        if pointer_active && !any_card_hovered {
+                            state.panel_hovered_session = None;
                         }
                     }
 
@@ -656,7 +664,7 @@ fn draw_compact_session_card(
     status: &str,
     state: &mut UiState,
     i18n: &I18nStore,
-) -> bool {
+) -> (bool, bool) {
     let selected = state.selected_session.as_deref() == Some(sess.id.as_str());
     let steer_open = state.panel_steer_session.as_deref() == Some(sess.id.as_str());
     let is_wait = status == "wait";
@@ -876,7 +884,7 @@ fn draw_compact_session_card(
         };
     }
 
-    steer_input_focused
+    (steer_input_focused, header_hovered)
 }
 
 fn draw_compact_mac_section(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
@@ -1550,6 +1558,20 @@ mod tests {
         assert!(
             panel_find_text_center(&out.shapes, "claude-opus-4-6").is_some(),
             "hovering a session in /panel must render passive sessionCard popover"
+        );
+
+        // Moving pointer outside session cards must clear passive hover card
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::PointerMoved(pos2(5.0, 5.0))],
+                ..Default::default()
+            },
+            |c| render_compact_panel_window(c, &mut state, &i18n),
+        );
+        assert!(
+            state.panel_hovered_session.is_none(),
+            "leaving session rows must clear panel_hovered_session"
         );
     }
 }
