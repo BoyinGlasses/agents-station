@@ -53,6 +53,18 @@ fn filetime_u64(ft: FILETIME) -> u64 {
     ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn ProcessIdToSessionId(dwprocessid: u32, psessionid: *mut u32) -> i32;
+}
+
+fn win32_session_id(pid: u32) -> u32 {
+    let mut sid: u32 = 1;
+    // SAFETY: valid PID and writable u32 pointer passed to kernel32!ProcessIdToSessionId.
+    let ok = unsafe { ProcessIdToSessionId(pid, &mut sid) };
+    if ok != 0 { sid } else { 1 }
+}
+
 pub fn read_battery_status() -> Option<BatteryStatus> {
     let mut sps: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
     // SAFETY: valid zeroed SYSTEM_POWER_STATUS passed to GetSystemPowerStatus.
@@ -168,7 +180,7 @@ impl Win32Platform {
                     pid,
                     ppid,
                     pgid: pid,
-                    uid: 1,
+                    uid: win32_session_id(pid),
                     rss: mem,
                     mem,
                     start,

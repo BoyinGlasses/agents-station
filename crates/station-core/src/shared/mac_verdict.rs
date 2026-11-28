@@ -22,6 +22,30 @@ impl MacVerdict {
     }
 }
 
+/// Exact my-office parity verdict key (`ok` | `critical` | `squeeze` | `swapLeft` | `disk` | `cpu`).
+pub fn classify_parity_key(
+    pressure: &str,
+    ram_pct: f32,
+    swap_mb: u64,
+    disk_tight: bool,
+    cpu_pct: f32,
+    runaway_count: usize,
+) -> &'static str {
+    if pressure == "critical" || ram_pct >= 95.0 {
+        "critical"
+    } else if ram_pct >= 82.0 && swap_mb >= 512 {
+        "squeeze"
+    } else if swap_mb >= 2048 {
+        "swapLeft"
+    } else if disk_tight {
+        "disk"
+    } else if cpu_pct >= 85.0 || runaway_count > 0 {
+        "cpu"
+    } else {
+        "ok"
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RamTip {
     pub id: String,

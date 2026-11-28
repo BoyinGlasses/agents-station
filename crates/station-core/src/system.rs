@@ -1,6 +1,6 @@
 use crate::platform::{BatteryStatus, DiskStats, MemStats, Platform, ProcRow, ProcSnapshot};
 use crate::redact::redact;
-use crate::shared::mac_verdict::{classify_verdict, verdict_summary_tips};
+use crate::shared::mac_verdict::{classify_parity_key, classify_verdict, verdict_summary_tips};
 use crate::store::editors::{IdeFootprint, ProcSample, group_ide_processes};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -1006,7 +1006,7 @@ impl SystemMonitor {
             let Some(p) = snap.procs.get(pid) else {
                 continue;
             };
-            if guard.contains(pid) {
+            if guard.contains(pid) || (self.platform.name() == "Windows" && p.uid == 0) {
                 continue;
             }
             let b = bin_of(&p.comm);
@@ -1164,6 +1164,14 @@ impl SystemMonitor {
         let tight = mem.pressure != "normal" || mem.swap_used > 4 * GB;
         let disk_tight = disk.total > 0 && (disk.free as f64 / disk.total as f64) < 0.15;
         let verdict = classify_verdict(ram_pct, swap_mb, leak_count, runaway_count);
+        let verdict_key = classify_parity_key(
+            &mem.pressure,
+            ram_pct,
+            swap_mb,
+            disk_tight,
+            cpu_pct,
+            runaway_count,
+        );
         let mut tips: Vec<Value> = verdict_summary_tips(verdict, ram_pct, swap_mb, disk_tight, "en")
             .into_iter()
             .map(|t| json!(t))
@@ -1190,7 +1198,7 @@ impl SystemMonitor {
             apps,
             editors,
             orphans,
-            verdict: verdict.as_key().to_owned(),
+            verdict: verdict_key.to_owned(),
             tips,
             held,
             trend: inner.trend.clone(),
@@ -1518,5 +1526,73 @@ mod tests {
         let mut prev = Some((1000, 2000, 1000));
         let pct = crate::platform::compute_cpu_load_delta(&mut prev, 1500, 3000, 2000);
         assert!((pct - 75.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn win32_dev_servers_exclude_session_zero() {
+        struct MockSessionZeroPlatform;
+        impl Platform for MockSessionZeroPlatform {
+            fn name(&self) -> &'static str { "Windows" }
+            fn processes(&self) -> ProcSnapshot {
+                let mut procs = HashMap::new();
+                procs.insert(
+                    4001,
+                    ProcRow {
+                        pid: 4001,
+                        ppid: 1,
+                        pgid: 4001,
+                        uid: 0, // Session 0 Windows service
+                        rss: 50 * MB,
+                        mem: 50 * MB,
+                        start: 100,
+                        up: 60,
+                        cpu_sec: 1.0,
+                        cpu_pct: 1.0,
+                        comm: "C:\\Program Files\\nodejs\\node.exe".into(),
+                        args: "node service.js".into(),
+                    },
+                );
+                procs.insert(
+                    4002,
+                    ProcRow {
+                        pid: 4002,
+                        ppid: 1,
+                        pgid: 4002,
+                        uid: 1, // Interactive user session 1
+                        rss: 80 * MB,
+                        mem: 80 * MB,
+                        start: 100,
+                        up: 60,
+                        cpu_sec: 1.0,
+                        cpu_pct: 1.0,
+                        comm: "C:\\Program Files\\nodejs\\node.exe".into(),
+                        args: "node vite --port 5173".into(),
+                    },
+                );
+                ProcSnapshot { procs, kids: HashMap::new() }
+            }
+            fn lite_procs(&self) -> HashMap<u32, ProcRow> { self.processes().procs }
+            fn memory(&self) -> MemStats {
+                MemStats { total: 8 * GB, used: 2 * GB, compressed: 0, swap_total: 4 * GB, swap_used: 0, pressure: "normal".into() }
+            }
+            fn disk(&self) -> DiskStats { DiskStats { total: 100 * GB, free: 50 * GB, used: 50 * GB } }
+            fn listeners(&self) -> HashMap<u32, HashSet<u16>> {
+                let mut m = HashMap::new();
+                m.insert(4001, HashSet::from([8080]));
+                m.insert(4002, HashSet::from([5173]));
+                m
+            }
+            fn established(&self) -> HashMap<u16, u32> { HashMap::new() }
+            fn idle_seconds(&self) -> Option<f64> { Some(0.0) }
+            fn terminate_pid(&self, _: u32, _: bool) -> bool { false }
+            fn is_pid_alive(&self, _: u32) -> bool { true }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mon = SystemMonitor::new(Arc::new(MockSessionZeroPlatform), dir.path().to_path_buf());
+        let snap = mon.snapshot();
+        let pids: Vec<u32> = snap.dev_servers.iter().map(|d| d.pid).collect();
+        assert!(!pids.contains(&4001), "Session 0 service PID must be excluded from dev_servers: {pids:?}");
+        assert!(pids.contains(&4002), "Interactive user session dev server must be included: {pids:?}");
     }
 }
