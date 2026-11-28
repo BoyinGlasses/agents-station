@@ -5580,6 +5580,24 @@
       "arcade": "Arcade cabinet",
       "meeting": "Meeting table",
       "chore": "Office chore"
+    },
+    "mac": {
+      "whoHoldsRam": "Who holds RAM",
+      "ram30m": "RAM 30m",
+      "swap30m": "Swap 30m",
+      "giveToClaude": "Give to Claude to finish",
+      "verdictHeavy": "Heavy memory pressure",
+      "verdictHeavySub": "Close idle sessions or browsers to recover RAM",
+      "verdictMod": "Moderate load",
+      "verdictModSub": "RAM is active; swap is within safe bounds",
+      "verdictCalm": "System healthy",
+      "verdictCalmSub": "Plenty of headroom for parallel agents",
+      "catAgents": "Agents",
+      "catIdes": "IDEs",
+      "catBrowsers": "Browsers",
+      "catDev": "Dev",
+      "catSystem": "System",
+      "catOther": "Other"
     }
   }
 }

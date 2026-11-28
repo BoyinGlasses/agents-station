@@ -5580,6 +5580,24 @@
       "arcade": "ตู้อาร์เคด",
       "meeting": "โต๊ะประชุม",
       "chore": "งานทั่วไปในออฟฟิศ"
+    },
+    "mac": {
+      "whoHoldsRam": "ใครใช้ RAM อยู่",
+      "ram30m": "RAM 30 นาที",
+      "swap30m": "Swap 30 นาที",
+      "giveToClaude": "ส่งให้ Claude ทำต่อให้เสร็จ",
+      "verdictHeavy": "หน่วยความจำตึงตัวสูง",
+      "verdictHeavySub": "ปิดเซสชันที่พักอยู่หรือเบราว์เซอร์เพื่อคืน RAM",
+      "verdictMod": "โหลดปานกลาง",
+      "verdictModSub": "RAM กำลังใช้งานและ Swap อยู่ในเกณฑ์ปลอดภัย",
+      "verdictCalm": "ระบบทำงานราบรื่น",
+      "verdictCalmSub": "มีพื้นที่หน่วยความจำเหลือเฟือสำหรับหลายเอเจนต์",
+      "catAgents": "เอเจนต์",
+      "catIdes": "IDE",
+      "catBrowsers": "เบราว์เซอร์",
+      "catDev": "Dev",
+      "catSystem": "ระบบ",
+      "catOther": "อื่นๆ"
     }
   }
 }

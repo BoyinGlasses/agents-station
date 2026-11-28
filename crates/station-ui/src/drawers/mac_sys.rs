@@ -63,7 +63,7 @@ fn draw_sparkline(ui: &mut egui::Ui, label: &str, samples: &[f32], col: Color32)
     });
 }
 
-fn draw_ram_categories_bar(ui: &mut egui::Ui, state: &UiState) {
+fn draw_ram_categories_bar(ui: &mut egui::Ui, state: &UiState, i18n: &I18nStore) {
     let claude_b: u64 = state.mac_drawer.claude_procs.iter().map(|p| p.mem_bytes).sum();
     let dev_b: u64 = state.mac_drawer.dev_servers.iter().map(|d| d.mem_bytes).sum();
     let mut ide_b = 0u64;
@@ -82,41 +82,41 @@ fn draw_ram_categories_bar(ui: &mut egui::Ui, state: &UiState) {
     let used_b = (state.sys.mem_used_gb.max(0.1) * 1024.0 * 1024.0 * 1024.0) as u64;
     let known = claude_b + ide_b + browser_b + dev_b + other_b;
     let sys_b = used_b.saturating_sub(known).max(1);
-    let cats: [(&str, u64, Color32); 6] = [
-        ("Agents", claude_b, ACCENT),
-        ("IDEs", ide_b, BLUE),
-        ("Browsers", browser_b, AMBER),
-        ("Dev", dev_b, GREEN),
-        ("System", sys_b, Color32::from_rgb(0x8B, 0x5C, 0xF6)),
-        ("Other", other_b, MUTED),
+    let cats: [(String, u64, Color32); 6] = [
+        (i18n.tr("station.mac.catAgents"), claude_b, ACCENT),
+        (i18n.tr("station.mac.catIdes"), ide_b, BLUE),
+        (i18n.tr("station.mac.catBrowsers"), browser_b, AMBER),
+        (i18n.tr("station.mac.catDev"), dev_b, GREEN),
+        (i18n.tr("station.mac.catSystem"), sys_b, Color32::from_rgb(0x8B, 0x5C, 0xF6)),
+        (i18n.tr("station.mac.catOther"), other_b, MUTED),
     ];
     let total = cats.iter().map(|c| c.1).sum::<u64>().max(1) as f32;
 
-    ui.label(heading_bold("Who holds RAM", 11.5).color(INK));
+    ui.label(heading_bold(i18n.tr("station.mac.whoHoldsRam"), 11.5).color(INK));
     ui.add_space(4.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
     ui.painter().rect_filled(r, 5.0, BG);
     let mut x = r.left();
-    for &(_, bytes, col) in &cats {
-        if bytes == 0 {
+    for (_, bytes, col) in &cats {
+        if *bytes == 0 {
             continue;
         }
-        let w = (r.width() * (bytes as f32 / total)).max(3.0).min(r.right() - x);
+        let w = (r.width() * (*bytes as f32 / total)).max(3.0).min(r.right() - x);
         if w > 0.5 {
             ui.painter()
-                .rect_filled(Rect::from_min_size(egui::pos2(x, r.top()), vec2(w, r.height())), 2.0, col);
+                .rect_filled(Rect::from_min_size(egui::pos2(x, r.top()), vec2(w, r.height())), 2.0, *col);
         }
         x += w;
     }
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
-        for &(name, bytes, col) in &cats {
-            let pct = ((bytes as f32 / total) * 100.0).round() as u32;
+        for (name, bytes, col) in &cats {
+            let pct = ((*bytes as f32 / total) * 100.0).round() as u32;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 let (d, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
-                ui.painter().circle_filled(d.center(), 3.0, col);
+                ui.painter().circle_filled(d.center(), 3.0, *col);
                 ui.label(RichText::new(format!("{name} {pct}%")).size(9.5).color(MUTED));
             });
         }
@@ -243,11 +243,11 @@ pub fn draw_mac_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I18nStor
                     0.0
                 };
                 let (verdict_title, verdict_sub, verdict_col) = if ram_ratio >= 0.88 || mac.swap_used_gb >= 6.0 {
-                    ("Heavy memory pressure", "Close idle sessions or browsers to recover RAM", RED)
+                    (i18n.tr("station.mac.verdictHeavy"), i18n.tr("station.mac.verdictHeavySub"), RED)
                 } else if ram_ratio >= 0.70 || mac.swap_used_gb >= 2.0 {
-                    ("Moderate load", "RAM is active; swap is within safe bounds", AMBER)
+                    (i18n.tr("station.mac.verdictMod"), i18n.tr("station.mac.verdictModSub"), AMBER)
                 } else {
-                    ("System healthy", "Plenty of headroom for parallel agents", GREEN)
+                    (i18n.tr("station.mac.verdictCalm"), i18n.tr("station.mac.verdictCalmSub"), GREEN)
                 };
                 egui::Frame::NONE
                     .fill(CARD)
@@ -260,11 +260,11 @@ pub fn draw_mac_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I18nStor
                         ui.label(RichText::new(verdict_sub).size(10.5).color(MUTED));
                         ui.add_space(6.0);
                         ui.columns(2, |cols| {
-                            draw_sparkline(&mut cols[0], "RAM 30m", &state.mac_ram_history, level_color(ram_ratio));
-                            draw_sparkline(&mut cols[1], "Swap 30m", &state.mac_swap_history, AMBER);
+                            draw_sparkline(&mut cols[0], &i18n.tr("station.mac.ram30m"), &state.mac_ram_history, level_color(ram_ratio));
+                            draw_sparkline(&mut cols[1], &i18n.tr("station.mac.swap30m"), &state.mac_swap_history, AMBER);
                         });
                         ui.add_space(6.0);
-                        draw_ram_categories_bar(ui, state);
+                        draw_ram_categories_bar(ui, state, i18n);
 
                         // 9-IDE sub-breakdown + Plan Quota meters
                         let ide_hits: Vec<(&str, u64)> = IDE_FAMILIES
@@ -726,7 +726,7 @@ pub fn draw_mac_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I18nStor
                                             state.push_action(UiAction::OpenStranded(it.id.clone()));
                                         }
                                         let give_btn = egui::Button::new(
-                                            heading_bold("Give to Claude to finish", 10.5)
+                                            heading_bold(i18n.tr("station.mac.giveToClaude"), 10.5)
                                                 .color(Color32::from_rgb(0x2A, 0x13, 0x07)),
                                         )
                                         .fill(ACCENT)
@@ -878,7 +878,7 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run(raw.clone(), |c| draw_mac_drawer(c, &mut state, &i18n));
-        let out = ctx.run(raw, |c| draw_mac_drawer(c, &mut state, &i18n));
+        let out = ctx.run(raw.clone(), |c| draw_mac_drawer(c, &mut state, &i18n));
 
         fn collect(shape: &egui::Shape, buf: &mut String) {
             match shape {
@@ -901,5 +901,18 @@ mod tests {
             text.contains("Give to Claude to finish"),
             "must render Stranded assign button"
         );
+
+        // Verify Vietnamese & Thai localization with zero raw key leaks
+        for (lang, expected_bar) in [("vi", "Ai đang giữ RAM"), ("th", "ใครใช้ RAM อยู่")] {
+            let li18n = I18nStore::load_from_assets(&assets, lang);
+            let _ = ctx.run(raw.clone(), |c| draw_mac_drawer(c, &mut state, &li18n));
+            let lout = ctx.run(raw.clone(), |c| draw_mac_drawer(c, &mut state, &li18n));
+            let mut ltxt = String::new();
+            for s in &lout.shapes {
+                collect(&s.shape, &mut ltxt);
+            }
+            assert!(ltxt.contains(expected_bar), "lang={lang} missing '{expected_bar}'");
+            assert!(!ltxt.contains("station.mac."), "lang={lang} leaked raw i18n key");
+        }
     }
 }

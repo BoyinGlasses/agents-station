@@ -5271,6 +5271,24 @@
       "arcade": "Máy thùng arcade",
       "meeting": "Bàn họp",
       "chore": "Việc văn phòng"
+    },
+    "mac": {
+      "whoHoldsRam": "Ai đang giữ RAM",
+      "ram30m": "RAM 30p",
+      "swap30m": "Swap 30p",
+      "giveToClaude": "Giao Claude làm nốt",
+      "verdictHeavy": "Áp lực bộ nhớ cao",
+      "verdictHeavySub": "Đóng phiên nghỉ hoặc trình duyệt để giải phóng RAM",
+      "verdictMod": "Tải vừa phải",
+      "verdictModSub": "RAM đang hoạt động; swap trong ngưỡng an toàn",
+      "verdictCalm": "Hệ thống khoẻ",
+      "verdictCalmSub": "Dư dả bộ nhớ cho các tác vụ song song",
+      "catAgents": "Tác nhân",
+      "catIdes": "IDE",
+      "catBrowsers": "Trình duyệt",
+      "catDev": "Dev",
+      "catSystem": "Hệ thống",
+      "catOther": "Khác"
     }
   }
 }
