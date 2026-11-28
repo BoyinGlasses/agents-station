@@ -884,7 +884,9 @@ pub fn project_stage_labels_to_ui(
             _ => None,
         }
     });
-    if let Some(ref mut card) = ui.active_place_card {
+    if let Some(ref mut card) = ui.active_place_card
+        && card.screen_anchor.is_none()
+    {
         let anchor_world = place_world_anchor(&spec, &card.place_id);
         card.screen_anchor =
             project_world_to_stage(anchor_world, cam, cam_tf, stage_rect).map(|(p, _)| p);
