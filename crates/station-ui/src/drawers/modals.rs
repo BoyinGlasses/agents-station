@@ -1010,9 +1010,14 @@ fn format_duration_ms(ms: u64) -> String {
     }
 }
 
-fn format_hm_utc_offset(ms: i64) -> String {
-    let total_mins = (ms.max(0) / 60_000) % (24 * 60);
-    format!("{:02}:{:02}", total_mins / 60, total_mins % 60)
+/// Formats an epoch millisecond timestamp in `chrono::Local` timezone (`HH:MM`, never UTC).
+pub fn format_hm_local(ms: i64) -> String {
+    use chrono::{Local, TimeZone};
+    Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map(|dt| dt.format("%H:%M").to_string())
+        .unwrap_or_else(|| "--:--".to_owned())
 }
 
 const TIMELINE_KIND_STYLES: [(&str, &str, Color32); 8] = [
@@ -1192,7 +1197,7 @@ pub fn draw_timeline_modal(ctx: &egui::Context, state: &mut UiState, i18n: &I18n
                     ui.painter().text(
                         pos2(x, axis_r.center().y),
                         align,
-                        format_hm_utc_offset(ts),
+                        format_hm_local(ts),
                         FontId::new(9.5, FontFamily::Monospace),
                         FAINT,
                     );
@@ -1272,6 +1277,33 @@ pub fn draw_timeline_modal(ctx: &egui::Context, state: &mut UiState, i18n: &I18n
                                 );
                                 let col = color_for_timeline_kind(&sp.kind);
                                 ui.painter().rect_filled(bar_r, CornerRadius::same(3), col);
+                                // Diagonal wait hatches on `"wait"` spans
+                                if sp.kind == "wait" && bar_r.width() >= 6.0 {
+                                    let mut hx = bar_r.left() + 2.0;
+                                    while hx < bar_r.right() - 2.0 {
+                                        let p0 = pos2(hx, bar_r.bottom() - 1.0);
+                                        let p1 = pos2((hx + 6.0).min(bar_r.right()), bar_r.top() + 1.0);
+                                        ui.painter().line_segment(
+                                            [p0, p1],
+                                            Stroke::new(1.0_f32, Color32::from_black_alpha(95)),
+                                        );
+                                        hx += 6.0;
+                                    }
+                                }
+                                // Event triangle marker for turns/deploys
+                                if matches!(sp.kind.as_str(), "turn" | "deploy") {
+                                    let cx = bar_r.center().x;
+                                    let tri = vec![
+                                        pos2(cx, track_r.top() + 1.0),
+                                        pos2(cx - 3.5, track_r.top() + 6.0),
+                                        pos2(cx + 3.5, track_r.top() + 6.0),
+                                    ];
+                                    ui.painter().add(egui::Shape::convex_polygon(
+                                        tri,
+                                        Color32::WHITE,
+                                        Stroke::NONE,
+                                    ));
+                                }
 
                                 let span_resp = ui.interact(
                                     bar_r,
@@ -1283,6 +1315,19 @@ pub fn draw_timeline_modal(ctx: &egui::Context, state: &mut UiState, i18n: &I18n
                                 let hover_msg = format!("{tool_lbl} · {dur}\n{tip_click}");
                                 if span_resp.on_hover_text(hover_msg).clicked() {
                                     seek_clicked = Some(span_click_seek_target_ms(sp.start_ms));
+                                }
+                            }
+
+                            // Vertical "now" indicator line on live windows
+                            if state.timeline.range != TimelineRange::Yesterday {
+                                let now_ms = chrono::Local::now().timestamp_millis();
+                                if now_ms >= min_ts && now_ms <= max_ts {
+                                    let nf = ((now_ms - min_ts) as f32 / win_span).clamp(0.0, 1.0);
+                                    let nx = track_r.left() + track_w * nf;
+                                    ui.painter().line_segment(
+                                        [pos2(nx, track_r.top()), pos2(nx, track_r.bottom())],
+                                        Stroke::new(1.5_f32, RED),
+                                    );
                                 }
                             }
                         });
@@ -1578,5 +1623,22 @@ mod tests {
             draw_timeline_modal(c, &mut st, &tr);
         });
         assert!(!out.shapes.is_empty());
+    }
+
+    #[test]
+    fn timeline_formats_local_timezone_not_utc() {
+        use chrono::{Local, TimeZone};
+        let ts = 1_700_000_000_000_i64;
+        let expected = Local
+            .timestamp_millis_opt(ts)
+            .single()
+            .unwrap()
+            .format("%H:%M")
+            .to_string();
+        assert_eq!(
+            format_hm_local(ts),
+            expected,
+            "Timeline axis must format in chrono::Local timezone"
+        );
     }
 }
