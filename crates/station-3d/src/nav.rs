@@ -18,6 +18,8 @@ pub enum OutingShopKind {
     PhucLong,
     Katinat,
     WinMart,
+    Ministop,
+    LongChau,
 }
 
 impl OutingShopKind {
@@ -29,7 +31,25 @@ impl OutingShopKind {
             Self::SevenEleven => PropKind::Onigiri,
             Self::Highlands | Self::Cong => PropKind::Coffee,
             Self::PhucLong | Self::Katinat => PropKind::Boba,
-            Self::WinMart => PropKind::CarrierBag,
+            Self::WinMart | Self::LongChau => PropKind::CarrierBag,
+            Self::Ministop => PropKind::Chicken,
+        }
+    }
+
+    pub fn from_chain_id(chain: &str) -> Option<Self> {
+        match chain {
+            "circlek" => Some(Self::CircleK),
+            "gs25" => Some(Self::Gs25),
+            "mixue" => Some(Self::Mixue),
+            "seven" | "7eleven" => Some(Self::SevenEleven),
+            "highlands" => Some(Self::Highlands),
+            "cong" => Some(Self::Cong),
+            "phuclong" => Some(Self::PhucLong),
+            "katinat" => Some(Self::Katinat),
+            "winmart" => Some(Self::WinMart),
+            "ministop" => Some(Self::Ministop),
+            "longchau" => Some(Self::LongChau),
+            _ => None,
         }
     }
 
@@ -44,6 +64,8 @@ impl OutingShopKind {
             Self::PhucLong => "Phúc Long",
             Self::Katinat => "Katinat",
             Self::WinMart => "WinMart+",
+            Self::Ministop => "MINISTOP",
+            Self::LongChau => "Long Châu",
         }
     }
 }
@@ -81,6 +103,7 @@ pub enum StationKind {
     Board,
     Globe,
     Server,
+    Tests,
     Coffee,
     Meeting,
     Director,
@@ -118,6 +141,7 @@ pub struct NavGraph {
     wet_strips: Vec<WetStrip>,
     desk_spots: Vec<NavSpot>,
     stations: HashMap<StationKind, Vec<NavSpot>>,
+    outdoor_spots: HashMap<OutdoorDest, Vec3>,
     door_in: NavSpot,
     door_out: NavSpot,
 }
@@ -312,6 +336,7 @@ impl NavGraph {
             wet_strips: Vec::new(),
             desk_spots: Vec::new(),
             stations: HashMap::new(),
+            outdoor_spots: HashMap::new(),
             door_in: NavSpot {
                 pos: Vec3::ZERO,
                 face: 0.0,
@@ -486,14 +511,13 @@ impl NavGraph {
                 self.spot(-0.5, -4.4, face_to(-0.5, -4.4, 0.6, -5.0), "T1", false),
             ],
         );
-        self.stations.insert(
-            StationKind::Server,
-            vec![
-                self.spot(4.5, -4.25, PI, "E", false),
-                self.spot(6.6, -4.25, PI, "E", false),
-                self.spot(5.55, -4.15, PI, "E", false),
-            ],
-        );
+        let cozy_server = vec![
+            self.spot(4.5, -4.25, PI, "E", false),
+            self.spot(6.6, -4.25, PI, "E", false),
+            self.spot(5.55, -4.15, PI, "E", false),
+        ];
+        self.stations.insert(StationKind::Tests, cozy_server.clone());
+        self.stations.insert(StationKind::Server, cozy_server);
         let cozy_coffee = vec![
             self.spot(-6.5, 4.4, 0.0, "J", false),
             self.spot(-4.5, 4.4, 0.0, "J", false),
@@ -792,12 +816,17 @@ impl NavGraph {
                 self.spot(7.6, -5.3, face_to(7.6, -5.3, 8.0, -6.55), "LBm", false),
             ],
         );
+        let pro_server = vec![
+            self.spot(-6.55, -2.52, -FRAC_PI_2, "SVi", false),
+            self.spot(-6.55, -1.47, -FRAC_PI_2, "SVi", false),
+            self.spot(-6.55, -0.42, -FRAC_PI_2, "SVi", false),
+        ];
+        self.stations.insert(StationKind::Server, pro_server);
         self.stations.insert(
-            StationKind::Server,
+            StationKind::Tests,
             vec![
-                self.spot(-6.55, -2.52, -FRAC_PI_2, "SVi", false),
-                self.spot(-6.55, -1.47, -FRAC_PI_2, "SVi", false),
-                self.spot(-6.55, -0.42, -FRAC_PI_2, "SVi", false),
+                self.spot(-2.75, 5.85, -FRAC_PI_2, "L3", false),
+                self.spot(-2.75, 7.25, -FRAC_PI_2, "L4", false),
             ],
         );
         let mut dining = Vec::with_capacity(16);
@@ -1155,8 +1184,37 @@ impl NavGraph {
         }
     }
 
+    /// Registers a real spawned `SpotFinder` world position for an outdoor street destination.
+    pub fn register_outdoor_spot(&mut self, kind: OutdoorDest, world_pos: Vec3) {
+        self.outdoor_spots
+            .insert(kind, Vec3::new(world_pos.x, PAVE_Y, world_pos.z));
+    }
+
+    pub fn registered_outdoor_spot(&self, kind: OutdoorDest) -> Option<Vec3> {
+        self.outdoor_spots.get(&kind).copied()
+    }
+
+    pub fn clear_outdoor_spots(&mut self) {
+        self.outdoor_spots.clear();
+    }
+
+    /// Returns `true` when an outdoor pedestrian at `pos` is waiting at a red crosswalk signal.
+    pub fn crosswalk_signal_red(&self, pos: Vec3, elapsed_secs: f32) -> bool {
+        let on_kerb = pos.x < -8.8 && (9.8..=11.4).contains(&pos.z);
+        if !on_kerb {
+            return false;
+        }
+        let ph = crate::street::city_grid::signal_phase(0, 0, elapsed_secs, false);
+        crate::street::city_grid::signal_color_of(ph)
+            != station_canvas2d::street_surfaces::SignalColor::Green
+    }
+
     /// World-space destination on the exterior sidewalk/park edge (`y = PAVE_Y`) for `OutdoorDest`.
+    /// Prefers real `SpotFinder`-registered coordinates when a City backdrop is loaded.
     pub fn outdoor_dest_pos(&self, dest: OutdoorDest) -> Vec3 {
+        if let Some(&pos) = self.outdoor_spots.get(&dest) {
+            return pos;
+        }
         let z_base = if self.layout.is_hq() { 13.5 } else { 11.4 };
         match dest {
             OutdoorDest::Shop(OutingShopKind::CircleK) => Vec3::new(-12.5, PAVE_Y, z_base),
@@ -1168,6 +1226,8 @@ impl NavGraph {
             OutdoorDest::Shop(OutingShopKind::PhucLong) => Vec3::new(-19.8, PAVE_Y, z_base + 1.2),
             OutdoorDest::Shop(OutingShopKind::Katinat) => Vec3::new(-21.0, PAVE_Y, z_base + 1.6),
             OutdoorDest::Shop(OutingShopKind::WinMart) => Vec3::new(-15.5, PAVE_Y, z_base - 0.5),
+            OutdoorDest::Shop(OutingShopKind::Ministop) => Vec3::new(-14.4, PAVE_Y, z_base - 0.2),
+            OutdoorDest::Shop(OutingShopKind::LongChau) => Vec3::new(-16.8, PAVE_Y, z_base - 0.6),
             OutdoorDest::ComBinhDan => Vec3::new(-12.2, PAVE_Y, z_base + 2.1),
             OutdoorDest::QuanNhau => Vec3::new(-14.2, PAVE_Y, z_base + 3.4),
             OutdoorDest::AtmQueue => Vec3::new(-11.4, PAVE_Y, z_base + 1.2),
@@ -1226,6 +1286,51 @@ impl NavGraph {
 
     pub fn clear_wet_strips(&mut self) {
         self.wet_strips.clear();
+    }
+}
+
+/// Automatically syncs `NavGraph::outdoor_spots` from real spawned `SpotFinder` street landmarks
+/// (`WalkInShopRoom`, `ComSeatReservation`, ATM, EV Swap, Photo Studio, Pickleball, Quán Nhậu).
+#[allow(clippy::too_many_arguments)]
+pub fn sync_nav_outdoor_spots_system(
+    mut nav_opt: Option<ResMut<NavGraph>>,
+    com_res: Option<Res<crate::street::eat_com::ComSeatReservation>>,
+    shops_q: Query<&crate::street::shops_walkin::WalkInShopRoom, Added<crate::street::shops_walkin::WalkInShopRoom>>,
+    atm_q: Query<&Transform, Added<crate::street::scenes_a::StreetAtmBooth>>,
+    ev_q: Query<&Transform, Added<crate::street::scenes_a::StreetEvStation>>,
+    photo_q: Query<&Transform, Added<crate::street::scenes_a::StreetPhotoStudio>>,
+    pickle_q: Query<&Transform, Added<crate::street::scenes_a::StreetPickleCourt>>,
+    culture_q: Query<(&crate::street::scenes_b::StreetCultureScene, &Transform), Added<crate::street::scenes_b::StreetCultureScene>>,
+) {
+    let Some(nav) = nav_opt.as_deref_mut() else {
+        return;
+    };
+    for room in &shops_q {
+        if let Some(kind) = OutingShopKind::from_chain_id(room.chain) {
+            nav.register_outdoor_spot(OutdoorDest::Shop(kind), room.doorway + room.dir_out * 0.65);
+        }
+    }
+    if let Some(com) = com_res.as_deref()
+        && let Some(origin) = com.origin
+    {
+        nav.register_outdoor_spot(OutdoorDest::ComBinhDan, origin);
+    }
+    for tf in &atm_q {
+        nav.register_outdoor_spot(OutdoorDest::AtmQueue, tf.translation);
+    }
+    for tf in &ev_q {
+        nav.register_outdoor_spot(OutdoorDest::VGreenCabinet, tf.translation);
+    }
+    for tf in &photo_q {
+        nav.register_outdoor_spot(OutdoorDest::KoreanPhotobooth, tf.translation);
+    }
+    for tf in &pickle_q {
+        nav.register_outdoor_spot(OutdoorDest::PickleballCourt, tf.translation);
+    }
+    for (scene, tf) in &culture_q {
+        if *scene == crate::street::scenes_b::StreetCultureScene::QuanNhau {
+            nav.register_outdoor_spot(OutdoorDest::QuanNhau, tf.translation);
+        }
     }
 }
 
@@ -1430,5 +1535,22 @@ mod tests {
             path.iter().any(|p| p.z > 9.0 || p.x.abs() > 8.5),
             "outing route must exit building onto street"
         );
+    }
+
+    #[test]
+    fn outdoor_dest_uses_registered_spot_finder_world_pos() {
+        let mut nav = NavGraph::for_layout(OfficeLayout::Pro);
+        let real_ministop = Vec3::new(-24.5, 0.0, 17.8);
+        let real_nhau = Vec3::new(19.2, 0.0, 15.4);
+        nav.register_outdoor_spot(OutdoorDest::Shop(OutingShopKind::Ministop), real_ministop);
+        nav.register_outdoor_spot(OutdoorDest::QuanNhau, real_nhau);
+
+        let p_ms = nav.outdoor_dest_pos(OutdoorDest::Shop(OutingShopKind::Ministop));
+        assert!((p_ms.x - (-24.5)).abs() < 1e-4 && (p_ms.z - 17.8).abs() < 1e-4);
+        assert!((p_ms.y - PAVE_Y).abs() < 1e-4);
+
+        let route = nav.find_outdoor_route(OutdoorDest::QuanNhau);
+        let end = *route.last().expect("non-empty route");
+        assert!((end.x - 19.2).abs() < 1e-4 && (end.z - 15.4).abs() < 1e-4);
     }
 }

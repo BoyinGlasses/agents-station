@@ -236,6 +236,7 @@ fn register_office_runtime(
                 life_systems::update_workflow_life_system,
                 life_systems::update_nap_system,
                 street::animate_city_signals_and_night_system,
+                nav::sync_nav_outdoor_spots_system,
                 backdrops::sync_street_clock_override_system
                     .before(street::traffic::animate_street_traffic_system)
                     .before(street::shops_walkin::animate_walkin_shops_system)
