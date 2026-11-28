@@ -303,14 +303,18 @@ impl WorldPalette {
         if let Some(h) = self.materials.get(&key) {
             return h.clone();
         }
+        let lighten_srgb = |amt: f32| {
+            let mix = |c: u8| ((c as f32) + (255.0 - c as f32) * amt).round().clamp(0.0, 255.0) as u8;
+            Color::srgb_u8(mix(r), mix(g), mix(b))
+        };
         let (clearcoat, clearcoat_perceptual_roughness, reflectance, specular_tint, emissive) =
             match finish {
                 MaterialFinish::Standard => (0.0, 0.5, 0.5, Color::WHITE, LinearRgba::NONE),
                 MaterialFinish::Hair { toy } => (
-                    if toy { 0.15 } else { 0.35 },
-                    0.45,
-                    0.55,
-                    Color::WHITE,
+                    if toy { 0.12 } else { 0.08 },
+                    0.52,
+                    0.28,
+                    lighten_srgb(0.40),
                     LinearRgba::NONE,
                 ),
                 MaterialFinish::Skin { toy } => (
@@ -318,9 +322,9 @@ impl WorldPalette {
                     0.60,
                     0.42,
                     Color::srgb_u8(255, 201, 181),
-                    LinearRgba::new(0.022, 0.011, 0.007, 1.0),
+                    LinearRgba::NONE,
                 ),
-                MaterialFinish::Cloth => (0.0, 0.5, 0.22, Color::srgb(0.95, 0.95, 0.98), LinearRgba::NONE),
+                MaterialFinish::Cloth => (0.0, 0.5, 0.22, lighten_srgb(0.55), LinearRgba::NONE),
             };
         let h = assets.add(StandardMaterial {
             base_color: Color::srgb_u8(r, g, b),
@@ -635,6 +639,25 @@ impl WorldPalette {
     ) -> Handle<StandardMaterial> {
         let tex = self.upload_surface(images, surface);
         let mat = materials.add(StandardMaterial {
+            base_color_texture: Some(tex),
+            unlit: true,
+            ..default()
+        });
+        self.owned_materials.push(mat.clone());
+        mat
+    }
+
+    /// Unlit display/screen surface with `1.35x` linear pre-compensation so post-ACESFitted
+    /// output preserves crisp sRGB contrast matching Three.js `toneMapped: false` screens.
+    pub fn textured_unlit_screen(
+        &mut self,
+        images: &mut Assets<Image>,
+        materials: &mut Assets<StandardMaterial>,
+        surface: RgbaSurface,
+    ) -> Handle<StandardMaterial> {
+        let tex = self.upload_surface(images, surface);
+        let mat = materials.add(StandardMaterial {
+            base_color: Color::LinearRgba(LinearRgba::new(1.35, 1.35, 1.35, 1.0)),
             base_color_texture: Some(tex),
             unlit: true,
             ..default()
@@ -1469,5 +1492,54 @@ mod tests {
         assert!(m.count_vertices() > 24, "must include corner fillet vertices");
         let img = crate::backdrops::image_with_mipmaps(&vec![200u8; 256 * 256 * 4], 256, 256, true, 8);
         assert_eq!(img.texture_descriptor.mip_level_count, 9);
+    }
+
+    #[test]
+    fn hair_material_uses_soft_low_clearcoat_and_tinted_specular() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let mut pal = WorldPalette::new(&mut meshes);
+
+        let hair_h = pal.mat_finish(
+            &mut materials,
+            "#3B2618",
+            0.55,
+            0.0,
+            false,
+            MaterialFinish::Hair { toy: false },
+        );
+        let hair = materials.get(&hair_h).unwrap();
+        assert!((hair.clearcoat - 0.08).abs() < 1e-4, "clearcoat={}", hair.clearcoat);
+        assert!((hair.reflectance - 0.28).abs() < 1e-4, "reflectance={}", hair.reflectance);
+        assert_ne!(hair.specular_tint, Color::WHITE, "hair specular_tint must be warm-tinted");
+
+        let skin_h = pal.mat_finish(
+            &mut materials,
+            "#F7C9A9",
+            0.58,
+            0.0,
+            false,
+            MaterialFinish::Skin { toy: false },
+        );
+        let skin = materials.get(&skin_h).unwrap();
+        assert_eq!(skin.emissive, LinearRgba::NONE, "skin must not carry fake constant emissive");
+
+        let scr_h = pal.textured_unlit_screen(
+            &mut images,
+            &mut materials,
+            RgbaSurface {
+                width: 4,
+                height: 4,
+                rgba: vec![255; 64],
+            },
+        );
+        let scr = materials.get(&scr_h).unwrap();
+        assert!(scr.unlit);
+        let lin = scr.base_color.to_linear();
+        assert!(
+            (lin.red - 1.35).abs() < 0.05,
+            "textured_unlit_screen must apply 1.35x ACES pre-compensation, got {lin:?}"
+        );
     }
 }
