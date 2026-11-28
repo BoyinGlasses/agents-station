@@ -2867,4 +2867,71 @@ mod tests {
         assert!(!grid.can_stand(15.5, 4.0, FP_PLAYER_RADIUS));
         assert!(!grid.can_stand(4.0, 11.3, FP_PLAYER_RADIUS));
     }
+
+    #[test]
+    fn low_polar_tilt_shifts_fog_only_once() {
+        let mut app = make_camera_test_app();
+        app.insert_resource(crate::backdrops::BackdropKind::Beach)
+            .add_systems(
+                Update,
+                crate::sky::update_sky_dome_and_fog_system.before(camera_control_system),
+            );
+        let cam = app
+            .world_mut()
+            .query_filtered::<Entity, With<MainOfficeCamera>>()
+            .single(app.world())
+            .unwrap();
+        app.world_mut()
+            .entity_mut(cam)
+            .insert(crate::sky::compute_fog_settings(
+                crate::backdrops::BackdropKind::Beach,
+                false,
+                0.0,
+                false,
+                0.9,
+            ));
+
+        {
+            let mut rig = app.world_mut().resource_mut::<CameraRig>();
+            rig.state.photo_unlocked = true;
+            rig.state.polar = 1.45;
+            rig.pitch = std::f32::consts::FRAC_PI_2 - 1.45;
+        }
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(16));
+        app.update();
+        let first = app.world().get::<DistanceFog>(cam).unwrap().falloff.clone();
+
+        // Second frame at same low polar tilt must keep identical fog range (no double-shift or drift).
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(16));
+        app.update();
+        let second = app.world().get::<DistanceFog>(cam).unwrap().falloff.clone();
+        let FogFalloff::Linear { start: s1, end: e1 } = first else {
+            panic!("expected linear fog");
+        };
+        let FogFalloff::Linear { start: s2, end: e2 } = second else {
+            panic!("expected linear fog");
+        };
+        assert!(
+            (s1 - s2).abs() < 1e-4 && (e1 - e2).abs() < 1e-4,
+            "low polar tilt fog must not drift across frames: ({s1}, {e1}) vs ({s2}, {e2})"
+        );
+        let (start, end) = (s1, e1);
+        let rig = app.world().resource::<CameraRig>();
+        let base_r = rig.state.backed_base_distance.unwrap();
+        let expected_extra = (rig.distance - base_r).max(0.0);
+        assert!(
+            (start - (40.0 + expected_extra)).abs() < 0.2,
+            "fog start must shift by hold_above_ground extra ONLY once: got {start}, expected {}",
+            40.0 + expected_extra
+        );
+        assert!(
+            (end - (96.0 + expected_extra)).abs() < 0.2,
+            "fog end must shift by hold_above_ground extra ONLY once: got {end}, expected {}",
+            96.0 + expected_extra
+        );
+    }
 }

@@ -1,5 +1,5 @@
 use crate::backdrops::BackdropKind;
-use crate::camera::{CameraRig, MainOfficeCamera};
+use crate::camera::MainOfficeCamera;
 use crate::life::OfficeLifeState;
 use crate::lights::LightingState;
 use crate::palette::{WorldEntity, WorldPalette, srgb_hex};
@@ -17,16 +17,31 @@ pub struct SkyDome {
     pub last_night: Option<bool>,
 }
 
-/// Computes dynamic per-backdrop, weather, and tilt-adjusted `DistanceFog` (`weather.js:53`, `loop.js:124`).
+/// HDR linear pre-compensation for daytime fog so post-`AcesFitted` output renders crisp
+/// pastel `#DCE4EC` / `#D6E4D3` / `#D2E6F1` matching Three.js instead of grey smog.
+pub const DAY_FOG_HDR_GAIN: f32 = 1.75;
+
+pub fn hdr_compensated_srgb(hex: &str, gain: f32) -> Color {
+    let lin = srgb_hex(hex).to_linear();
+    Color::LinearRgba(LinearRgba::new(
+        lin.red * gain,
+        lin.green * gain,
+        lin.blue * gain,
+        1.0,
+    ))
+}
+
+/// Computes dynamic per-backdrop and weather `DistanceFog` (`weather.js:53`).
+/// Note: polar-tilt distance backoff is owned exclusively by `camera::hold_above_ground`.
 pub fn compute_fog_settings(
     backdrop: BackdropKind,
     is_night: bool,
     rain: f32,
     is_fog_weather: bool,
-    polar_angle: f32,
+    _polar_angle: f32,
 ) -> DistanceFog {
     let hex = match (backdrop, is_night) {
-        (BackdropKind::City, false) => "#CCD8E4",
+        (BackdropKind::City, false) => "#DCE4EC",
         (BackdropKind::City, true) => "#16223E",
         (BackdropKind::Countryside, false) => "#D6E4D3",
         (BackdropKind::Countryside, true) => "#14222C",
@@ -40,23 +55,24 @@ pub fn compute_fog_settings(
     } else {
         (40.0_f32, 96.0_f32)
     };
-    let extra = if polar_angle > 1.15 {
-        ((polar_angle - 1.15) * 40.0).clamp(0.0, 24.0)
+    let color = if is_night {
+        srgb_hex(hex)
     } else {
-        0.0
+        hdr_compensated_srgb(hex, DAY_FOG_HDR_GAIN)
     };
     DistanceFog {
-        color: srgb_hex(hex),
+        color,
         directional_light_color: Color::NONE,
         directional_light_exponent: 8.0,
         falloff: FogFalloff::Linear {
-            start: base_start + extra,
-            end: base_end + extra,
+            start: base_start,
+            end: base_end,
         },
     }
 }
 
 fn sky_stop_color(ny: f32, is_night: bool) -> [f32; 4] {
+    let gain = if is_night { 1.0 } else { 1.55 };
     let (top, mid, bot) = if is_night {
         (
             srgb_hex("#060A16").to_linear(),
@@ -70,12 +86,13 @@ fn sky_stop_color(ny: f32, is_night: bool) -> [f32; 4] {
             srgb_hex("#E2EAF0").to_linear(),
         )
     };
-    let t = ny.clamp(-1.0, 1.0);
+    // Remap elevation [-0.45..0.45] -> [-1..1] so isometric ortho rays sample the full 3-stop gradient.
+    let t = (ny / 0.45).clamp(-1.0, 1.0);
     let mix = |a: LinearRgba, b: LinearRgba, k: f32| {
         [
-            a.red + (b.red - a.red) * k,
-            a.green + (b.green - a.green) * k,
-            a.blue + (b.blue - a.blue) * k,
+            (a.red + (b.red - a.red) * k) * gain,
+            (a.green + (b.green - a.green) * k) * gain,
+            (a.blue + (b.blue - a.blue) * k) * gain,
             1.0,
         ]
     };
@@ -169,13 +186,14 @@ pub fn spawn_sky_dome(
     ));
 }
 
-/// Syncs dynamic `DistanceFog` & keeps `SkyDome` centered on the active 3D camera + tinted day/night.
+/// Syncs `DistanceFog` ONLY when backdrop/night/weather changes (so `camera::hold_above_ground`
+/// owns polar backoff cleanly) and keeps `SkyDome` centered on the active 3D camera.
 #[allow(clippy::too_many_arguments)]
 pub fn update_sky_dome_and_fog_system(
     backdrop: Option<Res<BackdropKind>>,
     lighting: Option<Res<LightingState>>,
     life: Option<Res<OfficeLifeState>>,
-    rig: Option<Res<CameraRig>>,
+    mut last_fog_key: Local<Option<(BackdropKind, bool, u8, bool)>>,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
     mut dome_q: Query<(&mut SkyDome, &mut Transform), Without<MainOfficeCamera>>,
     mut cam_q: Query<(&Transform, Option<&mut DistanceFog>), With<MainOfficeCamera>>,
@@ -186,17 +204,20 @@ pub fn update_sky_dome_and_fog_system(
         .as_deref()
         .map(|l| (l.rain_intensity, matches!(l.weather_code, Some(45 | 48))))
         .unwrap_or((0.0, false));
-    let polar_angle = rig
-        .as_deref()
-        .map(|r| std::f32::consts::FRAC_PI_2 - r.pitch)
-        .unwrap_or(0.9);
-    let fog = compute_fog_settings(kind, is_night, rain, is_fog, polar_angle);
+    let fog_key = (kind, is_night, (rain.clamp(0.0, 1.0) * 100.0).round() as u8, is_fog);
+    let fog_dirty = *last_fog_key != Some(fog_key);
+    let next_fog = if fog_dirty {
+        *last_fog_key = Some(fog_key);
+        Some(compute_fog_settings(kind, is_night, rain, is_fog, 0.9))
+    } else {
+        None
+    };
 
     let mut cam_pos = Vec3::ZERO;
     for (tf, fog_opt) in &mut cam_q {
         cam_pos = tf.translation;
-        if let Some(mut f) = fog_opt {
-            *f = fog.clone();
+        if let (Some(mut f), Some(nf)) = (fog_opt, &next_fog) {
+            *f = nf.clone();
         }
     }
 
@@ -253,9 +274,28 @@ mod tests {
         };
         assert!((s0 - 40.0).abs() < 1.0 && (e0 - 96.0).abs() < 1.0);
         assert!((s1 - 14.0).abs() < 1.0 && (e1 - 52.0).abs() < 1.0);
-        assert_eq!(clear.color, srgb_hex("#CCD8E4"));
-        assert_eq!(foggy.color, srgb_hex("#D6E4D3"));
+        assert_eq!(clear.color, hdr_compensated_srgb("#DCE4EC", DAY_FOG_HDR_GAIN));
+        assert_eq!(foggy.color, hdr_compensated_srgb("#D6E4D3", DAY_FOG_HDR_GAIN));
         let night_beach = compute_fog_settings(BackdropKind::Beach, true, 0.5, false, 0.9);
         assert_eq!(night_beach.color, srgb_hex("#12223A"));
+    }
+
+    #[test]
+    fn daytime_beach_fog_post_aces_matches_bright_pastel_cyan() {
+        let beach = compute_fog_settings(BackdropKind::Beach, false, 0.0, false, 1.45);
+        let lin = beach.color.to_linear();
+        // Daytime fog must be HDR-compensated (~1.75x linear) so post-ACESFitted renders bright pastel #D2E6F1
+        assert!(
+            lin.red > 1.0 && lin.green > 1.2 && lin.blue > 1.4,
+            "daytime Beach fog must be HDR-compensated (~1.75x linear), got {lin:?}"
+        );
+        // compute_fog_settings must NOT add its own polar_angle extra offset (camera::hold_above_ground owns it)
+        let FogFalloff::Linear { start, end } = beach.falloff else {
+            panic!("expected linear fog");
+        };
+        assert!(
+            (start - 40.0).abs() < 0.01 && (end - 96.0).abs() < 0.01,
+            "compute_fog_settings must return base range without polar double-shift, got ({start}, {end})"
+        );
     }
 }
