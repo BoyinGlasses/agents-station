@@ -290,10 +290,47 @@ pub fn render_compact_panel_window(ctx: &egui::Context, state: &mut UiState, i18
     // Keyboard shortcuts (`Up`/`Down`/`Enter`/`Y`/`N`/`/`) strictly blocked while typing!
     let outcome = handle_lite_keyboard(ctx, state, &ordered_ids, input_focused);
     if let LiteShortcutOutcome::OpenSession(sid) = outcome {
-        // In standalone compact panel, Enter opens quick prompt steer on the selected card
-        // instead of opening a wide side drawer over the 420px window.
+        // Focus IDE/terminal window directly and keep quick steer available on the selected card.
         state.active_drawer = ActiveDrawer::None;
-        state.panel_steer_session = Some(sid);
+        state.panel_steer_session = Some(sid.clone());
+        state.push_action(UiAction::OpenSessionWindow(sid));
+    }
+
+    // Passive hover/focus sessionCard popover matching `panel/session-card.js`
+    if let Some(hov_sid) = state.panel_hovered_session.clone()
+        && let Some(sess) = state.sessions.iter().find(|s| s.id == hov_sid)
+    {
+        egui::Area::new(egui::Id::new("station_panel_hover_card"))
+            .order(egui::Order::Tooltip)
+            .interactable(false)
+            .fade_in(false)
+            .default_size(vec2(380.0, 52.0))
+            .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -76.0))
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(SIDE)
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .stroke(Stroke::new(1.0_f32, ACCENT))
+                    .show(ui, |ui| {
+                        ui.set_max_width(380.0);
+                        ui.horizontal(|ui| {
+                            ui.label(heading_bold(&sess.project, 11.5).color(INK));
+                            ui.label(
+                                RichText::new(&sess.model)
+                                    .font(FontId::new(9.5, FontFamily::Monospace))
+                                    .color(BLUE),
+                            );
+                        });
+                        if !state.streamer_mode && !sess.last_prompt.is_empty() {
+                            ui.label(
+                                RichText::new(clip_chars(&sess.last_prompt, 84))
+                                    .size(10.5)
+                                    .color(MUTED),
+                            );
+                        }
+                    });
+            });
     }
 }
 
@@ -819,6 +856,9 @@ fn draw_compact_session_card(
             }
         });
 
+    if header_hovered {
+        state.panel_hovered_session = Some(sess.id.clone());
+    }
     if header_hovered && !selected {
         ui.painter().rect_stroke(
             card.response.rect,
@@ -1460,5 +1500,56 @@ mod tests {
             UiAction::DecidePlan { id, approve: false, feedback }
             if id == "panel-plan" && feedback == "Split PR"
         )));
+    }
+
+    #[test]
+    fn enter_opens_ide_window_and_hover_opens_session_card() {
+        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let bundle = crate::fonts::load_font_bundle(&assets).expect("load_font_bundle");
+        let i18n = I18nStore::load_from_assets(&assets, "en");
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 640.0));
+        let mut state = UiState::with_demo_seed(
+            station_3d::OfficeLayout::Pro,
+            station_3d::BackdropKind::City,
+            false,
+        );
+        state.view_mode = ViewMode::PanelCompact;
+        state.selected_session = Some("sess-claude-1".to_owned());
+        state.panel_hovered_session = Some("sess-claude-1".to_owned());
+
+        let ctx = egui::Context::default();
+        crate::install_egui_fonts(&ctx, &bundle);
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |c| render_compact_panel_window(c, &mut state, &i18n),
+        );
+        state.drain_actions();
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |c| render_compact_panel_window(c, &mut state, &i18n),
+        );
+        let acts = state.drain_actions();
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::OpenSessionWindow(sid) if sid == "sess-claude-1")),
+            "Enter in /panel must emit OpenSessionWindow to focus IDE"
+        );
+        assert!(
+            panel_find_text_center(&out.shapes, "claude-opus-4-6").is_some(),
+            "hovering a session in /panel must render passive sessionCard popover"
+        );
     }
 }
