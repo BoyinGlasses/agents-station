@@ -182,21 +182,58 @@ pub fn holds_work(w: &StrandedItem) -> bool {
 }
 
 fn run_git_cmd(args: &[&str], cwd: &Path) -> Result<String, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    const GIT_CALL_TIMEOUT: Duration = Duration::from_secs(5);
     let mut cmd = Command::new("git");
     cmd.args(args)
         .current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C");
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let out_h = child.stdout.take().map(|o| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = o.take(2 * 1024 * 1024).read_to_end(&mut b);
+            b
+        })
+    });
+    let err_h = child.stderr.take().map(|e| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = e.take(512 * 1024).read_to_end(&mut b);
+            b
+        })
+    });
+    let deadline = Instant::now() + GIT_CALL_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("git timeout".to_owned());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    if status.success() {
+        Ok(String::from_utf8_lossy(&stdout).into_owned())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+        Err(String::from_utf8_lossy(&stderr).trim().to_owned())
     }
 }
 
