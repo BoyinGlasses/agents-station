@@ -118,9 +118,9 @@ pub fn spawn_hover_ring(
     let sel_m = palette.add_owned_material(
         materials,
         StandardMaterial {
-            base_color: Color::srgba(0.24, 0.86, 0.52, 0.85),
-            emissive: LinearRgba::new(0.24 * 1.1, 0.86 * 1.1, 0.52 * 1.1, 1.0),
+            base_color: Color::LinearRgba(LinearRgba::new(0.3, 2.2, 1.0, 0.9)),
             alpha_mode: AlphaMode::Blend,
+            unlit: true,
             cull_mode: None,
             double_sided: true,
             ..default()
@@ -150,6 +150,7 @@ enum PickTarget {
         agent: String,
         name: String,
         pos: Vec3,
+        is_subagent: bool,
     },
     Desk {
         index: usize,
@@ -171,49 +172,92 @@ fn entity_pos(
     }
 }
 
-fn resolve_pick_target(
-    start: Entity,
-    parents_q: &Query<&ChildOf>,
-    props_q: &Query<&InteractiveProp>,
-    workers_q: &Query<&LiveSessionWorker>,
-    desks_q: &Query<&DeskSlot>,
-    g_q: &Query<&GlobalTransform>,
-    t_q: &Query<&Transform, (Without<HoverRing>, Without<SelectionRing>)>,
-) -> Option<(Entity, PickTarget)> {
+#[derive(bevy::ecs::system::SystemParam)]
+struct PickQueries<'w, 's> {
+    parents_q: Query<'w, 's, &'static ChildOf>,
+    props_q: Query<'w, 's, &'static InteractiveProp>,
+    workers_q: Query<'w, 's, &'static LiveSessionWorker>,
+    subs_q: Query<'w, 's, &'static crate::people::SubagentWorker>,
+    staff_q: Query<'w, 's, &'static crate::cast::OfficeStaffNpc>,
+    preview_q: Query<'w, 's, &'static crate::people::PreviewCastWorker>,
+    desks_q: Query<'w, 's, &'static DeskSlot>,
+    g_q: Query<'w, 's, &'static GlobalTransform>,
+    t_q: Query<'w, 's, &'static Transform, (Without<HoverRing>, Without<SelectionRing>)>,
+}
+
+fn resolve_pick_target(start: Entity, q: &PickQueries) -> Option<(Entity, PickTarget)> {
     let mut cur = start;
     for _ in 0..12 {
-        if let Ok(w) = workers_q.get(cur) {
+        if let Ok(w) = q.workers_q.get(cur) {
             return Some((
                 cur,
                 PickTarget::Worker {
                     session_id: w.session_id.clone(),
                     agent: w.agent.clone(),
                     name: w.name.clone(),
-                    pos: entity_pos(cur, g_q, t_q),
+                    pos: entity_pos(cur, &q.g_q, &q.t_q),
+                    is_subagent: false,
                 },
             ));
         }
-        if let Ok(p) = props_q.get(cur) {
+        if let Ok(sub) = q.subs_q.get(cur) {
+            return Some((
+                cur,
+                PickTarget::Worker {
+                    session_id: sub.subagent_id.clone(),
+                    agent: "subagent".to_owned(),
+                    name: sub.label.clone(),
+                    pos: entity_pos(cur, &q.g_q, &q.t_q),
+                    is_subagent: true,
+                },
+            ));
+        }
+        if let Ok(npc) = q.staff_q.get(cur) {
+            let role_label = format!("{:?}", npc.role);
+            return Some((
+                cur,
+                PickTarget::Worker {
+                    session_id: format!("staff:{role_label}"),
+                    agent: "staff".to_owned(),
+                    name: role_label,
+                    pos: entity_pos(cur, &q.g_q, &q.t_q),
+                    is_subagent: false,
+                },
+            ));
+        }
+        if q.preview_q.get(cur).is_ok() {
+            return Some((
+                cur,
+                PickTarget::Worker {
+                    session_id: format!("preview:{}", cur.index()),
+                    agent: "agent".to_owned(),
+                    name: "Agent".to_owned(),
+                    pos: entity_pos(cur, &q.g_q, &q.t_q),
+                    is_subagent: false,
+                },
+            ));
+        }
+        if let Ok(p) = q.props_q.get(cur) {
             return Some((
                 cur,
                 PickTarget::Prop {
                     id: p.id,
                     place: p.place,
                     label: p.label,
-                    pos: entity_pos(cur, g_q, t_q),
+                    pos: entity_pos(cur, &q.g_q, &q.t_q),
                 },
             ));
         }
-        if let Ok(d) = desks_q.get(cur) {
+        if let Ok(d) = q.desks_q.get(cur) {
             return Some((
                 cur,
                 PickTarget::Desk {
                     index: d.index,
-                    pos: entity_pos(cur, g_q, t_q),
+                    pos: entity_pos(cur, &q.g_q, &q.t_q),
                 },
             ));
         }
-        let Ok(parent) = parents_q.get(cur) else {
+        let Ok(parent) = q.parents_q.get(cur) else {
             break;
         };
         cur = parent.parent();
@@ -266,45 +310,40 @@ fn on_pointer_over(
     mut mats: Option<ResMut<Assets<StandardMaterial>>>,
     mut outline_mats: Option<ResMut<Assets<HoverOutlineMaterial>>>,
     mut ring_q: Query<(&mut Transform, &mut Visibility), (With<HoverRing>, Without<SelectionRing>)>,
-    parents_q: Query<&ChildOf>,
     children_q: Query<&Children>,
-    props_q: Query<&InteractiveProp>,
-    workers_q: Query<&LiveSessionWorker>,
-    desks_q: Query<&DeskSlot>,
     mesh_q: Query<(Option<&Mesh3d>, Option<&MeshMaterial3d<StandardMaterial>>), Without<HoverOutlineShell>>,
-    g_q: Query<&GlobalTransform>,
-    t_q: Query<&Transform, (Without<HoverRing>, Without<SelectionRing>)>,
+    pq: PickQueries,
 ) {
     if ui_capture.as_ref().is_some_and(|c| c.wants_pointer) {
         return;
     }
     let hit_ent = trigger.target();
-    let Some((root, target)) = resolve_pick_target(
-        hit_ent,
-        &parents_q,
-        &props_q,
-        &workers_q,
-        &desks_q,
-        &g_q,
-        &t_q,
-    ) else {
+    let Some((root, target)) = resolve_pick_target(hit_ent, &pq) else {
         return;
     };
     trigger.propagate(false);
-    let (is_person, pos, label, hovered_sid) = match target {
-        PickTarget::Prop { label, pos, .. } => (false, pos, label.to_owned(), None),
+    let (is_person, pos, label, hovered_sid, ring_scale) = match target {
+        PickTarget::Prop { label, pos, .. } => (false, pos, label.to_owned(), None, 1.0_f32),
         PickTarget::Worker {
             session_id,
             agent,
             name,
             pos,
-        } => (true, pos, format!("{} · {}", agent.to_uppercase(), name), Some(session_id)),
-        PickTarget::Desk { index, pos } => (false, pos, format!("Desk #{}", index + 1), None),
+            is_subagent,
+        } => (
+            true,
+            pos,
+            format!("{} · {}", agent.to_uppercase(), name),
+            Some(session_id),
+            if is_subagent { 0.8 } else { 1.0 },
+        ),
+        PickTarget::Desk { index, pos } => (false, pos, format!("Desk #{}", index + 1), None, 1.0),
     };
 
     for (mut tf, mut vis) in &mut ring_q {
         if is_person {
             tf.translation = Vec3::new(pos.x, 0.025, pos.z);
+            tf.scale = Vec3::new(ring_scale, 1.0, ring_scale);
             *vis = Visibility::Visible;
         } else {
             *vis = Visibility::Hidden;
@@ -373,23 +412,10 @@ fn on_pointer_out(
     mut place_card: Option<ResMut<PlaceCardState>>,
     mut mats: Option<ResMut<Assets<StandardMaterial>>>,
     mut ring_q: Query<&mut Visibility, With<HoverRing>>,
-    parents_q: Query<&ChildOf>,
-    props_q: Query<&InteractiveProp>,
-    workers_q: Query<&LiveSessionWorker>,
-    desks_q: Query<&DeskSlot>,
-    g_q: Query<&GlobalTransform>,
-    t_q: Query<&Transform, (Without<HoverRing>, Without<SelectionRing>)>,
+    pq: PickQueries,
 ) {
     let hit_ent = trigger.target();
-    let Some((root, _)) = resolve_pick_target(
-        hit_ent,
-        &parents_q,
-        &props_q,
-        &workers_q,
-        &desks_q,
-        &g_q,
-        &t_q,
-    ) else {
+    let Some((root, _)) = resolve_pick_target(hit_ent, &pq) else {
         return;
     };
     trigger.propagate(false);
@@ -420,12 +446,7 @@ fn on_pointer_click(
     mut sfx: Option<ResMut<SfxEngine>>,
     mut prop_events: EventWriter<PropActivated>,
     mut worker_events: EventWriter<WorkerSelected>,
-    parents_q: Query<&ChildOf>,
-    props_q: Query<&InteractiveProp>,
-    workers_q: Query<&LiveSessionWorker>,
-    desks_q: Query<&DeskSlot>,
-    g_q: Query<&GlobalTransform>,
-    t_q: Query<&Transform, (Without<HoverRing>, Without<SelectionRing>)>,
+    pq: PickQueries,
 ) {
     if ui_capture.as_ref().is_some_and(|c| c.wants_pointer) {
         return;
@@ -433,15 +454,7 @@ fn on_pointer_click(
     if trigger.event().button != PointerButton::Primary {
         return;
     }
-    let Some((_, target)) = resolve_pick_target(
-        trigger.target(),
-        &parents_q,
-        &props_q,
-        &workers_q,
-        &desks_q,
-        &g_q,
-        &t_q,
-    ) else {
+    let Some((_, target)) = resolve_pick_target(trigger.target(), &pq) else {
         return;
     };
     trigger.propagate(false);
@@ -480,7 +493,7 @@ fn on_pointer_click(
             }
         }
         PickTarget::Desk { index, .. } => {
-            if let Some(w) = workers_q.iter().find(|w| w.desk_index == index) {
+            if let Some(w) = pq.workers_q.iter().find(|w| w.desk_index == index) {
                 if let Some(pc) = place_card.as_deref_mut() {
                     pc.active_place = Some("desk".to_owned());
                     pc.active_prop_label = Some(format!("{} · {}", w.agent.to_uppercase(), w.name));
@@ -502,30 +515,37 @@ fn on_pointer_click(
     }
 }
 
-/// Pulses and tracks the flat cyan-green `SelectionRing` strictly beneath the selected person.
+/// Pulses and tracks the flat unlit HDR cyan-green `SelectionRing` strictly beneath the selected person.
 pub fn animate_selection_ring_system(
     time: Option<Res<Time>>,
     place_card: Option<Res<PlaceCardState>>,
     mut mats: Option<ResMut<Assets<StandardMaterial>>>,
     workers_q: Query<(&LiveSessionWorker, &Transform), Without<SelectionRing>>,
+    subs_q: Query<(&crate::people::SubagentWorker, &Transform), Without<SelectionRing>>,
     mut sel_q: Query<(&SelectionRing, &mut Transform, &mut Visibility)>,
 ) {
     let selected_id = place_card
         .as_deref()
         .and_then(|pc| pc.selected_session_id.as_deref());
-    let target_pos = selected_id.and_then(|sid| {
+    let target = selected_id.and_then(|sid| {
         workers_q
             .iter()
             .find(|(w, _)| w.session_id == sid)
-            .map(|(_, tf)| tf.translation)
+            .map(|(_, tf)| (tf.translation, 1.0_f32))
+            .or_else(|| {
+                subs_q
+                    .iter()
+                    .find(|(s, _)| s.subagent_id == sid)
+                    .map(|(_, tf)| (tf.translation, 0.8_f32))
+            })
     });
     let t = time.as_deref().map(Time::elapsed_secs).unwrap_or(0.0);
-    let pulse = 0.5 + 0.5 * (t * 4.2).sin();
+    let pulse = 1.0 + (t * 4.0).sin() * 0.06;
 
     for (ring, mut tf, mut vis) in &mut sel_q {
-        if let Some(pos) = target_pos {
+        if let Some((pos, base_s)) = target {
             tf.translation = Vec3::new(pos.x, 0.022, pos.z);
-            let s = 0.96 + pulse * 0.08;
+            let s = base_s * pulse;
             tf.scale = Vec3::new(s, 1.0, s);
             if *vis != Visibility::Visible {
                 *vis = Visibility::Visible;
@@ -533,7 +553,7 @@ pub fn animate_selection_ring_system(
             if let Some(ref mut mat_assets) = mats
                 && let Some(m) = mat_assets.get_mut(&ring.mat)
             {
-                m.base_color = Color::srgba(0.24, 0.86, 0.52, 0.55 + pulse * 0.35);
+                m.base_color = Color::LinearRgba(LinearRgba::new(0.3, 2.2, 1.0, 0.9));
             }
         } else if *vis != Visibility::Hidden {
             *vis = Visibility::Hidden;
@@ -844,5 +864,74 @@ mod tests {
         assert_eq!(app.world().get::<MeshMaterial3d<StandardMaterial>>(prop_b).unwrap().0, orig_mat_b);
         assert_eq!(app.world_mut().query::<&HoverOutlineShell>().iter(app.world()).count(), 0);
         assert_eq!(app.world().resource::<Assets<StandardMaterial>>().len(), 2);
+    }
+
+    #[test]
+    fn selection_ring_is_unlit_hdr_and_subagents_are_pickable() {
+        let mut app = App::new();
+        app.insert_resource(PlaceCardState::default())
+            .insert_resource(UiInputCapture::default())
+            .insert_resource(SfxEngine::new(false))
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<StandardMaterial>::default())
+            .insert_resource(Assets::<HoverOutlineMaterial>::default())
+            .add_event::<PropActivated>()
+            .add_event::<WorkerSelected>();
+        register_picking_observers(&mut app);
+
+        let mut meshes = Assets::<Mesh>::default();
+        let mut pal = WorldPalette::new(&mut meshes);
+        app.world_mut()
+            .resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                let mut cmds = world.commands();
+                spawn_hover_ring(&mut cmds, &mut pal, &mut mats);
+            });
+        app.world_mut().flush();
+
+        let sel_ring = app
+            .world_mut()
+            .query::<&SelectionRing>()
+            .single(app.world())
+            .expect("SelectionRing spawned");
+        let sel_mat = app
+            .world()
+            .resource::<Assets<StandardMaterial>>()
+            .get(&sel_ring.mat)
+            .unwrap();
+        assert!(sel_mat.unlit, "SelectionRing must be unlit HDR");
+        let lin = sel_mat.base_color.to_linear();
+        assert!(lin.green > 2.0, "SelectionRing must use HDR green (2.2), got {lin:?}");
+
+        // SubagentWorker must be pickable via on_pointer_over/click
+        let sub_ent = app
+            .world_mut()
+            .spawn((
+                crate::people::SubagentWorker {
+                    subagent_id: "sub-1".into(),
+                    parent_session_id: "sess-1".into(),
+                    parent_entity: Entity::PLACEHOLDER,
+                    label: "Explore".into(),
+                    doing: "grep".into(),
+                },
+                Transform::from_xyz(1.0, 0.0, 2.0),
+                GlobalTransform::from_xyz(1.0, 0.0, 2.0),
+            ))
+            .id();
+        app.world_mut().flush();
+
+        let hit = HitData::new(Entity::PLACEHOLDER, 1.0, None, None);
+        app.world_mut().trigger_targets(
+            Pointer::new(PointerId::Mouse, dummy_location(), sub_ent, Over { hit }),
+            sub_ent,
+        );
+        app.update();
+        assert!(
+            app.world()
+                .resource::<PlaceCardState>()
+                .hovered_label
+                .as_deref()
+                .is_some_and(|l| l.contains("Explore")),
+            "hovering SubagentWorker must resolve hovered_label"
+        );
     }
 }
