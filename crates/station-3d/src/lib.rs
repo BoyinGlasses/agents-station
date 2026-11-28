@@ -389,6 +389,7 @@ pub fn spawn_full_office_world_with_life_and_quality(
     commands.insert_resource(layout);
     commands.insert_resource(NavGraph::for_layout(layout));
     commands.insert_resource(backdrop);
+    commands.insert_resource(street::traffic::StreetTrafficState::default());
     commands.insert_resource(lights::LightingState::new(night));
     commands.insert_resource(ibl);
     commands.insert_resource(scr_mats);

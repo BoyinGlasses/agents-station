@@ -28,6 +28,32 @@ const CARS_JSON: &str = include_str!("../../../../assets/vehicles/cars.json");
 
 pub const VEHICLE_SPECS_COUNT: usize = 15;
 
+#[derive(Resource, Debug, Default, Clone)]
+pub struct StreetTrafficState {
+    pub walker_pos: Option<Vec2>,
+}
+
+impl StreetTrafficState {
+    pub fn set_walker(&mut self, pos: Option<Vec2>) {
+        self.walker_pos = pos;
+    }
+}
+
+/// Returns `true` when a street vehicle heading along `dir_xz` should yield to a crosswalk walker.
+pub fn should_yield_to_walker(veh_xz: Vec2, dir_xz: Vec2, walker: Option<Vec2>) -> bool {
+    let Some(w) = walker else {
+        return false;
+    };
+    let dir = dir_xz.normalize_or_zero();
+    if dir.length_squared() < 1e-4 {
+        return false;
+    }
+    let rel = w - veh_xz;
+    let ahead = rel.dot(dir);
+    let lateral = (rel - dir * ahead).length();
+    (0.0..=10.0).contains(&ahead) && lateral < 1.6
+}
+
 /// Safe cruising speed clamped to bumper-to-bumper lead distance and red-signal stop distance.
 pub fn compute_safe_vehicle_speed(
     desired: f32,
@@ -1546,6 +1572,7 @@ pub struct TrafficAnimParams<'w, 's> {
     lighting: Option<Res<'w, LightingState>>,
     life: Option<Res<'w, OfficeLifeState>>,
     fp: Option<Res<'w, FirstPersonController>>,
+    traffic_state: Option<Res<'w, StreetTrafficState>>,
     vehicles: Query<
         'w,
         's,
@@ -1677,7 +1704,11 @@ pub fn animate_street_traffic_system(
         .map_or(11.0, |l| l.photo_hour.unwrap_or(if is_night { 22.5 } else { 11.0 }));
     let rain = p.life.as_deref().map_or(0.0, |l| l.rain_intensity);
     let temp_c = p.life.as_deref().and_then(|l| l.temp_c).unwrap_or(31.0);
-    let walker = p.fp.as_deref().and_then(|fp| fp.on_street.then_some(fp.pos));
+    let walker = p
+        .traffic_state
+        .as_deref()
+        .and_then(|s| s.walker_pos)
+        .or_else(|| p.fp.as_deref().and_then(|fp| fp.on_street.then_some(fp.pos)));
     let shade_active = should_seek_sun_shade(is_night, rain, temp_c, hour);
 
     // Collect (lane_id, signed_pos, half_len, is_siren) into reusable scratch buffer + find siren corridor

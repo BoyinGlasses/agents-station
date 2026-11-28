@@ -534,6 +534,7 @@ impl StreetMeshBuilder {
                 .spawn((
                     WorldEntity,
                     BackdropEntity,
+                    Pickable::IGNORE,
                     Mesh3d(handle),
                     MeshMaterial3d(mat),
                     Transform::IDENTITY,
