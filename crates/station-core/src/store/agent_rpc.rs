@@ -81,21 +81,35 @@ fn id_key(id: &Value) -> String {
     serde_json::to_string(id).unwrap_or_else(|_| id.to_string())
 }
 
-fn frame_outgoing(kind: RpcProtocolKind, msg: &Value) -> Result<Vec<u8>> {
-    let body = serde_json::to_vec(msg)?;
-    match kind {
-        RpcProtocolKind::CodexAppServer => {
-            let mut framed = Vec::with_capacity(body.len() + 32);
-            framed.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
-            framed.extend_from_slice(&body);
-            Ok(framed)
-        }
-        RpcProtocolKind::Acp => {
-            let mut framed = body;
-            framed.push(b'\n');
-            Ok(framed)
-        }
-    }
+fn frame_outgoing(_kind: RpcProtocolKind, msg: &Value) -> Result<Vec<u8>> {
+    // Both `codex app-server` (agent-rpc.mjs:19) and ACP (`agy --acp`, `opencode acp`)
+    // use newline-delimited JSON-RPC (NDJSON) over stdio.
+    let mut framed = serde_json::to_vec(msg)?;
+    framed.push(b'\n');
+    Ok(framed)
+}
+
+/// Encodes an ACP JSON-RPC sequence (`initialize` -> `session/new` -> `session/prompt`).
+pub fn build_acp_prompt_sequence(cwd: &str, prompt: &str) -> String {
+    let init = encode_rpc_request(
+        1,
+        "initialize",
+        json!({
+            "protocolVersion": 1,
+            "clientInfo": { "name": "agents-station", "version": "0.1.0" },
+        }),
+    );
+    let new_sess = encode_rpc_request(
+        2,
+        "session/new",
+        json!({ "cwd": cwd, "mcpServers": [] }),
+    );
+    let turn = encode_rpc_request(
+        3,
+        "session/prompt",
+        json!({ "cwd": cwd, "prompt": [{ "type": "text", "text": prompt }] }),
+    );
+    format!("{init}{new_sess}{turn}")
 }
 
 fn normalize_tool_label(kind: &str, title: &str) -> String {
@@ -772,7 +786,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn codex_app_server_uses_content_length_framing_and_correlates_requests() {
+    async fn codex_app_server_uses_ndjson_framing_and_correlates_requests() {
         let (client_in, mut server_out) = tokio::io::duplex(4096);
         let (server_in, client_out) = tokio::io::duplex(4096);
         let (tx, mut rx) = mpsc::channel(16);
@@ -823,5 +837,29 @@ mod tests {
             .await
             .unwrap();
         peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn codex_uses_ndjson_and_acp_calls_session_new_before_prompt() {
+        let framed = frame_outgoing(
+            RpcProtocolKind::CodexAppServer,
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        )
+        .unwrap();
+        let s = String::from_utf8(framed).unwrap();
+        assert!(
+            !s.starts_with("Content-Length:"),
+            "Codex app-server must use NDJSON framing, not Content-Length"
+        );
+        assert!(s.ends_with('\n'));
+
+        let acp_payload = build_acp_prompt_sequence("C:/repo", "check tests");
+        let new_pos = acp_payload
+            .find("\"method\":\"session/new\"")
+            .expect("ACP must call session/new");
+        let prompt_pos = acp_payload
+            .find("\"method\":\"session/prompt\"")
+            .expect("ACP must call session/prompt");
+        assert!(new_pos < prompt_pos, "session/new must precede session/prompt");
     }
 }
