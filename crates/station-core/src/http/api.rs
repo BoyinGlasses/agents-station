@@ -686,13 +686,25 @@ pub async fn get_vault_report(
 ) -> Result<Json<Value>, StatusCode> {
     let _ = require_auth(&state, peer, via_tunnel, &headers, &q)?;
     ensure_vault_scanned(&state, false).await?;
-    let since = now_ms().saturating_sub(7 * 86_400_000);
-    let prompts = state
-        .vault
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .recent_prompts(since);
-    Ok(Json(json!(build_prompt_report(&prompts, 3))))
+    let now = now_ms();
+    let since_now = now.saturating_sub(7 * 86_400_000);
+    let since_prev = now.saturating_sub(14 * 86_400_000);
+    let (prompts_now, prompts_prev) = {
+        let vault = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+        let all_14 = vault.recent_prompts(since_prev);
+        let cur: Vec<_> = all_14.iter().filter(|p| p.at >= since_now).cloned().collect();
+        let prev: Vec<_> = all_14.into_iter().filter(|p| p.at < since_now).collect();
+        (cur, prev)
+    };
+    let report_now = build_prompt_report(&prompts_now, 3);
+    let report_prev = build_prompt_report(&prompts_prev, 3);
+    let mut val = json!(report_now);
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("ok".to_owned(), Value::Bool(true));
+        obj.insert("now".to_owned(), json!(report_now));
+        obj.insert("prev".to_owned(), json!(report_prev));
+    }
+    Ok(Json(val))
 }
 
 pub async fn get_undo(
@@ -828,15 +840,15 @@ pub async fn get_burn(
         Some("30d") => "30d",
         _ => "today",
     };
-    let (summary, info) = {
+    let (summary, info, day_keys) = {
         let otel = state.otel.lock().unwrap_or_else(|e| e.into_inner());
-        (otel.burn_summary(range, now_ms()), otel.info())
+        (otel.burn_summary(range, now_ms()), otel.info(), otel.day_keys())
     };
     let mut val = json!(summary);
     if let Some(obj) = val.as_object_mut() {
         obj.insert("ok".to_owned(), Value::Bool(true));
         obj.insert("range".to_owned(), Value::String(range.to_owned()));
-        obj.insert("days".to_owned(), info.get("days").cloned().unwrap_or(json!(0)));
+        obj.insert("days".to_owned(), json!(day_keys));
         obj.insert(
             "lastLogsAt".to_owned(),
             info.get("lastLogsAt").cloned().unwrap_or(json!(0)),
@@ -1254,8 +1266,15 @@ pub async fn get_tenure(
         .values()
         .map(|s| s.name.clone())
         .collect();
-    let list = state.tenure.lock().unwrap_or_else(|e| e.into_inner()).list(30, now_ms(), &live);
-    Ok(Json(json!({ "ok": true, "items": list })))
+    let days = state
+        .prefs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get("farewellDays")
+        .and_then(Value::as_u64)
+        .unwrap_or(30) as u32;
+    let list = state.tenure.lock().unwrap_or_else(|e| e.into_inner()).list(days, now_ms(), &live);
+    Ok(Json(json!({ "ok": true, "days": days, "items": list })))
 }
 
 pub async fn post_tenure(
@@ -3235,6 +3254,19 @@ pub async fn post_todos(
                     next.retain(|x| x.get("id").and_then(Value::as_str) != Some(id));
                 } else if let Some(i) = idx.filter(|&i| i < next.len()) {
                     next.remove(i);
+                }
+            }
+            "edit" => {
+                let id = body.get("id").and_then(Value::as_str);
+                let idx = body.get("idx").and_then(Value::as_u64).map(|i| i as usize);
+                if let Some(text) = body.get("text").and_then(Value::as_str).map(str::trim)
+                    && !text.is_empty()
+                    && let Some(i) = id
+                        .and_then(|id| next.iter().position(|x| x.get("id").and_then(Value::as_str) == Some(id)))
+                        .or_else(|| idx.filter(|&i| i < next.len()))
+                    && let Some(obj) = next[i].as_object_mut()
+                {
+                    obj.insert("text".to_owned(), Value::String(text.to_owned()));
                 }
             }
             "clear" => {
@@ -6337,5 +6369,38 @@ mod tests {
                 .unwrap();
         assert_eq!(oc_json["items"].as_array().unwrap().len(), 2);
         assert_eq!(oc_json["items"][1]["text"], "opencode ok");
+    }
+
+    #[tokio::test]
+    async fn todos_edit_updates_item_text_in_place() {
+        use axum::body::to_bytes;
+        use serde_json::{Value, json};
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let app = build_router(state);
+
+        let add = Request::builder()
+            .method("POST")
+            .uri("/api/todos")
+            .header("host", "127.0.0.1:4310")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "op": "add", "text": "Old title" }).to_string()))
+            .unwrap();
+        let add_resp = app.clone().oneshot(add).await.unwrap();
+        let add_json: Value =
+            serde_json::from_slice(&to_bytes(add_resp.into_body(), 16 * 1024).await.unwrap()).unwrap();
+        let id = add_json["todos"][0]["id"].as_str().unwrap().to_owned();
+
+        let edit = Request::builder()
+            .method("POST")
+            .uri("/api/todos")
+            .header("host", "127.0.0.1:4310")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "op": "edit", "id": id, "text": "New title" }).to_string()))
+            .unwrap();
+        let edit_resp = app.oneshot(edit).await.unwrap();
+        let edit_json: Value =
+            serde_json::from_slice(&to_bytes(edit_resp.into_body(), 16 * 1024).await.unwrap()).unwrap();
+        assert_eq!(edit_json["todos"][0]["text"], "New title");
     }
 }

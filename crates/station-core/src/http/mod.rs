@@ -956,7 +956,7 @@ mod tests {
         let todo_body: Value =
             serde_json::from_slice(&to_bytes(r2.into_body(), 16 * 1024).await.unwrap()).unwrap();
         assert_eq!(todo_body["todos"][0]["text"], "Ship P1");
-        assert_eq!(crate::http::hooks::hold_timeout_secs(false), 295);
+        assert_eq!(crate::http::hooks::hold_timeout_secs(false), 45);
         assert_eq!(crate::http::hooks::hold_timeout_secs(true), 86_400);
 
         let demo_res = build_router(state.clone())
