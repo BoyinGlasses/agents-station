@@ -737,9 +737,9 @@ pub fn build_demo_sessions() -> Vec<DemoSession> {
             tool: "Read".into(),
         },
         DemoSession {
-            id: "demo-zcode".into(),
-            agent: "zcode".into(),
-            name: "ZCode".into(),
+            id: "demo-claude-review".into(),
+            agent: "claude".into(),
+            name: "Claude Code".into(),
             status: "wait".into(),
             last_prompt: "Approve release bundle publish?".into(),
             tool: "AskUserQuestion".into(),
@@ -760,7 +760,7 @@ pub fn build_demo_log() -> Vec<DemoLogEntry> {
         DemoLogEntry { ts_offset_ms: 0, agent: "claude".into(), text: "Edited crates/station-3d/src/palette.rs".into() },
         DemoLogEntry { ts_offset_ms: 12_000, agent: "codex".into(), text: "cargo test --workspace: all green".into() },
         DemoLogEntry { ts_offset_ms: 28_000, agent: "opencode".into(), text: "Checked 105 i18n locale files".into() },
-        DemoLogEntry { ts_offset_ms: 45_000, agent: "zcode".into(), text: "Waiting for permission approval".into() },
+        DemoLogEntry { ts_offset_ms: 45_000, agent: "antigravity".into(), text: "Waiting for permission approval".into() },
         DemoLogEntry { ts_offset_ms: 61_000, agent: "antigravity".into(), text: "Captured Cozy, Pro & HQ screenshots".into() },
     ]
 }
@@ -775,6 +775,9 @@ mod tests {
         demo.start();
         assert!(demo.active);
         assert_eq!(demo.sessions.len(), 6, "matches 6 Oracle demo projects");
+        assert!(demo.sessions.iter().all(|s| s.agent != "zcode"));
+        assert!(build_demo_sessions().iter().all(|s| s.agent != "zcode"));
+        assert!(build_demo_log().iter().all(|l| l.agent != "zcode"));
 
         let mut all_events = Vec::new();
         for _ in 0..240 {
