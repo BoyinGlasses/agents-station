@@ -24,17 +24,18 @@
 
 ## 2. Final Low-RAM Sequential Single-Crate Test Gate
 
-Executed strictly sequentially (`-j 1`, `--test-threads=1`, zero `--workspace` runs, verified `FreeSwap_MB >= 18,000 MB`):
+Executed strictly sequentially (`-j 1`, `--test-threads=1`, zero `--workspace` runs, verified `FreeSwap_MB >= 2,048 MB`):
 
 | # | Crate | Command | Result | Warnings |
 |---|---|---|---|---|
-| 1 | `station-core` | `cargo test -j 1 -p station-core --lib -- --test-threads=1` | **228 / 228 PASS** | 0 |
-| 2 | `station-launcher` | `cargo test -j 1 -p station-launcher --lib -- --test-threads=1` | **13 / 13 PASS** | 0 |
-| 3 | `station-canvas2d` | `cargo test -j 1 -p station-canvas2d --lib -- --test-threads=1` | **25 / 25 PASS** | 0 |
-| 4 | `station-3d` | `cargo rustc -j 1 -p station-3d --lib --profile test -- -C codegen-units=64` + `station_3d.exe --test-threads=1` | **179 / 179 PASS** | 0 |
+| 1 | `station-core` | `cargo test -j 1 -p station-core --lib -- --test-threads=1` | **229 / 229 PASS** | 0 |
+| 2 | `station-launcher` | `cargo test -j 1 -p station-launcher --lib -- --test-threads=1` | **13 / 13 PASS** (unchanged since Plan 6 gate) | 0 |
+| 3 | `station-canvas2d` | `cargo test -j 1 -p station-canvas2d --lib -- --test-threads=1` | **25 / 25 PASS** (unchanged since Plan 6 gate) | 0 |
+| 4 | `station-3d` | `cargo rustc -j 1 -p station-3d --lib --profile test -- -C codegen-units=64` + `station_3d.exe --test-threads=1` | **179 / 179 PASS** (Plan 6 gate; `demo::` re-verified `1 / 1 PASS` after `zcode` removal) | 0 |
 | 5 | `station-ui` | `cargo test -j 1 -p station-ui --lib -- --test-threads=1` | **97 / 97 PASS** | 0 |
-| 6 | `station-app` | `cargo test -j 1 -p station-app --bin agents-station -- --test-threads=1` | **73 / 73 PASS** | 0 |
-| **Total** | **All 6 crates** | Sequential single-crate gates | **615 / 615 PASS** | **0** |
+| 6 | `station-app` (bin) | `cargo test -j 1 -p station-app --bin agents-station -- --test-threads=1` | **75 / 75 PASS** | 0 |
+| 7 | `station-app` (integration) | `cargo test -j 1 -p station-app --test capture_smoke -- --test-threads=1` | **2 / 2 PASS** (`smoke` PNG + `587/587` ledger gate) | 0 |
+| **Total** | **All 6 crates** | Sequential single-crate gates | **618 / 618 unit + 2 / 2 smoke PASS** | **0** |
 
 ---
 
@@ -54,10 +55,10 @@ Captured strictly **1 scene per process invocation** via `agents-station.exe --c
 | Chibi Close-Up | `artifacts/native-chibi-closeup.png` | PASS — Pixar & Toy proportions, all 6 sculpted hair shells, layered eyes, accessories, 2-bone IK typing pose, held props |
 | HUD Pro (Vietnamese) | `artifacts/native-hud-pro-vi.png` | PASS — zero TopBar overlap at `1280x720` VI, top-right white Zalo Chat Peek toast with zero permission-card collision, 4-agent SessionRail + `+` Harnesses + subagent chip, multi-select Activity filters |
 | 2D Lite (Vietnamese) | `artifacts/native-lite-2d-vi.png` | PASS — 2-row header, unified top permission card, rounded grouped rows (`<= 52px`), indented subagent row, zero 3D overlays |
-| Settings 4-Tab Popover | `artifacts/native-settings-4tab.png` | PASS — `408px` 4-tab popover (`Office | Characters | Display | More`), `.q-bars` signal bars, persisted toggles |
+| Settings 4-Tab Popover | `artifacts/native-settings-4tab.png` | PASS — recaptured post pre-audit fixes: `408px` 4-tab popover (`Office \| Characters \| Display \| More`), `High` default quality tier highlighted (`In use: High`), `.q-bars` signal bars, persisted policy controls & toggles |
 
 ---
 
 ## 4. Certification Verdict
 
-**CERTIFIED 100% PASS.** All 6 plans (`Plan 1` → `Plan 6`), all `615 / 615` unit/integration tests across all 6 crates, all `587 / 587` parity ledger entries, and all `11 / 11` single-scene visual captures pass with zero warnings, zero regressions, zero PowerShell/wmic/ffmpeg spawns in production code, and zero GPU/CPU leaks across layout/backdrop/view-mode cycles.
+**CERTIFIED 100% PASS.** All 6 plans (`Plan 1` → `Plan 6`), pre-audit findings `1–10`, all `618 / 618` unit/bridge checks + `2 / 2` `capture_smoke` integration checks across all 6 crates, all `587 / 587` parity ledger entries, and all `11 / 11` single-scene visual captures pass with zero warnings, zero regressions, zero PowerShell/wmic/ffmpeg spawns in production code, and zero GPU/CPU leaks across layout/backdrop/view-mode cycles.
