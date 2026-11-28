@@ -91,9 +91,10 @@ impl FireDrillState {
         self.return_dispatched = false;
     }
 
-    /// Outdoor sidewalk assembly muster point (`"ĐIỂM TẬP KẾT"`, `z > 9.0` strictly outside).
+    /// Outdoor sidewalk assembly muster point (`"ĐIỂM TẬP KẾT"`, `z > 9.0` strictly outside,
+    /// clear of Cozy, Pro, and HQ exterior walls).
     pub fn muster_point_world(&self) -> Vec3 {
-        Vec3::new(-7.8, crate::street::PAVE_Y, 12.2)
+        Vec3::new(-9.8, crate::street::PAVE_Y, 11.2)
     }
 
     pub fn abort(&mut self) {
@@ -185,18 +186,22 @@ pub struct LiftTechPart {
     pub base_pos: Vec3,
 }
 
-/// Computes a wall-free evacuation path from `from` to the stairwell/exit node via `NavGraph`.
+/// Computes a wall-free evacuation path from `from` through `door_out` onto the sidewalk
+/// to the outdoor `"ĐIỂM TẬP KẾT"` muster point (`muster_point_world()`, `z > 9.0`).
 pub fn compute_evacuation_path(nav: &NavGraph, from: Vec3) -> Vec<Vec3> {
-    let target = nav
-        .node_pos("I")
-        .or_else(|| nav.node_pos("O"))
-        .unwrap_or_else(|| nav.door_out().pos);
-    let path = nav.shortest_path(from, target);
-    if path.len() >= 2 {
-        path
-    } else {
-        vec![from, target]
+    let door_out = nav.door_out().pos;
+    let muster = FireDrillState::default().muster_point_world();
+    let mut path = nav.shortest_path(from, door_out);
+    if path.is_empty() {
+        path.push(from);
+        path.push(door_out);
     }
+    let kerb_entry = Vec3::new(muster.x, crate::street::PAVE_Y, door_out.z);
+    if path.last().is_none_or(|p| p.distance(kerb_entry) > 0.1) {
+        path.push(kerb_entry);
+    }
+    path.push(muster);
+    path
 }
 
 fn draw_assembly_sign(fonts: &mut FontEngine) -> RgbaSurface {
@@ -788,6 +793,7 @@ pub fn update_drill_and_lift_system(
                                     };
                                 walker.waypoints = path;
                                 walker.cursor = 0;
+                                walker.speed = 3.8;
                                 walker.arrive_yaw = FRAC_PI_2;
                                 walker.arrive_sit = false;
                                 walker.arrive_anim = WorkerAnim::Wait;
@@ -808,9 +814,20 @@ pub fn update_drill_and_lift_system(
                     if d.phase_elapsed >= ALARM_SECS {
                         d.phase = DrillPhase::Muster;
                         d.phase_elapsed = 0.0;
-                        d.roll_call_count = 4;
+                        let evac_count = q
+                            .q_evac
+                            .iter()
+                            .filter(|(_, _, _, _, _, ev)| ev.is_some())
+                            .count();
+                        d.roll_call_count = evac_count.max(1);
                         d.roll_call_responses.clear();
-                        d.roll_call_responses.push("Có!");
+                        for _ in 0..d.roll_call_count.min(12) {
+                            d.roll_call_responses.push("Có!");
+                        }
+                    } else if ((d.phase_elapsed - dt) / 2.5).floor() != (d.phase_elapsed / 2.5).floor()
+                        && let Some(eng) = sfx.as_deref_mut()
+                    {
+                        eng.play_sfx(crate::audio::SfxKind::Alarm);
                     }
                 }
                 DrillPhase::Muster => {
@@ -823,6 +840,7 @@ pub fn update_drill_and_lift_system(
                 }
                 DrillPhase::Demo => {
                     // Light (0..4s) -> Shake/Pin/Aim (4..6s) -> Spray powder (6..9.5s) -> Clap (9.5..12s)
+                    let prev_elapsed = d.phase_elapsed - dt;
                     if d.phase_elapsed < 6.0 {
                         d.fire_level = (d.fire_level + dt * 0.55).min(1.0);
                         d.powder_visible = false;
@@ -832,6 +850,11 @@ pub fn update_drill_and_lift_system(
                     } else {
                         d.powder_visible = false;
                         d.fire_level = 0.0;
+                        if prev_elapsed < 9.5
+                            && let Some(eng) = sfx.as_deref_mut()
+                        {
+                            eng.play_sfx(crate::audio::SfxKind::Clap);
+                        }
                     }
                     if d.phase_elapsed >= DEMO_SECS {
                         d.phase = DrillPhase::Back;
@@ -849,14 +872,13 @@ pub fn update_drill_and_lift_system(
                                 if let Some(mut evac) = evac_opt
                                     && !evac.returning
                                 {
-                                    walker.set_destination(
-                                        graph,
-                                        chibi.base_pos,
-                                        evac.home_pos,
-                                        evac.home_yaw,
-                                        evac.home_sit,
-                                        evac.home_anim,
-                                    );
+                                    let ret = if chibi.base_pos.z > 8.5 || chibi.base_pos.x < -8.0 {
+                                        graph.find_return_from_outdoor(chibi.base_pos, evac.home_pos)
+                                    } else {
+                                        graph.shortest_path(chibi.base_pos, evac.home_pos)
+                                    };
+                                    walker.set_path(ret, evac.home_yaw, evac.home_sit, evac.home_anim);
+                                    walker.speed = 3.8;
                                     evac.returning = true;
                                 }
                             }
@@ -1353,9 +1375,10 @@ mod tests {
             .last()
             .copied()
             .expect("worker must have evacuation waypoints");
+        let muster = FireDrillState::default().muster_point_world();
         assert!(
-            wlk_target.distance(stairwell) < 0.25,
-            "evacuation target ({wlk_target}) must route to stairwell node I ({stairwell})"
+            wlk_target.distance(muster) < 0.25,
+            "evacuation target ({wlk_target}) must route to outdoor muster point ({muster})"
         );
         // Guard outside must NOT be evacuated, while indoor staff (e.g., HR) MUST be evacuated
         let hr_evac = app
@@ -1395,13 +1418,14 @@ mod tests {
             .last()
             .copied()
             .expect("evac waypoints preserved");
+        let _ = stairwell;
         assert!(
-            wlk_after_sync.distance(stairwell) < 0.25,
+            wlk_after_sync.distance(muster) < 0.25,
             "sync_live_workers_and_screens must not fight DrillEvacuating worker"
         );
 
-        // Run through full drill cycle -> Back walks worker home and drops DrillEvacuating
-        for _ in 0..220 {
+        // Run through full drill cycle -> Back walks worker home from outdoor muster and drops DrillEvacuating
+        for _ in 0..280 {
             app.world_mut()
                 .resource_mut::<Time<()>>()
                 .advance_by(std::time::Duration::from_millis(200));
@@ -1453,5 +1477,30 @@ mod tests {
             crate::life_systems::seasons_weather::build_tet_peach_branch_mesh(3).count_vertices()
                 > 120
         );
+    }
+
+    #[test]
+    fn fire_drill_evacuates_to_outdoor_muster_point_not_lobby() {
+        for layout in [OfficeLayout::Cozy, OfficeLayout::Pro, OfficeLayout::Hq] {
+            let nav = NavGraph::for_layout(layout);
+            let desk0 = nav.desk_spot(0).expect("desk 0").pos;
+            let lobby = nav.node_pos("I").expect("lobby node I");
+            let muster = FireDrillState::default().muster_point_world();
+            let path = compute_evacuation_path(&nav, desk0);
+            let end = *path.last().expect("non-empty evacuation path");
+            assert!(
+                end.distance(muster) < 0.1,
+                "{layout:?}: evacuation must end at outdoor muster {muster}, got {end}"
+            );
+            assert!(
+                end.distance(lobby) > 3.0,
+                "{layout:?}: evacuation must NOT stop at indoor lobby node I ({lobby})"
+            );
+            assert!(end.z > 9.0, "{layout:?}: muster must be strictly outside (z > 9.0)");
+            assert!(
+                path.windows(2).all(|w| !nav.crosses_wall(w[0], w[1])),
+                "{layout:?}: outdoor evacuation path must never cross any wall"
+            );
+        }
     }
 }
