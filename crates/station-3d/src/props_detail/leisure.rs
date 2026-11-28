@@ -598,6 +598,23 @@ fn spawn_game_tv(
             MeshMaterial3d(screen_mat),
             Transform::from_xyz(0.0, tv_y0, -0.043).with_scale(Vec3::new(1.22, 0.69, 1.0)),
         ));
+        // Subtle 0.05-alpha glass sheen plane across TV screen (`game-tv.js:64-65`)
+        let sheen_m = palette.add_owned_material(
+            materials,
+            StandardMaterial {
+                base_color: Color::srgba(1.0, 1.0, 1.0, 0.05),
+                unlit: true,
+                alpha_mode: AlphaMode::Blend,
+                ..default()
+            },
+        );
+        g.spawn((
+            WorldEntity,
+            Mesh3d(palette.unit_plane.clone()),
+            MeshMaterial3d(sheen_m),
+            Transform::from_xyz(0.0, tv_y0, -0.0422).with_scale(Vec3::new(1.22, 0.69, 1.0)),
+            bevy::pbr::NotShadowCaster,
+        ));
         g.spawn((
             WorldEntity,
             Mesh3d(palette.unit_box.clone()),
@@ -676,7 +693,7 @@ fn spawn_game_tv(
             ));
         }
 
-        // Two detailed gamepads on unit (`game-tv.js:14-23, 89-90`: hidden in standby)
+        // Two detailed gamepads resting on unit when idle (`game-tv.js:88-90`)
         for (idx, (px, pz, ry, body_m)) in [
             (-0.57_f32, 0.11_f32, 0.30_f32, pad_light),
             (0.55, 0.15, -0.22, pad_dark),
@@ -689,7 +706,7 @@ fn spawn_game_tv(
                     WorldEntity,
                     GameTvGamepad,
                     Transform::from_xyz(px, 0.53, pz).with_rotation(Quat::from_rotation_y(ry)),
-                    Visibility::Hidden,
+                    Visibility::Inherited,
                 ))
                 .with_children(|p| {
                 p.spawn((
@@ -1899,10 +1916,11 @@ pub fn animate_leisure_system(
         }
 
         let active = gtv.preview_active || games_active;
+        // Tabletop controllers rest visible when idle, hidden while players hold them (`game-tv.js:88-90`)
         let pad_vis = if active {
-            Visibility::Inherited
-        } else {
             Visibility::Hidden
+        } else {
+            Visibility::Inherited
         };
         for pad_ent in gtv.gamepad_ents {
             if let Ok(mut vis) = ktv_sys.vis_q.get_mut(pad_ent)
@@ -2511,7 +2529,7 @@ mod tests {
         };
         assert_eq!(app.world().get::<PointLight>(ambi_ent).unwrap().intensity, 0.0);
         for p in pads {
-            assert_eq!(*app.world().get::<Visibility>(p).unwrap(), Visibility::Hidden);
+            assert_eq!(*app.world().get::<Visibility>(p).unwrap(), Visibility::Inherited);
         }
         let px0 = app.world().resource::<Assets<Image>>().get(&screen_img).unwrap().data.as_ref().unwrap()[0..4].to_vec();
         assert_eq!(px0, vec![0x15, 0x17, 0x1B, 0xFF]);
@@ -2532,10 +2550,10 @@ mod tests {
         }
         assert_eq!(app.world().get::<PointLight>(ambi_ent).unwrap().intensity, 0.0);
         for p in pads {
-            assert_eq!(*app.world().get::<Visibility>(p).unwrap(), Visibility::Hidden);
+            assert_eq!(*app.world().get::<Visibility>(p).unwrap(), Visibility::Inherited);
         }
 
-        // Clicking GameTv wakes it up
+        // Clicking GameTv wakes it up and hides tabletop controllers (picked up by players)
         app.world_mut().send_event(PropActivated { id: "game-tv", place: "lounge", label: "Console TV" });
         for _ in 0..4 {
             app.world_mut().resource_mut::<Time>().advance_by(Duration::from_millis(80));
@@ -2543,7 +2561,7 @@ mod tests {
         }
         assert!(app.world().get::<PointLight>(ambi_ent).unwrap().intensity > 0.0);
         for p in pads {
-            assert_eq!(*app.world().get::<Visibility>(p).unwrap(), Visibility::Inherited);
+            assert_eq!(*app.world().get::<Visibility>(p).unwrap(), Visibility::Hidden);
         }
     }
 
@@ -2604,5 +2622,45 @@ mod tests {
             0,
             "Invented KaraokeLyricBar pink box must be removed"
         );
+    }
+
+    #[test]
+    fn game_tv_controllers_visible_when_idle_hidden_when_playing() {
+        let mut app = crate::tests::minimal_3d_test_app(OfficeLayout::Pro);
+        app.update();
+
+        let pads = app
+            .world_mut()
+            .query::<&GameTv>()
+            .single(app.world())
+            .expect("Pro GameTv")
+            .gamepad_ents;
+        for p in pads {
+            assert_eq!(
+                *app.world().get::<Visibility>(p).unwrap(),
+                Visibility::Inherited,
+                "GameTv controllers must rest visible on unit when TV is idle"
+            );
+        }
+
+        // Activating GameTv hides the tabletop controllers (players pick them up)
+        app.world_mut().send_event(PropActivated {
+            id: "game-tv",
+            place: "lounge",
+            label: "Console TV",
+        });
+        for _ in 0..4 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_millis(80));
+            app.update();
+        }
+        for p in pads {
+            assert_eq!(
+                *app.world().get::<Visibility>(p).unwrap(),
+                Visibility::Hidden,
+                "GameTv tabletop controllers must hide while players are gaming"
+            );
+        }
     }
 }
