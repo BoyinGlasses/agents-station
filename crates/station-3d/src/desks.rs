@@ -14,6 +14,7 @@ use bevy::render::mesh::{Indices, PrimitiveTopology};
 use station_canvas2d::FontEngine;
 use station_canvas2d::office_surfaces::{
     ALL_SCREEN_KINDS, ScreenKind, draw_blanket_plaid, draw_desk_screen, draw_framed_photo,
+    draw_pod_name_tab, draw_team_area_rug,
 };
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -57,6 +58,22 @@ pub struct LaptopLid {
 pub struct DeskScreen {
     pub desk_index: usize,
     pub is_laptop: bool,
+}
+
+/// Dynamic bordered project carpet under Cozy desk rows and Pro/HQ half-pods (`net/live.js:79-100`).
+#[derive(Component, Debug, Clone)]
+pub struct TeamAreaRug {
+    pub unit_index: usize,
+    pub desk_indices: Vec<usize>,
+    pub material: Handle<StandardMaterial>,
+}
+
+/// Name tab clipped onto Pro/HQ pod divider top rails (`hr.js:118-175`, `0.26 × 0.065 m` at `y = 1.255`).
+#[derive(Component, Debug, Clone)]
+pub struct PodNameTab {
+    pub desk_index: usize,
+    pub material: Handle<StandardMaterial>,
+    pub last_label: String,
 }
 
 impl DeskScreen {
@@ -547,13 +564,14 @@ pub fn spawn_office_chair_sized(
                     angle_x: -0.10,
                 });
             }
+            let back_w = if back_height > 0.70 { 0.575 } else { 0.50 };
             bp.with_children(|p| {
                 p.spawn((
                     WorldEntity,
                     Mesh3d(palette.unit_box.clone()),
                     MeshMaterial3d(seat_mat),
                     Transform::from_xyz(0.0, back_height * 0.5 + 0.02, 0.0)
-                        .with_scale(Vec3::new(0.50, back_height, 0.09)),
+                        .with_scale(Vec3::new(back_w, back_height, 0.09)),
                 ));
             });
             back_pivot = bp.id();
@@ -1169,18 +1187,155 @@ pub fn spawn_desks(
     let monitor_m = palette.mat(materials, "#1B1F26", 0.4, 0.1);
     let ped_m = palette.mat(materials, "#D8D3CA", 0.6, 0.0);
     let mug_m = palette.mat(materials, "#FFFFFF", 0.35, 0.0);
-    let divider_m = palette.mat(materials, "#6A7C8E", 0.9, 0.0);
+    let divider_m = palette.mat(materials, "#5F6E80", 0.95, 0.0);
+    let lamp_shade_m = palette.mat_double_sided(materials, "#2B2F36", 0.78, 0.0);
 
-    // Pod fabric screens between facing pairs on Pro/HQ
+    // Pod fabric screens between facing pairs on Pro/HQ (`pro/floor.js:291-293`: 3.06 m wide)
     for &[cx, cz] in &spec.pods {
         spawn_box_rot(
             commands,
             palette,
             divider_m.clone(),
-            Vec3::new(cx, 0.98, cz),
-            Vec3::new(2.96, 0.42, 0.045),
+            Vec3::new(cx, 0.985, cz),
+            Vec3::new(3.06, 0.42, 0.05),
             Quat::IDENTITY,
         );
+    }
+
+    // Dynamic `areaRug` team project carpets at exact y = 0.012 (`net/live.js:79-100`)
+    let team_rug_tex = palette.upload_surface(images, draw_team_area_rug());
+    const TEAM_PALETTE: [&str; 6] = [
+        "#D97757", "#3E9B74", "#5E9BF0", "#A66BCB", "#E0AE2A", "#4E9CA8",
+    ];
+    if spec.layout.is_pro() {
+        for (pod_i, &[cx, cz]) in spec.pods.iter().enumerate() {
+            for (half_i, sz) in [-1.0_f32, 1.0].into_iter().enumerate() {
+                let unit_index = pod_i * 2 + half_i;
+                let base_d = pod_i * 4 + half_i * 2;
+                let desk_indices: Vec<usize> = (base_d..(base_d + 2).min(spec.desks.len())).collect();
+                let preview_vis = desk_indices.iter().any(|&d| d < 6);
+                let col = crate::palette::srgb_hex(TEAM_PALETTE[unit_index % TEAM_PALETTE.len()]);
+                let mat = palette.add_owned_material(
+                    materials,
+                    StandardMaterial {
+                        base_color: col,
+                        base_color_texture: Some(team_rug_tex.clone()),
+                        alpha_mode: AlphaMode::Blend,
+                        perceptual_roughness: 0.92,
+                        ..default()
+                    },
+                );
+                commands.spawn((
+                    WorldEntity,
+                    TeamAreaRug {
+                        unit_index,
+                        desk_indices,
+                        material: mat.clone(),
+                    },
+                    Mesh3d(palette.unit_plane.clone()),
+                    MeshMaterial3d(mat),
+                    Transform::from_xyz(cx, 0.012, cz + sz * 0.62)
+                        .with_rotation(Quat::from_rotation_x(-FRAC_PI_2))
+                        .with_scale(Vec3::new(3.06, 1.48, 1.0)),
+                    if preview_vis {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    },
+                ));
+            }
+        }
+    } else {
+        // Cozy: 3 rows of 3 desks
+        let mut rows_z: Vec<f32> = Vec::new();
+        for d in &spec.desks {
+            if !rows_z.iter().any(|&rz| (rz - d.z).abs() < 0.25) {
+                rows_z.push(d.z);
+            }
+        }
+        for (unit_index, rz) in rows_z.into_iter().enumerate() {
+            let desk_indices: Vec<usize> = spec
+                .desks
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| (d.z - rz).abs() < 0.25)
+                .map(|(i, _)| i)
+                .collect();
+            let preview_vis = desk_indices.iter().any(|&d| d < 6);
+            let col = crate::palette::srgb_hex(TEAM_PALETTE[unit_index % TEAM_PALETTE.len()]);
+            let mat = palette.add_owned_material(
+                materials,
+                StandardMaterial {
+                    base_color: col,
+                    base_color_texture: Some(team_rug_tex.clone()),
+                    alpha_mode: AlphaMode::Blend,
+                    perceptual_roughness: 0.92,
+                    ..default()
+                },
+            );
+            commands.spawn((
+                WorldEntity,
+                TeamAreaRug {
+                    unit_index,
+                    desk_indices,
+                    material: mat.clone(),
+                },
+                Mesh3d(palette.unit_plane.clone()),
+                MeshMaterial3d(mat),
+                Transform::from_xyz(0.0, 0.012, rz - 0.12)
+                    .with_rotation(Quat::from_rotation_x(-FRAC_PI_2))
+                    .with_scale(Vec3::new(5.8, 1.65, 1.0)),
+                if preview_vis {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                },
+            ));
+        }
+    }
+
+    // HR pod name tabs clipped onto Pro/HQ divider rails (`hr.js:118-175`: 0.26 × 0.065 m at y = 1.255)
+    if spec.layout.is_pro() {
+        const PREVIEW_TABS: [&str; 6] = [
+            "Claude Code", "Codex", "Antigravity", "OpenCode", "Dev 5", "Dev 6",
+        ];
+        for (i, d) in spec.desks.iter().enumerate() {
+            let rot = Quat::from_rotation_y(d.ry);
+            let base = Vec3::new(d.x, 0.0, d.z) + rot * Vec3::new(0.42, 1.255, 0.375);
+            let init_label = if i < PREVIEW_TABS.len() {
+                PREVIEW_TABS[i].to_owned()
+            } else {
+                String::new()
+            };
+            let tab_surf = draw_pod_name_tab(
+                if init_label.is_empty() { " " } else { &init_label },
+                fonts,
+            );
+            let tab_mat = palette.textured_lit(images, materials, tab_surf, 0.80);
+            let fwd = rot * Vec3::Z;
+            let vis = if init_label.is_empty() {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+            for side in [-1.0_f32, 1.0] {
+                let face_rot = rot * if side < 0.0 { Quat::from_rotation_y(PI) } else { Quat::IDENTITY };
+                commands.spawn((
+                    WorldEntity,
+                    PodNameTab {
+                        desk_index: i,
+                        material: tab_mat.clone(),
+                        last_label: init_label.clone(),
+                    },
+                    Mesh3d(palette.unit_plane.clone()),
+                    MeshMaterial3d(tab_mat.clone()),
+                    Transform::from_translation(base + fwd * (side * 0.004))
+                        .with_rotation(face_rot)
+                        .with_scale(Vec3::new(0.26, 0.065, 1.0)),
+                    vis,
+                ));
+            }
+        }
     }
 
     let preview_kinds = [
@@ -1358,18 +1513,17 @@ pub fn spawn_desks(
             );
         }
 
-        // Desk lamp on every 3rd desk (`desks.js:113-119`)
+        // Desk lamp on every 3rd desk (`desks.js:113-119`: open double-sided matte cone shade)
         if i % 3 == 2 {
             spawn_cyl(commands, palette, metal.clone(), at(0.6, 0.79, -0.2), 0.17, 0.03);
             spawn_cyl(commands, palette, metal.clone(), at(0.6, 0.96, -0.2), 0.03, 0.34);
-            spawn_cone_rot(
-                commands,
-                palette,
-                metal.clone(),
-                at(0.6, 1.15, -0.2),
-                Vec3::new(0.22, 0.14, 0.22),
-                Quat::IDENTITY,
-            );
+            commands.spawn((
+                WorldEntity,
+                Mesh3d(palette.lamp_shade_mesh.clone()),
+                MeshMaterial3d(lamp_shade_m.clone()),
+                Transform::from_translation(at(0.6, 1.15, -0.2))
+                    .with_scale(Vec3::new(0.305, 0.368, 0.305)),
+            ));
             let bulb_mat = palette.owned_emissive(materials, "#EDE6D6", 0.35);
             let bulb_ent = spawn_sphere(commands, palette, bulb_mat.clone(), at(0.6, 1.09, -0.2), Vec3::splat(0.09));
             commands.entity(bulb_ent).insert(DeskLampBulb { material: bulb_mat });
@@ -1508,6 +1662,14 @@ fn screen_kind_for_material(
         .unwrap_or(ScreenKind::Off)
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct TeamOverlayParams<'w, 's> {
+    pub fonts: Option<ResMut<'w, crate::SharedFontEngine>>,
+    pub images: Option<ResMut<'w, Assets<Image>>>,
+    pub rugs_q: Query<'w, 's, (Entity, &'static TeamAreaRug)>,
+    pub tabs_q: Query<'w, 's, (Entity, &'static mut PodNameTab)>,
+}
+
 /// Live `Update` system driving per-desk busy-only UV scroll & emissive curves (`screens.js:94-99`,
 /// `room-update.js:68-76`), damped slam shake, worker-colored chair/coat/bag sync, and the
 /// curved nap blanket unfold / `1.75 s` 4-stage fold-to-drawer trajectory (`room-update.js:121-145`).
@@ -1533,7 +1695,8 @@ pub fn animate_desks_system(
     >,
     mut vis_q: Query<&mut Visibility>,
     lamp_bulbs_q: Query<&DeskLampBulb>,
-    mut live_by_desk: Local<HashMap<usize, (WorkerAnim, bool, String, usize, usize)>>,
+    mut team_overlays: TeamOverlayParams,
+    mut live_by_desk: Local<HashMap<usize, (WorkerAnim, bool, String, String, usize, usize)>>,
     mut nap_by_desk: Local<HashMap<usize, bool>>,
 ) {
     let dt = time.delta_secs();
@@ -1571,7 +1734,7 @@ pub fn animate_desks_system(
         let seed = session_seed(&lw.session_id, lw.desk_index);
         live_by_desk.insert(
             lw.desk_index,
-            (cw.anim, cw.sitting, lw.agent.clone(), seed, lw.git_dirty),
+            (cw.anim, cw.sitting, lw.agent.clone(), lw.name.clone(), seed, lw.git_dirty),
         );
     }
 
@@ -1589,7 +1752,7 @@ pub fn animate_desks_system(
         };
 
         let (occupied, busy, sleeping, napping, dirty, coat_hex, bag_hex, chair_hex) =
-            if let Some((anim, sitting, agent, seed, dirty)) = live_by_desk.get(&idx) {
+            if let Some((anim, sitting, agent, _name, seed, dirty)) = live_by_desk.get(&idx) {
                 let (coat, bag, chair) = worker_kit_colors(agent, *seed);
                 let sleep = *anim == WorkerAnim::Sleep;
                 let nap = sleep && *sitting;
@@ -1762,6 +1925,55 @@ pub fn animate_desks_system(
         let rate = if napping { 1.5 } else { 4.0 };
         back.angle_x += (goal - back.angle_x) * (dt * rate).min(1.0);
         tf.rotation = Quat::from_rotation_x(back.angle_x);
+    }
+
+    // 4. Dynamic `TeamAreaRug` project carpets & HR `PodNameTab` divider clips (`net/live.js`, `hr.js`)
+    for (ent, rug) in &team_overlays.rugs_q {
+        let active = rug
+            .desk_indices
+            .iter()
+            .any(|d| live_by_desk.contains_key(d) || (has_preview && *d < 6));
+        if let Ok(mut v) = vis_q.get_mut(ent) {
+            let want = if active { Visibility::Inherited } else { Visibility::Hidden };
+            if *v != want {
+                *v = want;
+            }
+        }
+    }
+    for (ent, mut tab) in &mut team_overlays.tabs_q {
+        let label = if let Some((_, _, _, name, _, _)) = live_by_desk.get(&tab.desk_index) {
+            name.as_str()
+        } else if has_preview && tab.desk_index < 6 {
+            const PREVIEW_TABS: [&str; 6] = [
+                "Claude Code", "Codex", "Antigravity", "OpenCode", "Dev 5", "Dev 6",
+            ];
+            PREVIEW_TABS[tab.desk_index]
+        } else {
+            ""
+        };
+        if let Ok(mut v) = vis_q.get_mut(ent) {
+            let want = if label.is_empty() {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+            if *v != want {
+                *v = want;
+            }
+        }
+        if !label.is_empty()
+            && tab.last_label != label
+            && let (Some(sf), Some(mats), Some(imgs)) = (
+                team_overlays.fonts.as_deref_mut(),
+                materials.as_deref_mut(),
+                team_overlays.images.as_deref_mut(),
+            )
+        {
+            let surf = draw_pod_name_tab(label, sf.get_or_init());
+            if WorldPalette::update_material_surface(&tab.material, mats, imgs, surf) {
+                tab.last_label = label.to_owned();
+            }
+        }
     }
 }
 
@@ -2006,5 +2218,46 @@ mod tests {
         }
         assert!(uv_0 > 0.01, "busy desk 0 must advance UV scroll offset (got {uv_0})");
         assert!((uv_1 - 0.137).abs() < 1e-4, "waiting desk 1 must keep initial UV offset (got {uv_1})");
+    }
+
+    #[test]
+    fn pod_divider_matches_306cm_width_and_spawns_team_area_rugs_and_tabs() {
+        let mut app = crate::tests::minimal_3d_test_app(OfficeLayout::Pro);
+        app.update();
+
+        let mut divider_count = 0usize;
+        for tf in app.world_mut().query::<&Transform>().iter(app.world()) {
+            if (tf.translation.y - 0.985).abs() < 0.01
+                && (tf.scale.x - 3.06).abs() < 0.01
+                && (tf.scale.y - 0.42).abs() < 0.01
+            {
+                divider_count += 1;
+            }
+        }
+        let area_rug_count = app
+            .world_mut()
+            .query::<(&TeamAreaRug, &Transform)>()
+            .iter(app.world())
+            .filter(|(_, tf)| (tf.translation.y - 0.012).abs() < 0.001)
+            .count();
+        let pod_tab_count = app
+            .world_mut()
+            .query::<(&PodNameTab, &Transform)>()
+            .iter(app.world())
+            .filter(|(_, tf)| {
+                (tf.translation.y - 1.255).abs() < 0.01
+                    && (tf.scale.x - 0.26).abs() < 0.02
+                    && (tf.scale.y - 0.065).abs() < 0.01
+            })
+            .count();
+        assert_eq!(divider_count, 3, "Pro must have 3 pod dividers at exact 3.06m width");
+        assert!(
+            area_rug_count >= 6,
+            "Pro must spawn dynamic TeamAreaRug carpets at y=0.012 for all 6 half-pods (got {area_rug_count})"
+        );
+        assert!(
+            pod_tab_count >= 12,
+            "Pro must spawn PodNameTab divider clips at y=1.255 (got {pod_tab_count})"
+        );
     }
 }

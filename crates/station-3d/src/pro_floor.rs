@@ -274,7 +274,7 @@ fn spawn_office_chair(
     high_back: bool,
 ) {
     let seat_m = palette.mat(materials, color, 0.5, 0.0);
-    let back_h = if high_back { 0.78 } else { 0.56 };
+    let back_h = if high_back { 0.812 } else { 0.56 };
     let _ = crate::desks::spawn_office_chair_sized(
         commands,
         palette,
