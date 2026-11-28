@@ -1412,66 +1412,100 @@ fn draw_settings_more_tab(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nSto
         state.push_action(UiAction::SetPromptCoach(coach));
     }
 
-    // 3. #st-models (main / sub / split policy)
+    // 3. #st-models (main / sub / split policy aligned to station-core MAIN_MODELS/SUB_MODELS)
     ui.add_space(6.0);
-    section_heading(ui, "Model policy".to_owned());
+    section_heading(ui, i18n.tr("settings.models.title"));
     egui::Frame::NONE
         .fill(CARD)
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(8, 7))
         .stroke(Stroke::new(1.0_f32, LINE))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Main").size(10.5).color(MUTED));
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.model_policy_main)
-                        .desired_width(f32::INFINITY),
-                );
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Sub ").size(10.5).color(MUTED));
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.model_policy_sub)
-                        .desired_width(f32::INFINITY),
-                );
-            });
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut state.model_policy_split, "Split subagent model");
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Save").clicked() {
-                        state.push_action(UiAction::SaveModelPolicy {
-                            main: state.model_policy_main.clone(),
-                            sub: state.model_policy_sub.clone(),
-                            split_enabled: state.model_policy_split,
-                        });
+            let lbl_default = i18n.tr("settings.models.opt.default");
+            let lbl_same = i18n.tr("settings.models.opt.same");
+            let lbl_opus = i18n.tr("settings.models.opt.opus");
+            let lbl_sonnet = i18n.tr("settings.models.opt.sonnet");
+            let lbl_haiku = i18n.tr("settings.models.opt.haiku");
+            let main_opts = [
+                ("", lbl_default.as_str()),
+                ("opus", lbl_opus.as_str()),
+                ("sonnet", lbl_sonnet.as_str()),
+            ];
+            let sub_opts = [
+                ("", lbl_same.as_str()),
+                ("sonnet", lbl_sonnet.as_str()),
+                ("haiku", lbl_haiku.as_str()),
+                ("opus", lbl_opus.as_str()),
+            ];
+            let mut changed = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                ui.label(RichText::new(i18n.tr("settings.models.main")).size(10.5).color(MUTED));
+                for &(val, lbl) in &main_opts {
+                    if ui.selectable_label(state.model_policy_main == val, lbl).clicked() {
+                        state.model_policy_main = val.to_owned();
+                        changed = true;
                     }
-                });
+                }
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                ui.label(RichText::new(i18n.tr("settings.models.sub")).size(10.5).color(MUTED));
+                for &(val, lbl) in &sub_opts {
+                    if ui.selectable_label(state.model_policy_sub == val, lbl).clicked() {
+                        state.model_policy_sub = val.to_owned();
+                        changed = true;
+                    }
+                }
+            });
+            if ui.checkbox(&mut state.model_policy_split, i18n.tr("settings.models.split")).changed() {
+                changed = true;
+            }
+            if changed {
+                state.push_action(UiAction::SaveModelPolicy {
+                    main: state.model_policy_main.clone(),
+                    sub: state.model_policy_sub.clone(),
+                    split_enabled: state.model_policy_split,
+                });
+            }
         });
 
-    // 4. #st-loop (stuck loop guard tries / mins)
+    // 4. #st-loop (stuck loop guard tries / mins aligned to LOOP_N / LOOP_MIN)
     ui.add_space(6.0);
-    section_heading(ui, "Loop guard".to_owned());
+    section_heading(ui, i18n.tr("settings.loop.title"));
     egui::Frame::NONE
         .fill(CARD)
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(8, 7))
         .stroke(Stroke::new(1.0_f32, LINE))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Tries").size(10.5).color(MUTED));
-                ui.add(egui::DragValue::new(&mut state.loop_max_tries).range(2..=30));
-                ui.label(RichText::new("Min").size(10.5).color(MUTED));
-                ui.add(egui::DragValue::new(&mut state.loop_max_mins).range(3..=120));
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Save").clicked() {
-                        state.push_action(UiAction::SaveLoopPolicy {
-                            max_tries: state.loop_max_tries,
-                            max_mins: state.loop_max_mins,
-                        });
+            let mut loop_changed = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                ui.label(RichText::new(i18n.tr("settings.loop.after")).size(10.5).color(MUTED));
+                for &n in &[2u8, 3, 4, 5] {
+                    if ui.selectable_label(state.loop_max_tries == n, n.to_string()).clicked() {
+                        state.loop_max_tries = n;
+                        loop_changed = true;
                     }
-                });
+                }
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                ui.label(RichText::new(i18n.tr("settings.loop.costAfter")).size(10.5).color(MUTED));
+                for &m in &[5u16, 10, 20, 30] {
+                    if ui.selectable_label(state.loop_max_mins == m, format!("{m}m")).clicked() {
+                        state.loop_max_mins = m;
+                        loop_changed = true;
+                    }
+                }
+            });
+            if loop_changed {
+                state.push_action(UiAction::SaveLoopPolicy {
+                    max_tries: state.loop_max_tries,
+                    max_mins: state.loop_max_mins,
+                });
+            }
         });
 
     // 5. #st-macapprove (Desktop approve prompt)
@@ -1728,7 +1762,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plan_pill_uses_real_quota_not_usd_and_settings_defaults_to_medium() {
+    fn plan_pill_uses_real_quota_not_usd_and_settings_defaults_to_high() {
         assert_eq!(compute_tightest_plan_pct(&ProviderQuotas::default()), None);
         let q = ProviderQuotas {
             claude_5h: Some(42),
@@ -1738,7 +1772,7 @@ mod tests {
         assert_eq!(compute_tightest_plan_pct(&q), Some((81, "7d")));
         assert_eq!(
             UiState::default().quality_tier,
-            station_3d::QualityTier::Medium
+            station_3d::QualityTier::High
         );
         let demo = UiState::with_demo_seed(OfficeLayout::Pro, BackdropKind::City, false);
         assert_eq!(
@@ -1925,8 +1959,8 @@ mod tests {
         for heading in [
             "NOTIFY",
             "PROMPT HELPER",
-            "MODEL POLICY",
-            "LOOP GUARD",
+            "MODELS: COORDINATOR AND SUBAGENTS",
+            "STUCK LOOPS",
             "DESKTOP APPROVE",
             "FAREWELL RETENTION",
             "CACHE & BEHAVIOUR",
