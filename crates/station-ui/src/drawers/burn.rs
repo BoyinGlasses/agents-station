@@ -65,11 +65,11 @@ pub fn scale_burn_buckets(per_day: &[BurnDayBucketUi], max_bar_px: f32) -> Vec<S
 fn model_color(name: &str) -> Color32 {
     let low = name.to_ascii_lowercase();
     if low.contains("opus") {
-        Color32::from_rgb(0xEF, 0x8A, 0x5F)
+        Color32::from_rgb(0x5B, 0x8D, 0xEF)
     } else if low.contains("sonnet") {
-        Color32::from_rgb(0x5B, 0x9C, 0xF5)
+        Color32::from_rgb(0xF0, 0x88, 0x3E)
     } else if low.contains("haiku") {
-        Color32::from_rgb(0x3D, 0xC9, 0x7A)
+        Color32::from_rgb(0x3E, 0xCF, 0xA0)
     } else if low.contains("fable") || low.contains("mythos") {
         Color32::from_rgb(0xB8, 0x7F, 0xF5)
     } else {
@@ -325,18 +325,17 @@ pub fn draw_burn_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I18nSto
                 .inner_margin(Margin::symmetric(14, 12)),
         )
         .show(ctx, |ui| {
-            // Range tabs: Today | 7 days | 30 days
+            // Range tabs: Today | 7 days (matching upstream my-office BurnDrawer)
             egui::Frame::NONE
                 .fill(CARD)
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::same(3))
                 .stroke(Stroke::new(1.0_f32, LINE))
                 .show(ui, |ui| {
-                    ui.columns(3, |cols| {
+                    ui.columns(2, |cols| {
                         for (idx, (range, key)) in [
                             (BurnRange::Today, "burn.today"),
                             (BurnRange::Days7, "burn.week"),
-                            (BurnRange::Days30, "station.burn30d"),
                         ]
                         .into_iter()
                         .enumerate()
@@ -406,7 +405,30 @@ pub fn draw_burn_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I18nSto
                         } else {
                             fmt_toks(bd.total_tokens, i18n)
                         };
-                        ui.label(heading_bold(big, 24.0).color(ACCENT_HI));
+                        ui.horizontal(|ui| {
+                            ui.label(heading_bold(big, 24.0).color(ACCENT_HI));
+                            let quotas = crate::shell::topbar::ProviderQuotas::from_accounts(
+                                &state.ai_accounts,
+                            );
+                            if let Some(w7) = quotas.claude_7d.or(quotas.codex_7d) {
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    egui::Frame::NONE
+                                        .fill(CARD_2)
+                                        .corner_radius(CornerRadius::same(99))
+                                        .inner_margin(Margin::symmetric(8, 3))
+                                        .stroke(Stroke::new(1.0_f32, LINE_2))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                heading_bold(
+                                                    format!("{w7}% of weekly plan"),
+                                                    10.0,
+                                                )
+                                                .color(BLUE),
+                                            );
+                                        });
+                                });
+                            }
+                        });
                         let mut parts = vec![
                             i18n.tr_count("burn.sub.req", bd.req as usize),
                             i18n.tr_vars("burn.sub.tok", &[("n", &fmt_toks(bd.total_tokens, i18n))]),
@@ -558,8 +580,9 @@ pub fn draw_burn_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I18nSto
                     ui.add_space(10.0);
                     ui.label(heading_bold(i18n.tr("burn.sessions"), 12.0).color(INK));
                     ui.add_space(4.0);
-                    for (idx, s) in bd.sessions.iter().take(12).enumerate() {
+                    for (idx, s) in bd.sessions.iter().take(6).enumerate() {
                         ui.push_id(("sess", idx), |ui| {
+                            let is_live = state.sessions.iter().any(|ls| ls.id == s.sid);
                             let name = if streamer {
                                 redacted.clone()
                             } else if !s.name.is_empty() {
@@ -586,8 +609,22 @@ pub fn draw_burn_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I18nSto
                             } else {
                                 format!("{models_str} · {req_s}")
                             };
-                            draw_share_row(ui, None, &name, s.share, &val, Some(&sub));
+                            let badge = is_live.then_some(("●", GREEN));
+                            draw_share_row(ui, badge, &name, s.share, &val, Some(&sub));
                         });
+                    }
+                    if bd.sessions.len() > 6 {
+                        let extra = bd.sessions.len() - 6;
+                        let extra_usd: f64 = bd.sessions.iter().skip(6).map(|s| s.usd).sum();
+                        let extra_share: f64 = bd.sessions.iter().skip(6).map(|s| s.share).sum();
+                        draw_share_row(
+                            ui,
+                            None,
+                            &format!("{extra} other sessions"),
+                            extra_share,
+                            &fmt_usd(extra_usd, i18n),
+                            None,
+                        );
                     }
                 }
 
