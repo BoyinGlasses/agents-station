@@ -79,6 +79,7 @@ bevy_egui = "0.34"
 
 [profile.dev]
 debug = 0
+codegen-units = 4
 split-debuginfo = "packed"
 incremental = true
 
@@ -86,6 +87,6 @@ incremental = true
 opt-level = 1
 
 [profile.release]
-lto = "thin"
-codegen-units = 4
+lto = false
+codegen-units = 2
 strip = "symbols"
