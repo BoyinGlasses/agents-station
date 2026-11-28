@@ -2557,14 +2557,14 @@ mod tests {
         let img_count_before = app.world().resource::<Assets<Image>>().len();
         let tv_bytes_before = {
             let img = app.world().resource::<Assets<Image>>().get(&tv_img_h).unwrap();
-            assert_eq!(img.texture_descriptor.size.width, 256);
-            assert_eq!(img.texture_descriptor.size.height, 144);
+            assert_eq!(img.texture_descriptor.size.width, 384);
+            assert_eq!(img.texture_descriptor.size.height, 216);
             img.data.as_ref().unwrap().clone()
         };
         let arc_bytes_before = {
             let img = app.world().resource::<Assets<Image>>().get(&arc_img_h).unwrap();
-            assert_eq!(img.texture_descriptor.size.width, 128);
-            assert_eq!(img.texture_descriptor.size.height, 96);
+            assert_eq!(img.texture_descriptor.size.width, 96);
+            assert_eq!(img.texture_descriptor.size.height, 72);
             img.data.as_ref().unwrap().clone()
         };
         let ambi_color_0 = app.world().get::<PointLight>(ambi_ent).unwrap().color;
