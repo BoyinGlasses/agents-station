@@ -123,7 +123,8 @@ impl I18nStore {
             .iter()
             .find(|(k, _)| *k == "n")
             .or_else(|| vars.iter().find(|(k, _)| *k == "c" || *k == "h"))
-            .and_then(|(_, v)| v.trim().parse::<usize>().ok());
+            .and_then(|(_, v)| v.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite());
         let raw = self
             .lookup_value(key)
             .and_then(|v| resolve_template(v, count, &self.lang))
@@ -135,9 +136,46 @@ impl I18nStore {
         let n_str = count.to_string();
         let raw = self
             .lookup_value(key)
-            .and_then(|v| resolve_template(v, Some(count), &self.lang))
+            .and_then(|v| resolve_template(v, Some(count as f64), &self.lang))
             .unwrap_or(key);
         self.fill_template(raw, &[("n", n_str.as_str())])
+    }
+
+    /// Locale-aware number formatting matching JS `Intl.NumberFormat` across `en`, `vi`, `th`.
+    pub fn fmt_num(&self, val: f64, digits: usize) -> String {
+        if !val.is_finite() {
+            return "0".to_owned();
+        }
+        let neg = val < 0.0;
+        let abs = val.abs();
+        let raw = format!("{abs:.digits$}");
+        let (int_part, frac_part) = match raw.split_once('.') {
+            Some((i, f)) => (i, Some(f)),
+            None => (raw.as_str(), None),
+        };
+        let (group_sep, dec_sep) = if self.lang == "vi" {
+            ('.', ',')
+        } else {
+            (',', '.')
+        };
+        let mut grouped = String::with_capacity(int_part.len() + int_part.len() / 3 + 2);
+        if neg {
+            grouped.push('-');
+        }
+        for (idx, ch) in int_part.chars().enumerate() {
+            let rem = int_part.len() - idx;
+            if idx > 0 && rem % 3 == 0 {
+                grouped.push(group_sep);
+            }
+            grouped.push(ch);
+        }
+        if let Some(frac) = frac_part
+            && !frac.is_empty()
+        {
+            grouped.push(dec_sep);
+            grouped.push_str(frac);
+        }
+        grouped
     }
 
     pub fn tr_pick(&self, key: &str, seed: usize) -> String {
@@ -213,7 +251,7 @@ fn lookup_value_in<'a>(root: Option<&'a Value>, key: &str) -> Option<&'a Value> 
     Some(cur)
 }
 
-fn resolve_template<'a>(val: &'a Value, count: Option<usize>, lang: &str) -> Option<&'a str> {
+fn resolve_template<'a>(val: &'a Value, count: Option<f64>, lang: &str) -> Option<&'a str> {
     match val {
         Value::String(s) => Some(s.as_str()),
         Value::Object(map) => {
@@ -222,7 +260,8 @@ fn resolve_template<'a>(val: &'a Value, count: Option<usize>, lang: &str) -> Opt
                     .or_else(|| map.get("one"))
                     .and_then(Value::as_str)
             } else {
-                let preferred = if count == Some(1) { "one" } else { "other" };
+                let is_one = count.is_some_and(|n| (n - 1.0).abs() < 1e-9);
+                let preferred = if is_one { "one" } else { "other" };
                 map.get(preferred)
                     .or_else(|| map.get("other"))
                     .or_else(|| map.get("one"))
@@ -414,5 +453,75 @@ mod tests {
         // Unknown placeholders remain verbatim.
         let partial = store.tr_vars("drawer.tokens", &[("used", "10k")]);
         assert_eq!(partial, "10k / {max} tokens · {model}");
+    }
+
+    #[test]
+    fn float_plurals_and_all_ui_keys_exist_across_en_vi_th() {
+        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut store = I18nStore::load_from_assets(&assets, "en");
+
+        // Float-safe plural selection: "1.0" -> one, "0.5" / "2.5" -> other.
+        assert_eq!(store.tr_vars("time.day", &[("n", "1.0")]), "1.0 day");
+        assert_eq!(store.tr_vars("time.day", &[("n", "0.5")]), "0.5 days");
+        assert_eq!(store.tr_vars("time.day", &[("n", "2.5")]), "2.5 days");
+
+        // Locale-aware number formatting.
+        assert_eq!(store.fmt_num(1234.5, 1), "1,234.5");
+        store.set_lang("vi");
+        assert_eq!(store.fmt_num(1234.5, 1), "1.234,5");
+        store.set_lang("th");
+        assert_eq!(store.fmt_num(1234.5, 1), "1,234.5");
+        store.set_lang("en");
+
+        // Zero missing keys across en -> vi and en -> th.
+        assert!(
+            store.missing_keys_compared_to("en", "vi").is_empty(),
+            "vi missing keys: {:?}",
+            store.missing_keys_compared_to("en", "vi")
+        );
+        assert!(
+            store.missing_keys_compared_to("en", "th").is_empty(),
+            "th missing keys: {:?}",
+            store.missing_keys_compared_to("en", "th")
+        );
+
+        // Localized whereabouts & photostrip keys resolve cleanly in en/vi/th.
+        let station_keys = [
+            "station.photostripTag",
+            "station.whereabouts.lunch",
+            "station.whereabouts.pantry",
+            "station.whereabouts.street",
+            "station.whereabouts.nhau",
+            "station.whereabouts.atm",
+            "station.whereabouts.photobooth",
+            "station.whereabouts.pickleball",
+            "station.whereabouts.evSwap",
+            "station.whereabouts.billiards",
+            "station.whereabouts.foosball",
+            "station.whereabouts.karaoke",
+            "station.whereabouts.arcade",
+            "station.whereabouts.meeting",
+            "station.whereabouts.chore",
+        ];
+        for lang in ["en", "vi", "th"] {
+            store.set_lang(lang);
+            for k in station_keys {
+                let v = store.tr(k);
+                assert!(
+                    !v.is_empty() && v != k,
+                    "lang={lang} missing station key '{k}'"
+                );
+            }
+        }
+
+        // Dead JS/TS locale files must not exist under assets/i18n.
+        assert!(
+            !assets.join("i18n/locales").exists(),
+            "stale assets/i18n/locales directory must be removed"
+        );
+        assert!(
+            assets.join("brands/ministop.svg").exists(),
+            "ministop.svg brand logo must exist"
+        );
     }
 }
