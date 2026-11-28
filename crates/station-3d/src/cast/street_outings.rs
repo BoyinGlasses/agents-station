@@ -67,6 +67,7 @@ pub struct StreetOutingsState {
     pub evswap_active: bool,
     pub evswap_day: Option<u32>,
     pub evswap_completed: u32,
+    pub last_evswap_sfx: Option<crate::audio::SfxKind>,
 }
 
 fn is_street_routine(kind: RoutineKind) -> bool {
@@ -413,13 +414,17 @@ pub fn step_street_outings_system(
                     if routine.stage == 0 {
                         routine.stage = 1;
                         routine.dwell_secs = 4.0;
-                        if state.outing_shop == Some(OutingShopKind::Mixue)
-                            && let Some(eng) = sfx.as_deref_mut()
-                        {
-                            eng.play_sfx(crate::audio::SfxKind::Mixue);
+                        // Cabinet unlock beep (`evswap.js` — never Mixue!)
+                        state.last_evswap_sfx = Some(crate::audio::SfxKind::Beep);
+                        if let Some(eng) = sfx.as_deref_mut() {
+                            eng.play_sfx(crate::audio::SfxKind::Beep);
                         }
                     } else {
                         state.evswap_completed += 1;
+                        state.last_evswap_sfx = Some(crate::audio::SfxKind::Coin);
+                        if let Some(eng) = sfx.as_deref_mut() {
+                            eng.play_sfx(crate::audio::SfxKind::Coin);
+                        }
                         send_home(
                             nav,
                             live,
@@ -456,6 +461,9 @@ pub fn step_street_outings_system(
             state.nhau_toast_timer = 0.0;
             state.nhau_toasts += 1;
             state.nhau_last_chant = NHAU_CHEERS_LINE;
+            if let Some(eng) = sfx.as_deref_mut() {
+                eng.play_sfx(crate::audio::SfxKind::Clink);
+            }
         }
         if nhau_done {
             if state.nhau_toasts == 0 {
@@ -496,6 +504,9 @@ pub fn step_street_outings_system(
         if state.pickle_point_timer >= 1.5 {
             state.pickle_point_timer = 0.0;
             state.pickle_rally_points += 1;
+            if let Some(eng) = sfx.as_deref_mut() {
+                eng.play_sfx(crate::audio::SfxKind::Pock);
+            }
         }
     }
 
@@ -772,6 +783,10 @@ pub fn step_street_outings_system(
     } else if events.city_street_available && clock.sim_secs >= state.next_auto_outing_secs {
         if clock.is_workday && events.ambient_temp_c >= 32.0 && (750..1050).contains(&m) {
             Some((OutingShopKind::Mixue, false))
+        } else if (840..1200).contains(&m) && clock.day_index % 3 == 0 {
+            Some((OutingShopKind::Ministop, false))
+        } else if (600..720).contains(&m) && clock.day_index % 4 == 1 {
+            Some((OutingShopKind::LongChau, false))
         } else if m >= 1320 || m < 120 {
             Some((OutingShopKind::CircleK, false))
         } else {
@@ -1337,5 +1352,62 @@ mod tests {
         assert_eq!(world.resource::<Assets<Mesh>>().len(), 0);
         assert_eq!(world.resource::<Assets<StandardMaterial>>().len(), 0);
         assert_eq!(world.resource::<Assets<Image>>().len(), 0);
+    }
+
+    #[test]
+    fn ev_swap_plays_beep_not_mixue_and_outings_support_ministop() {
+        let mut world = build_pro_world(3);
+        let mut sched = Schedule::default();
+        sched.add_systems(
+            (
+                begin_cast_tick_system,
+                step_street_outings_system,
+                step_nav_walkers_system,
+            )
+                .chain(),
+        );
+
+        // Even if a prior outing visited Mixue, EvSwap MUST play Beep/Coin (never Mixue jingle!)
+        world.resource_mut::<StreetOutingsState>().outing_shop = Some(OutingShopKind::Mixue);
+        world.resource_mut::<CastEvents>().force_evswap = true;
+        tick(&mut world, &mut sched, 1, 50);
+        assert!(world.resource::<StreetOutingsState>().evswap_active);
+
+        // Advance until EvSwap reaches cabinet and unlocks locker (stage 0 -> 1)
+        let mut saw_beep = false;
+        let mut saw_coin = false;
+        for _ in 0..220 {
+            tick(&mut world, &mut sched, 1, 100);
+            let sfx = world.resource::<StreetOutingsState>().last_evswap_sfx;
+            assert_ne!(
+                sfx,
+                Some(crate::audio::SfxKind::Mixue),
+                "EvSwap must NEVER play Mixue jingle"
+            );
+            if sfx == Some(crate::audio::SfxKind::Beep) {
+                saw_beep = true;
+            }
+            if sfx == Some(crate::audio::SfxKind::Coin) {
+                saw_coin = true;
+                break;
+            }
+        }
+        assert!(saw_beep, "EvSwap locker unlock must trigger SfxKind::Beep");
+        assert!(saw_coin, "EvSwap completion must trigger SfxKind::Coin");
+
+        // Forced Ministop outing dispatches worker with PropKind::Chicken
+        world.resource_mut::<CastEvents>().force_outing = Some(OutingShopKind::Ministop);
+        tick(&mut world, &mut sched, 1, 50);
+        assert_eq!(
+            world.resource::<StreetOutingsState>().outing_shop,
+            Some(OutingShopKind::Ministop)
+        );
+        let has_chicken = world
+            .query::<(&ActiveRoutine, Option<&ActivePropEntity>)>()
+            .iter(&world)
+            .any(|(r, p)| {
+                r.kind == RoutineKind::Outings && p.map(|x| x.kind) == Some(PropKind::Chicken)
+            });
+        assert!(has_chicken, "Ministop outing must hold PropKind::Chicken");
     }
 }
