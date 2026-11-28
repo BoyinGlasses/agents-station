@@ -79,6 +79,8 @@ pub struct CoffeeMachine {
     pub brewing_now: bool,
     pub steam_mats: [Option<Handle<CupSteamMaterial>>; 2],
     pub steam_ents: [Entity; 2],
+    pub puff_origin: Vec3,
+    pub puff_ents: [Entity; 9],
 }
 
 #[derive(Component, Debug, Clone, Copy)]
@@ -745,6 +747,21 @@ pub fn spawn_furniture(
                 Visibility::Hidden,
             ))
             .id();
+        let puff_mat = palette.mat_blend(materials, "#FFF9F0", 0.36, true);
+        let mut puff_ents = [Entity::PLACEHOLDER; 9];
+        for (k, slot) in puff_ents.iter_mut().enumerate() {
+            let phase = k as f32 / 9.0;
+            *slot = commands
+                .spawn((
+                    WorldEntity,
+                    Mesh3d(palette.unit_sphere.clone()),
+                    MeshMaterial3d(puff_mat.clone()),
+                    Transform::from_translation(steam_pos + Vec3::new(0.0, phase * 0.45, 0.0))
+                        .with_scale(Vec3::splat(0.12)),
+                    Visibility::Hidden,
+                ))
+                .id();
+        }
         commands.entity(espresso_ent).insert((
             InteractiveProp::new("coffee", "coffee", "Coffee Machine"),
             CoffeeMachine {
@@ -753,6 +770,8 @@ pub fn spawn_furniture(
                 brewing_now: false,
                 steam_mats: [None, None],
                 steam_ents: [s0, s1],
+                puff_origin: steam_pos,
+                puff_ents,
             },
         ));
         for (k, col) in ["#FFFFFF", "#FFE787", "#BFDDF7"].iter().enumerate() {
@@ -1484,6 +1503,28 @@ pub fn animate_furniture_system(
                     } else {
                         Visibility::Hidden
                     };
+                }
+            }
+            for &pent in &cm.puff_ents {
+                if let Ok(mut vis) = q.vis_q.get_mut(pent) {
+                    *vis = if brewing {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    };
+                }
+            }
+        }
+        if brewing {
+            let mut puff_tfs = q.tfs.p5();
+            for (k, &pent) in cm.puff_ents.iter().enumerate() {
+                if let Ok(mut tf) = puff_tfs.get_mut(pent) {
+                    let u = ((t * 0.65 + k as f32 / 9.0).fract()).clamp(0.0, 1.0);
+                    let ang = t * 1.9 + k as f32 * 0.85;
+                    tf.translation = cm.puff_origin
+                        + Vec3::new(ang.cos() * 0.06 * u, u * 0.68, ang.sin() * 0.06 * u);
+                    let r = 0.12 * (0.55 + u * 0.85) * (1.0 - u * 0.45);
+                    tf.scale = Vec3::splat(r.max(0.02));
                 }
             }
         }

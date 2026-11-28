@@ -424,18 +424,14 @@ fn spawn_single_hollow_oven(
             ))
             .id();
 
-        // Crossed steam planes driven by CupSteamMaterial above the oven (`microwave.js:68-77`)
+        // Crossed steam planes + 6 rising olive-green (#80965C) smell wisps above the oven (`microwave.js:68-77`)
+        let smell_mat = palette.mat_blend(materials, "#80965C", 0.42, true);
         for (j, rot_y) in [0.0_f32, FRAC_PI_2].into_iter().enumerate() {
             let bx = (CAV_X0 + CAV_X1) * 0.5;
             let base_pos = Vec3::new(bx, H + 0.14, 0.0);
             steam_ents[j] = g
                 .spawn((
                     WorldEntity,
-                    MicrowaveSmellWisp {
-                        oven_index: index,
-                        phase: j as f32 * FRAC_PI_2,
-                        base_pos,
-                    },
                     Mesh3d(palette.unit_plane.clone()),
                     MeshMaterial3d(wisp_mat.clone()),
                     Transform::from_translation(base_pos)
@@ -444,6 +440,25 @@ fn spawn_single_hollow_oven(
                     Visibility::Hidden,
                 ))
                 .id();
+        }
+        for k in 0..6 {
+            let bx = (CAV_X0 + CAV_X1) * 0.5 + ((k % 3) as f32 - 1.0) * 0.07;
+            let bz = if k < 3 { -0.04 } else { 0.04 };
+            let base_pos = Vec3::new(bx, H + 0.08, bz);
+            g.spawn((
+                WorldEntity,
+                MicrowaveSmellWisp {
+                    oven_index: index,
+                    phase: k as f32 / 6.0,
+                    base_pos,
+                },
+                Mesh3d(palette.unit_plane.clone()),
+                MeshMaterial3d(smell_mat.clone()),
+                Transform::from_translation(base_pos)
+                    .with_rotation(Quat::from_rotation_y((k as f32) * 0.52))
+                    .with_scale(Vec3::new(0.09, 0.18, 1.0)),
+                Visibility::Hidden,
+            ));
         }
     });
 
@@ -882,6 +897,15 @@ pub fn animate_microwaves_system(
         }
 
         // Update shader-driven CupSteamMaterial planes above oven
+        for &sent in &o.steam_ents {
+            if let Ok(mut vis) = vis_q.get_mut(sent) {
+                *vis = if o.smell > 0.02 {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+            }
+        }
         if o.smell > 0.02
             && let Some(smats) = aux.steam_mats.as_deref_mut()
         {
@@ -937,6 +961,10 @@ pub fn animate_microwaves_system(
             continue;
         }
         *vis = Visibility::Inherited;
-        let _ = (&mut tf, wisp.base_pos);
+        let u = (t * 0.42 + wisp.phase).fract();
+        let sway = (u * std::f32::consts::TAU + wisp.phase * 6.0).sin() * 0.05;
+        tf.translation = wisp.base_pos + Vec3::new(sway, u * 0.55, sway * 0.5);
+        let fade = (u * std::f32::consts::PI).sin() * smell.clamp(0.2, 1.0);
+        tf.scale = Vec3::new(0.09 * (0.7 + u * 0.6), 0.18 * (0.6 + fade * 0.7), 1.0);
     }
 }
