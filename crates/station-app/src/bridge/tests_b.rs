@@ -1991,7 +1991,7 @@ fn place_card_builders_cover_window_door_printer_and_wc_distinctly() {
 #[test]
 fn quality_tier_timeline_fetch_and_replay_seek_wire_cleanly() {
     let mut ui = UiState::default();
-    assert_eq!(ui.quality_tier, station_3d::QualityTier::Medium);
+    assert_eq!(ui.quality_tier, station_3d::QualityTier::High);
 
     let result = station_core::shared::timeline::TimelineResult {
         from: 1_700_000_000_000,

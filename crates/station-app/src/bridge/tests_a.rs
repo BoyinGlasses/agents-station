@@ -1631,6 +1631,112 @@ pub(super) fn all_remaining_ui_actions_execute_real_behavior_with_zero_noop_stub
 }
 
 #[test]
+pub(super) fn settings_policies_todos_sparklines_quick_and_replay_rec_wire_end_to_end() {
+    let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().to_path_buf();
+    let claude_dir = tmp.path().join("claude-cfg");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    let srv_state = Arc::new(
+        AppState::new_with_claude_dir(data_dir.clone(), claude_dir.clone(), None).unwrap(),
+    );
+    {
+        let mut office = srv_state.office.lock().unwrap();
+        office.ingest_raw_event(json!({
+            "session_id": "s-todo-1",
+            "hook_event_name": "SessionStart",
+            "cwd": tmp.path().to_string_lossy(),
+        }));
+        if let Some(sess) = office.sessions.get_mut("s-todo-1") {
+            sess.todos = vec![station_core::store::transcripts::TodoItem {
+                content: "Wire per-session todos".to_owned(),
+                status: "in_progress".to_owned(),
+            }];
+        }
+    }
+
+    let mut ui = UiState::new_live(
+        station_3d::OfficeLayout::Pro,
+        station_3d::BackdropKind::City,
+        false,
+    );
+    // 1. Live sync populates per-session todos and live hardware RAM/Swap sparklines
+    sync_office_core_to_ui(&srv_state, &Default::default(), &mut ui);
+    assert_eq!(
+        ui.session_todo_lists
+            .get("s-todo-1")
+            .and_then(|v| v.first())
+            .map(|t| t.text.as_str()),
+        Some("Wire per-session todos")
+    );
+    sync_in_process_telemetry(&srv_state, &mut ui, true, None);
+    assert!(!ui.mac_ram_history.is_empty(), "sync_in_process_telemetry must populate RAM sparkline");
+    assert!(!ui.mac_swap_history.is_empty(), "sync_in_process_telemetry must populate Swap sparkline");
+
+    // 2. Wire real bridge actions for Settings More, QuickCmds & Replay Record
+    let bridge = LiveServerBridge::from_existing_state_for_tests(
+        data_dir.clone(),
+        assets_dir.clone(),
+        Arc::clone(&srv_state),
+    );
+    let mut app = App::new();
+    app.insert_resource(ClearColor::default())
+        .insert_resource(ui)
+        .insert_resource(I18nStore::load_from_assets(&assets_dir, "en"))
+        .insert_resource(bridge)
+        .add_event::<AppExit>()
+        .add_systems(Update, process_ui_actions);
+
+    {
+        let mut ui = app.world_mut().resource_mut::<UiState>();
+        ui.push_action(UiAction::SaveModelPolicy {
+            main: "opus".to_owned(),
+            sub: "haiku".to_owned(),
+            split_enabled: true,
+        });
+        ui.push_action(UiAction::SaveLoopPolicy {
+            max_tries: 4,
+            max_mins: 20,
+        });
+        ui.push_action(UiAction::SetMacApprove(false));
+        ui.push_action(UiAction::SetFarewellDays(60));
+        ui.push_action(UiAction::SetCacheAlert(true));
+        ui.push_action(UiAction::SaveQuickCmds(vec![station_ui::state::QuickCmd {
+            label: "/audit".to_owned(),
+            text: "Run full audit".to_owned(),
+        }]));
+        ui.push_action(UiAction::ToggleReplayRecord);
+    }
+    app.update();
+
+    let set_txt = std::fs::read_to_string(claude_dir.join("settings.json")).unwrap();
+    let set_json: Value = serde_json::from_str(&set_txt).unwrap();
+    let mv = station_core::state::models::models_of(&set_json);
+    assert_eq!(mv.main, "opus");
+    assert_eq!(mv.sub, "haiku");
+    let md_txt = std::fs::read_to_string(claude_dir.join("CLAUDE.md")).unwrap();
+    assert!(station_core::state::models::has_split(&md_txt));
+
+    let lc = srv_state.office.lock().unwrap().loops.config();
+    assert_eq!((lc.n, lc.min), (4, 20));
+
+    let prefs = station_core::prefs::PrefsStore::load(&data_dir);
+    assert_eq!(prefs.get("cacheNudge"), Some(&json!(true)));
+    assert_eq!(prefs.get("macApprove"), Some(&json!(false)));
+    assert_eq!(prefs.get("farewellDays"), Some(&json!(60)));
+
+    let quick_raw = std::fs::read_to_string(data_dir.join("quick.json")).unwrap();
+    assert!(quick_raw.contains("/audit") && quick_raw.contains("Run full audit"));
+
+    let replay_files = std::fs::read_dir(data_dir.join("shots"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("replay-"))
+        .count();
+    assert!(replay_files >= 1, "ToggleReplayRecord must emit real replay capture file");
+}
+
+#[test]
 pub(super) fn send_prompt_routes_busy_to_steer_and_idle_to_tasks_without_double_execution() {
     let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
 
