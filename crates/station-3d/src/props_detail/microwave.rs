@@ -184,11 +184,9 @@ fn spawn_lunchbox_with_lid(
             ));
             c.spawn((
                 WorldEntity,
-                Mesh3d(palette.unit_torus.clone()),
+                Mesh3d(palette.bag_handle_mesh.clone()),
                 MeshMaterial3d(handle),
-                Transform::from_xyz(0.0, 0.105, 0.0)
-                    .with_rotation(Quat::from_rotation_x(FRAC_PI_2))
-                    .with_scale(Vec3::new(0.075, 0.028, 0.068)),
+                Transform::from_xyz(0.0, 0.10, 0.0).with_scale(Vec3::splat(0.75)),
             ));
             lid_ent = c
                 .spawn((
