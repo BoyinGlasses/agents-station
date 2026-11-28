@@ -5,12 +5,12 @@ use crate::state::{
     normalize_status, try_arm_or_confirm_perm,
 };
 use crate::theme::{
-    ACCENT, ACCENT_HI, AMBER, BLUE, CARD, CARD_2, CARD_3, FAINT, GREEN, INK, LINE, LINE_2, MUTED,
-    RED, SIDE, heading_bold,
+    ACCENT, AMBER, BLUE, CARD, CARD_2, CARD_3, FAINT, GREEN, INK, LINE, LINE_2, MUTED, RED, SIDE,
+    heading_bold,
 };
 use bevy_egui::egui::{
     self, Align, Color32, CornerRadius, FontFamily, FontId, Key, Margin, Rect, RichText, Sense,
-    Shape, Stroke, StrokeKind, pos2, vec2,
+    Shape, Stroke, pos2, vec2,
 };
 
 const AMBER_SOFT: Color32 = Color32::from_rgba_premultiplied(0x2E, 0x22, 0x0D, 34);
@@ -275,9 +275,24 @@ fn clip_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// Renders the 2D Lite board inside the central stage column (between `SessionRail` and
-/// `ActivityPanel`), matching `my-station/src/office/ui/lite.js` and `my-station-latest-check.png`.
+fn folder_tail(dir: &str) -> &str {
+    dir.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(dir)
+}
+
+/// Renders the 2D Lite board inside the central stage column (between `TopBar` and `ActivityPanel`),
+/// matching `my-station/src/office/ui/lite.js` and `oracle-lite-2d-vi.png`.
 pub fn render_lite_stage_center(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
+    let _ = render_lite_stage_center_with_row_heights(ui, state, i18n);
+}
+
+pub fn render_lite_stage_center_with_row_heights(
+    ui: &mut egui::Ui,
+    state: &mut UiState,
+    i18n: &I18nStore,
+) -> Vec<f32> {
     let sessions_snapshot = state.sessions.clone();
     let perms_snapshot = state.pending_perms.clone();
 
@@ -301,71 +316,74 @@ pub fn render_lite_stage_center(ui: &mut egui::Ui, state: &mut UiState, i18n: &I
     );
     let ordered_ids = ordered_session_ids(&grouped);
 
-    // Sticky top header: title + filter tabs + search input (`/` focuses, `Esc` clears/blurs).
-    let mut search_focused = false;
-    ui.horizontal(|ui| {
-        ui.label(heading_bold(i18n.tr("lite.title"), 15.0));
-        ui.add_space(6.0);
-        draw_filter_tabs(ui, state, i18n, counts);
-    });
-    ui.add_space(6.0);
+    // 2-row header matching oracle-lite-2d-vi.png:
+    // Row 1: bold page title (`Phiên Claude` / `Sessions`).
+    ui.label(heading_bold(i18n.tr("lite.title"), 17.0));
+    ui.add_space(8.0);
 
-    // Search input row
-    egui::Frame::NONE
-        .fill(SIDE)
-        .corner_radius(CornerRadius::same(9))
-        .inner_margin(Margin::symmetric(10, 6))
-        .stroke(Stroke::new(1.0_f32, LINE_2))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                let (ic_r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                icons::paint_icon(ui.painter(), ic_r, IconKind::Search, FAINT);
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut state.lite_search)
-                        .id(egui::Id::new("lite_stage_search_input"))
-                        .frame(false)
-                        .desired_width(f32::INFINITY)
-                        .font(FontId::new(12.0, FontFamily::Proportional))
-                        .hint_text(RichText::new(i18n.tr("lite.search")).color(FAINT)),
-                );
-                if state.lite_focus_search_req {
-                    state.lite_focus_search_req = false;
-                    resp.request_focus();
-                }
-                if (resp.has_focus() || resp.lost_focus())
-                    && ui.input(|i| i.key_pressed(Key::Escape))
-                {
-                    state.lite_search.clear();
-                    resp.surrender_focus();
-                }
-                search_focused = resp.has_focus() || resp.lost_focus();
-            });
+    // Row 2: `.v2-tabs` on the left, `320px` search input on the right (`/` focuses, `Esc` clears).
+    let mut search_focused = false;
+    let row2_w = ui.available_width();
+    let search_w = 320.0_f32.min((row2_w * 0.44).max(160.0));
+    ui.horizontal(|ui| {
+        draw_filter_tabs(ui, state, i18n, counts);
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            egui::Frame::NONE
+                .fill(SIDE)
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::symmetric(10, 5))
+                .stroke(Stroke::new(1.0_f32, LINE_2))
+                .show(ui, |ui| {
+                    ui.set_width((search_w - 20.0).max(120.0));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        let (ic_r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        icons::paint_icon(ui.painter(), ic_r, IconKind::Search, FAINT);
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut state.lite_search)
+                                .id(egui::Id::new("lite_stage_search_input"))
+                                .frame(false)
+                                .desired_width(f32::INFINITY)
+                                .font(FontId::new(12.0, FontFamily::Proportional))
+                                .hint_text(RichText::new(i18n.tr("lite.search")).color(FAINT)),
+                        );
+                        if state.lite_focus_search_req {
+                            state.lite_focus_search_req = false;
+                            resp.request_focus();
+                        }
+                        if (resp.has_focus() || resp.lost_focus())
+                            && ui.input(|i| i.key_pressed(Key::Escape))
+                        {
+                            state.lite_search.clear();
+                            resp.surrender_focus();
+                        }
+                        search_focused = resp.has_focus() || resp.lost_focus();
+                    });
+                });
         });
+    });
 
     // Keyboard shortcuts strictly gated against active text input focus.
     handle_lite_keyboard(ui.ctx(), state, &ordered_ids, search_focused);
 
-    ui.add_space(8.0);
+    ui.add_space(10.0);
 
-    // Scrollable grouped cards
+    let mut row_heights = Vec::new();
+
+    // Scrollable unified `.v2-perms` stack + grouped `.v2-rows` tables
     egui::ScrollArea::vertical()
         .id_salt("station_lite_stage_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            // Render rich non-simple cards (ask/plan/denied/stuck/ci) in static flow so they never
-            // float over the 2D header tabs, followed by any orphaned simple permission cards.
+            // Unified top `.v2-perms` stack: rich cards (ask/plan/denied/stuck/ci) + simple perms.
             crate::shell::stage_overlays::draw_rich_perm_cards_inline(ui, state, i18n);
-            let orphan_perms: Vec<&PendingPermCard> = perms_snapshot
+            let simple_perms: Vec<&PendingPermCard> = perms_snapshot
                 .iter()
-                .filter(|p| {
-                    !crate::shell::stage_overlays::is_rich_perm_kind(&p.kind)
-                        && !sessions_snapshot.iter().any(|s| s.id == p.session_id)
-                })
+                .filter(|p| !crate::shell::stage_overlays::is_rich_perm_kind(&p.kind))
                 .collect();
-            for perm in orphan_perms {
-                draw_orphan_perm_card(ui, perm, state, i18n);
-                ui.add_space(8.0);
+            for perm in simple_perms {
+                draw_v2_perm_card(ui, perm, state, i18n);
+                ui.add_space(7.0);
             }
 
             if grouped.total() == 0 {
@@ -394,17 +412,44 @@ pub fn render_lite_stage_center(ui: &mut egui::Ui, state: &mut UiState, i18n: &I
                 ui.label(heading_bold(heading, 10.5).color(heading_col));
                 ui.add_space(5.0);
 
-                for sess in rows {
-                    let matching_perm = perms_snapshot.iter().find(|p| {
-                        p.session_id == sess.id
-                            && !crate::shell::stage_overlays::is_rich_perm_kind(&p.kind)
+                // Single shared `.v2-rows` rounded card container with 1px row dividers.
+                egui::Frame::NONE
+                    .fill(CARD)
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::ZERO)
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if sec_key == "wait" {
+                            Color32::from_rgba_unmultiplied(0xF2, 0xB5, 0x44, 110)
+                        } else {
+                            LINE_2
+                        },
+                    ))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for (idx, sess) in rows.iter().enumerate() {
+                            if idx > 0 {
+                                let sep_y = ui.cursor().top();
+                                let r = ui.available_rect_before_wrap();
+                                ui.painter().line_segment(
+                                    [pos2(r.left() + 12.0, sep_y), pos2(r.right() - 12.0, sep_y)],
+                                    Stroke::new(1.0_f32, LINE),
+                                );
+                            }
+                            let h = draw_lite_table_row(ui, sess, sec_key, state, i18n);
+                            row_heights.push(h);
+
+                            if !sess.subagents.is_empty() && sec_key != "rest" {
+                                draw_v2_subagent_rows(ui, sess, state.streamer_mode);
+                            }
+                        }
                     });
-                    draw_lite_session_card(ui, sess, sec_key, matching_perm, state, i18n);
-                    ui.add_space(7.0);
-                }
-                ui.add_space(6.0);
+                ui.add_space(12.0);
             }
         });
+
+    row_heights
 }
 
 fn draw_filter_tabs(
@@ -458,7 +503,7 @@ fn draw_filter_tabs(
         });
 }
 
-fn draw_orphan_perm_card(
+fn draw_v2_perm_card(
     ui: &mut egui::Ui,
     perm: &PendingPermCard,
     state: &mut UiState,
@@ -490,25 +535,18 @@ fn draw_orphan_perm_card(
         });
 }
 
-fn draw_lite_session_card(
+/// Renders one compact 1-line 7-column `.v2-row` (`<= 52px` tall) inside a shared `.v2-rows` group card.
+fn draw_lite_table_row(
     ui: &mut egui::Ui,
     sess: &SessionCard,
     group_status: &str,
-    perm: Option<&PendingPermCard>,
     state: &mut UiState,
     i18n: &I18nStore,
-) {
+) -> f32 {
     let selected = state.selected_session.as_deref() == Some(sess.id.as_str());
     let is_wait = group_status == "wait";
     let is_work = group_status == "work";
 
-    let stripe_col = if is_wait {
-        AMBER
-    } else if is_work {
-        GREEN
-    } else {
-        agent_accent(&sess.agent)
-    };
     let dot_col = if is_wait {
         AMBER
     } else if is_work {
@@ -516,201 +554,215 @@ fn draw_lite_session_card(
     } else {
         FAINT
     };
-    let border_col = if selected {
-        ACCENT
-    } else if is_wait {
-        Color32::from_rgba_unmultiplied(0xF2, 0xB5, 0x44, 110)
+    let row_fill = if selected {
+        Color32::from_rgba_unmultiplied(0xEF, 0x8A, 0x5F, 22)
     } else {
-        LINE_2
+        Color32::TRANSPARENT
     };
 
-    let mut card_hovered = false;
-    let mut card_clicked = false;
+    let mut todo_clicked = false;
+    let todo_pop_id = ui.make_persistent_id(("v2_todo_pop", &sess.id));
 
-    let card = egui::Frame::NONE
-        .fill(CARD)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin {
-            left: 14,
-            right: 12,
-            top: 9,
-            bottom: 9,
-        })
-        .stroke(Stroke::new(if selected { 1.4_f32 } else { 1.0_f32 }, border_col))
+    let row_frame = egui::Frame::NONE
+        .fill(row_fill)
+        .inner_margin(Margin::symmetric(12, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let avail_w = ui.available_width().max(320.0);
+            let col_main_w = (avail_w * 0.27).clamp(128.0, 224.0);
+            let col_doing_w = (avail_w - col_main_w - 235.0).max(80.0);
 
-            // Non-interactive header/meta/doing/prompt region owns card click sense so inline
-            // Approve/Deny buttons below are NEVER intercepted by reverse hit-testing.
-            let body = egui::Frame::NONE.show(ui, |ui| {
-                ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
 
-                // 7-column tabular strip: dot | main | doing | todo | ctx | time | cost
-                let avail_w = ui.available_width().max(320.0);
-                let col_main_w = (avail_w * 0.28).clamp(130.0, 240.0);
-                let col_doing_w = (avail_w - col_main_w - 220.0).max(90.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                // 1. 8px status dot
+                let (dot_r, _) = ui.allocate_exact_size(vec2(10.0, 28.0), Sense::hover());
+                if is_work {
+                    ui.painter().circle_filled(dot_r.center(), 5.5, GREEN_SOFT);
+                } else if is_wait {
+                    ui.painter().circle_filled(dot_r.center(), 5.5, AMBER_SOFT);
+                }
+                ui.painter().circle_filled(dot_r.center(), 3.8, dot_col);
 
-                    // 1. dot
-                    let (dot_r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                    if is_work {
-                        ui.painter().circle_filled(dot_r.center(), 5.5, GREEN_SOFT);
-                    } else if is_wait {
-                        ui.painter().circle_filled(dot_r.center(), 5.5, AMBER_SOFT);
-                    }
-                    ui.painter().circle_filled(dot_r.center(), 3.6, dot_col);
-
-                    // 2. main (project + folder/agent)
-                    ui.allocate_ui_with_layout(
-                        vec2(col_main_w, 0.0),
-                        egui::Layout::top_down(Align::LEFT),
-                        |ui| {
-                            ui.label(heading_bold(clip_chars(&sess.project, 22), 13.0));
-                            let sub = if state.streamer_mode {
-                                sess.agent.clone()
-                            } else if !sess.dir.is_empty() {
-                                clip_chars(&sess.dir, 26)
-                            } else {
-                                sess.agent.clone()
-                            };
-                            ui.label(
-                                RichText::new(sub)
-                                    .font(FontId::new(10.0, FontFamily::Monospace))
-                                    .color(FAINT),
-                            );
-                        },
-                    );
-
-                    // 3. doing (status / now line)
-                    ui.allocate_ui_with_layout(
-                        vec2(col_doing_w, 0.0),
-                        egui::Layout::left_to_right(Align::Center),
-                        |ui| {
+                // 2. Title + 1 compact subline (folder · branch · cache)
+                ui.allocate_ui_with_layout(
+                    vec2(col_main_w, 28.0),
+                    egui::Layout::top_down(Align::LEFT),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 5.0;
-                            let (ic, text, col) =
-                                resolve_now_line(sess, group_status, state.streamer_mode, i18n);
-                            let (ic_r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                            icons::paint_icon(ui.painter(), ic_r, ic, col);
-                            ui.label(RichText::new(clip_chars(&text, 44)).size(11.5).color(col));
-                        },
-                    );
+                            let (mk_r, _) = ui.allocate_exact_size(vec2(11.0, 11.0), Sense::hover());
+                            icons::draw_agent_mark(ui.painter(), mk_r, &sess.agent);
+                            ui.label(heading_bold(clip_chars(&sess.project, 20), 12.5));
+                        });
+                        let subline = build_compact_subline(sess, state.streamer_mode, i18n);
+                        ui.label(
+                            RichText::new(clip_chars(&subline, 30))
+                                .font(FontId::new(10.0, FontFamily::Monospace))
+                                .color(FAINT),
+                        );
+                    },
+                );
 
-                    // 7 <- 6 <- 5 <- 4 right-aligned metrics: cost | time | ctx | todo
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        // 7. cost
-                        if sess.cost_usd > 0.0 {
-                            ui.label(
-                                RichText::new(format!("${:.2}", sess.cost_usd))
-                                    .font(FontId::new(10.5, FontFamily::Monospace))
-                                    .color(MUTED),
-                            );
-                        }
-                        // 6. time
-                        if !sess.age_label.is_empty() {
-                            ui.label(
-                                RichText::new(&sess.age_label)
-                                    .font(FontId::new(10.5, FontFamily::Monospace))
-                                    .color(FAINT),
-                            );
-                        }
-                        // 5. ctx
-                        if sess.ctx_pct > 0.005 {
-                            draw_ctx_bar(ui, sess.ctx_pct, i18n);
-                        }
-                        // 4. todo
-                        if sess.todos_total > 0 {
-                            let done_s = sess.todos_done.to_string();
-                            let total_s = sess.todos_total.to_string();
-                            let tip = i18n.tr_vars(
-                                "lite.todoTitle",
-                                &[("done", done_s.as_str()), ("n", total_s.as_str())],
-                            );
-                            ui.label(
-                                RichText::new(format!("{}/{}", sess.todos_done, sess.todos_total))
-                                    .font(FontId::new(10.5, FontFamily::Monospace))
-                                    .color(if sess.todos_done == sess.todos_total {
-                                        GREEN
-                                    } else {
-                                        MUTED
-                                    }),
+                // 3. Icon + single-line doing text
+                ui.allocate_ui_with_layout(
+                    vec2(col_doing_w, 28.0),
+                    egui::Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let (ic, text, col) =
+                            resolve_now_line(sess, group_status, state.streamer_mode, i18n);
+                        let (ic_r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                        icons::paint_icon(ui.painter(), ic_r, ic, col);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(clip_chars(&text, 44)).size(11.5).color(col),
                             )
-                            .on_hover_text(tip);
-                        }
-                    });
-                });
+                            .truncate(),
+                        );
+                    },
+                );
 
-                // Metadata strip: git branch/dirty badge + cache warmth
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                    draw_meta_pill(ui, &sess.agent, MUTED, BADGE_BG, LINE);
-
-                    if let Some(branch) = &sess.git_branch
-                        && !branch.is_empty()
-                    {
-                        let branch_label = if sess.git_dirty > 0 {
-                            format!("{} •{}", clip_chars(branch, 20), sess.git_dirty)
-                        } else {
-                            clip_chars(branch, 20)
-                        };
-                        let b_col = if sess.git_dirty > 0 { AMBER } else { MUTED };
-                        draw_meta_pill(ui, &branch_label, b_col, BADGE_BG, LINE);
+                // 7 <- 6 <- 5 <- 4 right-aligned compact metrics: cost | time | 44px ctx+% | clickable todo
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    // 7. $cost
+                    if sess.cost_usd > 0.0 {
+                        ui.label(
+                            RichText::new(format!("${:.2}", sess.cost_usd))
+                                .font(FontId::new(10.5, FontFamily::Monospace))
+                                .color(MUTED),
+                        );
                     }
-
-                    draw_cache_warmth_badge(ui, sess.cache_warmth, i18n);
+                    // 6. time
+                    if !sess.age_label.is_empty() {
+                        ui.label(
+                            RichText::new(&sess.age_label)
+                                .font(FontId::new(10.5, FontFamily::Monospace))
+                                .color(FAINT),
+                        );
+                    }
+                    // 5. 44px ctx bar + %
+                    if sess.ctx_pct > 0.005 {
+                        draw_ctx_bar(ui, sess.ctx_pct, i18n);
+                    }
+                    // 4. clickable todo counter + popover
+                    if sess.todos_total > 0 {
+                        let done_s = sess.todos_done.to_string();
+                        let total_s = sess.todos_total.to_string();
+                        let tip = i18n.tr_vars(
+                            "lite.todoTitle",
+                            &[("done", done_s.as_str()), ("n", total_s.as_str())],
+                        );
+                        let col = if sess.todos_done == sess.todos_total {
+                            GREEN
+                        } else {
+                            MUTED
+                        };
+                        let todo_btn = egui::Button::new(
+                            RichText::new(format!("{}/{}", sess.todos_done, sess.todos_total))
+                                .font(FontId::new(10.5, FontFamily::Monospace))
+                                .color(col),
+                        )
+                        .fill(BADGE_BG)
+                        .stroke(Stroke::new(1.0_f32, LINE))
+                        .corner_radius(CornerRadius::same(6))
+                        .min_size(vec2(34.0, 20.0));
+                        let resp = ui.add(todo_btn).on_hover_text(tip);
+                        if resp.clicked() {
+                            todo_clicked = true;
+                            ui.memory_mut(|m| m.toggle_popup(todo_pop_id));
+                        }
+                        egui::popup_below_widget(
+                            ui,
+                            todo_pop_id,
+                            &resp,
+                            egui::PopupCloseBehavior::CloseOnClickOutside,
+                            |ui| {
+                                ui.set_min_width(220.0);
+                                ui.label(heading_bold(
+                                    format!("{} ({}/{})", sess.project, sess.todos_done, sess.todos_total),
+                                    11.5,
+                                ));
+                                ui.add_space(4.0);
+                                if state.session_todos.is_empty() {
+                                    ui.label(
+                                        RichText::new(i18n.tr("drawer.todosEmpty"))
+                                            .size(11.0)
+                                            .color(MUTED),
+                                    );
+                                } else {
+                                    for item in state.session_todos.iter().take(8) {
+                                        let mark = if item.done { "✓" } else { "○" };
+                                        let c = if item.done { GREEN } else { INK };
+                                        ui.label(
+                                            RichText::new(format!("{mark} {}", clip_chars(&item.text, 44)))
+                                                .size(11.0)
+                                                .color(c),
+                                        );
+                                    }
+                                }
+                            },
+                        );
+                    }
                 });
-
-                // Optional prompt preview line
-                if !state.streamer_mode && !sess.last_prompt.is_empty() {
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(format!("“{}”", clip_chars(&sess.last_prompt, 92)))
-                            .size(11.0)
-                            .color(FAINT),
-                    );
-                }
             });
-            let body_click = body.response.interact(Sense::click());
-            card_hovered = body_click.hovered();
-            card_clicked = body_click.clicked();
-
-            // Inline Approve / Deny directly on Waiting cards (outside `body_click`!)
-            if is_wait && let Some(p) = perm {
-                ui.add_space(6.0);
-                if !p.summary.is_empty() && !state.streamer_mode {
-                    draw_code_snippet(ui, &p.summary);
-                    ui.add_space(5.0);
-                }
-                draw_inline_perm_buttons(ui, p, state, i18n);
-            }
-
-            // Nested subagent rows under active cards (up to 4, matching `lite.js:75-82`)
-            if !sess.subagents.is_empty() && group_status != "rest" {
-                ui.add_space(5.0);
-                draw_nested_subagents(ui, sess, state.streamer_mode);
-            }
         });
 
-    // Crisp left accent stripe inside card left edge (matching `my-station-latest-check.png`).
-    let r = card.response.rect;
-    let stripe = Rect::from_min_max(pos2(r.left() + 1.0, r.top() + 3.0), pos2(r.left() + 4.0, r.bottom() - 3.0));
-    ui.painter()
-        .rect_filled(stripe, CornerRadius::same(2), stripe_col);
-
-    if card_hovered && !selected {
-        ui.painter().rect_stroke(
-            r,
-            CornerRadius::same(10),
-            Stroke::new(1.0_f32, ACCENT_HI),
-            StrokeKind::Inside,
+    let rect = row_frame.response.rect;
+    let row_click = row_frame.response.interact(Sense::click());
+    if selected {
+        let stripe = Rect::from_min_max(
+            pos2(rect.left() + 1.0, rect.top() + 4.0),
+            pos2(rect.left() + 4.0, rect.bottom() - 4.0),
+        );
+        ui.painter()
+            .rect_filled(stripe, CornerRadius::same(2), agent_accent(&sess.agent));
+    } else if row_click.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 8),
         );
     }
-    if card_clicked {
+    if row_click.clicked() && !todo_clicked {
         state.selected_session = Some(sess.id.clone());
         state.active_drawer = ActiveDrawer::Session;
     }
+
+    rect.height()
+}
+
+fn build_compact_subline(sess: &SessionCard, streamer_mode: bool, i18n: &I18nStore) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(3);
+    if streamer_mode {
+        parts.push(sess.agent.clone());
+    } else if !sess.dir.is_empty() {
+        parts.push(folder_tail(&sess.dir).to_owned());
+    } else {
+        parts.push(sess.agent.clone());
+    }
+    if let Some(branch) = sess.git_branch.as_deref().filter(|b| !b.is_empty()) {
+        if sess.git_dirty > 0 {
+            parts.push(format!("{} •{}", clip_chars(branch, 14), sess.git_dirty));
+        } else {
+            parts.push(clip_chars(branch, 14));
+        }
+    }
+    match sess.cache_warmth {
+        CacheWarmth::Warm(mins) => {
+            let m = mins.max(1).to_string();
+            let raw = i18n.tr_vars("lite.cacheWarm", &[("n", m.as_str())]);
+            parts.push(strip_leading_coffee_emoji(&raw).to_owned());
+        }
+        CacheWarmth::Cold => {
+            let raw = i18n.tr("lite.cacheCold");
+            parts.push(strip_leading_coffee_emoji(&raw).to_owned());
+        }
+        CacheWarmth::Unknown => {}
+    }
+    parts.join(" · ")
 }
 
 fn draw_meta_pill(ui: &mut egui::Ui, text: &str, color: Color32, fill: Color32, border: Color32) {
@@ -725,36 +777,6 @@ fn draw_meta_pill(ui: &mut egui::Ui, text: &str, color: Color32, fill: Color32, 
                     .font(FontId::new(10.0, FontFamily::Monospace))
                     .color(color),
             );
-        });
-}
-
-fn draw_cache_warmth_badge(ui: &mut egui::Ui, warmth: CacheWarmth, i18n: &I18nStore) {
-    let (dot_col, label) = match warmth {
-        CacheWarmth::Unknown => return,
-        CacheWarmth::Warm(mins) => {
-            let m = mins.max(1).to_string();
-            let raw = i18n.tr_vars("lite.cacheWarm", &[("n", m.as_str())]);
-            let dot = if mins >= 6 { GREEN } else { AMBER };
-            (dot, strip_leading_coffee_emoji(&raw).to_owned())
-        }
-        CacheWarmth::Cold => {
-            let raw = i18n.tr("lite.cacheCold");
-            (FAINT, strip_leading_coffee_emoji(&raw).to_owned())
-        }
-    };
-
-    egui::Frame::NONE
-        .fill(BADGE_BG)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(6, 1))
-        .stroke(Stroke::new(1.0_f32, LINE))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let (d, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
-                ui.painter().circle_filled(d.center(), 3.0, dot_col);
-                ui.label(RichText::new(label).size(10.0).color(MUTED));
-            });
         });
 }
 
@@ -930,30 +952,30 @@ fn draw_inline_perm_buttons(
     });
 }
 
-fn draw_nested_subagents(ui: &mut egui::Ui, sess: &SessionCard, streamer_mode: bool) {
+fn draw_v2_subagent_rows(ui: &mut egui::Ui, sess: &SessionCard, streamer_mode: bool) {
     let start_y = ui.cursor().top();
-    let rail_x = ui.min_rect().left() + 8.0;
+    let rail_x = ui.min_rect().left() + 26.0;
     egui::Frame::NONE
         .inner_margin(Margin {
-            left: 16,
-            right: 4,
+            left: 34,
+            right: 12,
             top: 2,
-            bottom: 2,
+            bottom: 6,
         })
         .show(ui, |ui| {
             for sub in sess.subagents.iter().take(4) {
                 egui::Frame::NONE
                     .fill(CARD_2)
                     .corner_radius(CornerRadius::same(7))
-                    .inner_margin(Margin::symmetric(8, 4))
+                    .inner_margin(Margin::symmetric(8, 3))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let (ic_r, _) =
-                                ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                                ui.allocate_exact_size(vec2(11.0, 11.0), Sense::hover());
                             icons::paint_icon(ui.painter(), ic_r, IconKind::Users, BLUE);
-                            ui.label(heading_bold(clip_chars(&sub.label, 24), 11.0));
+                            ui.label(heading_bold(clip_chars(&sub.label, 22), 10.5));
                             if !sess.model.is_empty() {
                                 draw_meta_pill(
                                     ui,
@@ -965,8 +987,8 @@ fn draw_nested_subagents(ui: &mut egui::Ui, sess: &SessionCard, streamer_mode: b
                             }
                             if !streamer_mode && !sub.doing.is_empty() {
                                 ui.label(
-                                    RichText::new(clip_chars(&sub.doing, 56))
-                                        .size(10.5)
+                                    RichText::new(clip_chars(&sub.doing, 52))
+                                        .size(10.0)
                                         .color(MUTED),
                                 );
                             }
@@ -975,9 +997,9 @@ fn draw_nested_subagents(ui: &mut egui::Ui, sess: &SessionCard, streamer_mode: b
                 ui.add_space(3.0);
             }
         });
-    let end_y = (ui.cursor().top() - 4.0).max(start_y + 4.0);
+    let end_y = (ui.cursor().top() - 6.0).max(start_y + 4.0);
     let dashed = Shape::dashed_line(
-        &[pos2(rail_x, start_y + 2.0), pos2(rail_x, end_y)],
+        &[pos2(rail_x, start_y + 1.0), pos2(rail_x, end_y)],
         Stroke::new(1.0_f32, LINE_2),
         3.0,
         3.0,
@@ -1885,5 +1907,82 @@ mod tests {
         assert_eq!(crate::fold_search_key("Đà Nẵng 123"), "da nang 123");
         assert!(!crate::shell::should_show_session_rail(ViewMode::Lite2D, 1440.0));
         assert!(crate::shell::should_show_session_rail(ViewMode::Mode3D, 1440.0));
+    }
+
+    #[test]
+    fn renders_compact_single_row_height_le_52px_and_hides_3d_overlays() {
+        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let bundle = crate::fonts::load_font_bundle(&assets).expect("load_font_bundle");
+        let i18n = I18nStore::load_from_assets(&assets, "vi");
+        let ctx = egui::Context::default();
+        crate::install_egui_fonts(&ctx, &bundle);
+
+        let mut state = UiState::with_demo_seed(
+            station_3d::OfficeLayout::Pro,
+            station_3d::BackdropKind::City,
+            false,
+        );
+        state.view_mode = ViewMode::Lite2D;
+        state.unread_chat = 3;
+        state.chat.push(crate::state::ChatMessage {
+            id: "m-lite-peek".to_owned(),
+            from: "an".to_owned(),
+            sender: "An".to_owned(),
+            role: "member".to_owned(),
+            text: "Should stay hidden in Lite2D".to_owned(),
+            ..Default::default()
+        });
+        state.projected_labels.push(crate::labels3d::ProjectedLabel {
+            id: "worker:hidden".to_owned(),
+            kind: crate::labels3d::ProjectedLabelKind::WorkerTag,
+            priority: crate::labels3d::LabelPriority::WorkingSession,
+            screen_pos: pos2(500.0, 300.0),
+            depth: 5.0,
+            behind_camera: false,
+            size: vec2(120.0, 26.0),
+            text: "HIDDEN_3D_TAG".to_owned(),
+            subtitle: None,
+            accent: GREEN,
+            status: Some("work".to_owned()),
+            session_id: Some("sess-claude-1".to_owned()),
+            place_id: None,
+            icon: None,
+        });
+
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+            ..Default::default()
+        };
+        let mut heights = Vec::new();
+        let _ = ctx.run(raw.clone(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                let _ = render_lite_stage_center_with_row_heights(ui, &mut state, &i18n);
+            });
+        });
+        let _ = ctx.run(raw.clone(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                heights = render_lite_stage_center_with_row_heights(ui, &mut state, &i18n);
+            });
+        });
+        assert!(!heights.is_empty(), "must render session rows");
+        for (i, h) in heights.iter().enumerate() {
+            assert!(
+                *h <= 52.0,
+                "Lite2D row #{i} height {h:.1}px exceeded 52px compact table limit"
+            );
+        }
+
+        // Verify full shell in Lite2D hides 3D labels and white Zalo peek toast.
+        let out_shell = ctx.run(raw, |c| {
+            let _ = crate::shell::draw_shell(c, &mut state, &i18n);
+        });
+        assert!(
+            find_text_center(&out_shell.shapes, "HIDDEN_3D_TAG").is_none(),
+            "3D projected labels must never paint in Lite2D"
+        );
+        assert!(
+            find_text_center(&out_shell.shapes, "Should stay hidden in Lite2D").is_none(),
+            "Zalo chat peek toast must never paint in Lite2D"
+        );
     }
 }
