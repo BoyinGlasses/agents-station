@@ -525,6 +525,21 @@ impl ClaudeAccounts {
                 let target = if to.is_empty() { String::new() } else { slug_of(to) };
                 if !self.has_account(&target) {
                     json!({ "ok": false, "code": "noAccount" })
+                } else if let Some(sid) = body
+                    .get("sid")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    // Single-session move: return the target account's CLAUDE_CONFIG_DIR
+                    // without mutating the global active seat or ~/.claude/.credentials.json.
+                    let dir = self.dir_for(&target);
+                    json!({
+                        "ok": true,
+                        "moved": target,
+                        "sid": sid,
+                        "dir": dir.to_string_lossy(),
+                        "active": self.data.active,
+                    })
                 } else {
                     self.switch_to(&target)
                 }
@@ -835,6 +850,74 @@ impl ClaudeAccounts {
             });
         json!({ "ok": true, "name": slug, "state": "renewing" })
     }
+
+    /// Auto-switches to the next snapshotted account in `order` when quota reaches >= 98%.
+    pub fn auto_switch_at_98pct(&mut self, used_pct: f64) -> Option<String> {
+        if !self.data.auto || !used_pct.is_finite() || used_pct < 98.0 {
+            return None;
+        }
+        let next = self
+            .data
+            .order
+            .iter()
+            .find(|s| {
+                **s != self.data.active
+                    && (self.snapshot_cred_path(s).is_file()
+                        || self.dir_for(s).join(CREDENTIALS_FILE).is_file())
+            })?
+            .clone();
+        let res = self.switch_to(&next);
+        (res.get("ok").and_then(Value::as_bool) == Some(true)).then_some(next)
+    }
+}
+
+/// Checks whether a Claude OAuth token was refreshed (`expiresAt` advanced or access token rotated),
+/// allowing renewal to succeed even if the headless `claude -p` invocation exited with an error (`PR #85`).
+pub fn token_renewed(before: &Value, after: &Value) -> bool {
+    let b_oauth = before.get("claudeAiOauth");
+    let a_oauth = after.get("claudeAiOauth");
+    let b_exp = b_oauth
+        .and_then(|o| o.get("expiresAt"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let a_exp = a_oauth
+        .and_then(|o| o.get("expiresAt"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if a_exp > b_exp {
+        return true;
+    }
+    let b_tok = b_oauth
+        .and_then(|o| o.get("accessToken"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let a_tok = a_oauth
+        .and_then(|o| o.get("accessToken"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    !a_tok.is_empty() && a_tok != b_tok
+}
+
+/// Fetches Claude OAuth 5h/7d usage windows from `https://api.anthropic.com/api/oauth/usage`.
+pub async fn fetch_oauth_usage(access_token: &str) -> Option<Value> {
+    if access_token.trim().is_empty() {
+        return None;
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .build()
+        .ok()?;
+    let resp = client
+        .get("https://api.anthropic.com/api/oauth/usage")
+        .bearer_auth(access_token.trim())
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.json::<Value>().await.ok()
 }
 
 #[cfg(test)]
@@ -1085,5 +1168,50 @@ exit 1\n",
         assert_eq!(cancelled["state"], "cancelled");
 
         unsafe { std::env::remove_var("OFFICE_CLAUDE_BIN") };
+    }
+
+    #[test]
+    fn renew_succeeds_when_token_refreshed_despite_cli_error() {
+        let before = json!({ "claudeAiOauth": { "accessToken": "old", "expiresAt": 1_000_000u64 } });
+        let after = json!({ "claudeAiOauth": { "accessToken": "new", "expiresAt": 2_000_000u64 } });
+        assert!(
+            token_renewed(&before, &after),
+            "renew must succeed when expiresAt advanced even if CLI exited non-zero"
+        );
+        assert!(!token_renewed(&after, &after));
+    }
+
+    #[test]
+    fn move_session_does_not_overwrite_global_seat() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let main_dir = dir.path().join(".claude");
+        std::fs::create_dir_all(&main_dir).unwrap();
+        std::fs::write(
+            main_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"tok-main"}}"#,
+        )
+        .unwrap();
+        let mut mgr = ClaudeAccounts::load(&data_dir, &main_dir);
+        mgr.mutate("save", &json!({ "name": "" }));
+        mgr.mutate("prepare", &json!({ "name": "work" }));
+        std::fs::write(
+            main_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"tok-work"}}"#,
+        )
+        .unwrap();
+        mgr.mutate("save", &json!({ "name": "work" }));
+        mgr.mutate("switch", &json!({ "name": "" }));
+
+        let res = mgr.mutate("move", &json!({ "sid": "sess-99", "to": "work" }));
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["moved"], "work");
+        assert_eq!(mgr.view()["active"], "", "moving one session must NOT overwrite global active seat");
+        assert!(
+            std::fs::read_to_string(main_dir.join(".credentials.json"))
+                .unwrap()
+                .contains("tok-main"),
+            "global .credentials.json must stay on main"
+        );
     }
 }
