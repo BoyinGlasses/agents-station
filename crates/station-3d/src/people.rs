@@ -304,7 +304,8 @@ pub fn anim_for_status(status: &str) -> WorkerAnim {
     match status {
         "work" | "working" => WorkerAnim::Work,
         "wait" | "waiting" => WorkerAnim::Wait,
-        "rest" | "idle" | "sleep" => WorkerAnim::Sleep,
+        "sleep" | "nap" => WorkerAnim::Sleep,
+        "rest" | "idle" => WorkerAnim::Rest,
         _ => WorkerAnim::Rest,
     }
 }
@@ -337,12 +338,11 @@ pub fn tool_station_for(tool_kind: Option<&str>, tool_label: Option<&str>) -> Op
     }
 }
 
-fn prop_for_worker_state(station: Option<StationKind>, anim: WorkerAnim) -> Option<PropKind> {
+fn prop_for_worker_state(station: Option<StationKind>, _anim: WorkerAnim) -> Option<PropKind> {
     match station {
         Some(StationKind::Library) => Some(PropKind::Book),
         Some(StationKind::Board) => Some(PropKind::Folder),
         Some(StationKind::Coffee) => Some(PropKind::Coffee),
-        None if anim == WorkerAnim::Rest => Some(PropKind::Mug),
         _ => None,
     }
 }
@@ -1891,5 +1891,51 @@ mod tests {
         }
         let z_count = world.query::<&SleepZFloater>().iter(&world).count();
         assert!(z_count > 0 && z_count <= 16, "SleepZFloater count must stay in 1..=16, got {z_count}");
+    }
+
+    #[test]
+    fn resting_and_idle_sessions_sit_idle_not_sleeping_and_spawn_single_coat() {
+        assert_eq!(anim_for_status("rest"), WorkerAnim::Rest);
+        assert_eq!(anim_for_status("idle"), WorkerAnim::Rest);
+        assert_eq!(anim_for_status("sleep"), WorkerAnim::Sleep);
+        assert_eq!(
+            prop_for_worker_state(None, WorkerAnim::Rest),
+            None,
+            "resting worker at desk must not hold a perpetual mug"
+        );
+
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut mats = Assets::<StandardMaterial>::default();
+        let mut imgs = Assets::<Image>::default();
+        let mut pal = WorldPalette::new(&mut meshes);
+        let cache = ChibiMeshCache::build(&mut meshes, &mut mats, &mut imgs);
+        let coat_mesh_id = cache.coat_handle(ChibiLook::Pixar).id();
+        let mut cfg = ChibiConfig::for_agent("claude", "Mai", 1);
+        cfg.has_outerwear = true;
+        cfg.has_coat = true;
+        let mut cmds = world.commands();
+        let _root = spawn_chibi(
+            &mut cmds,
+            &cache,
+            &mut pal,
+            &mut mats,
+            &cfg,
+            Vec3::ZERO,
+            0.0,
+            WorkerAnim::Walk,
+            0.0,
+            false,
+        );
+        world.flush();
+        let coat_meshes = world
+            .query::<&Mesh3d>()
+            .iter(&world)
+            .filter(|m| m.0.id() == coat_mesh_id)
+            .count();
+        assert_eq!(
+            coat_meshes, 1,
+            "arriving worker with has_outerwear+has_coat must spawn exactly 1 coat mesh (no duplicate z-fighting)"
+        );
     }
 }
