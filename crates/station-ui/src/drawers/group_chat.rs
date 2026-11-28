@@ -60,7 +60,7 @@ const INITIAL_BG: [Color32; 8] = [
     Color32::from_rgb(0x21, 0x96, 0x53),
 ];
 
-const AGENT_TAGS: [&str; 5] = ["claude", "codex", "opencode", "antigravity", "zcode"];
+const AGENT_TAGS: [&str; 4] = ["claude", "codex", "opencode", "antigravity"];
 
 #[derive(Clone)]
 struct CachedPreviewTexture {
@@ -1667,7 +1667,7 @@ pub fn draw_group_chat_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
                                 let cmds = state.chat_quick_cmds.clone();
-                                for cmd in cmds {
+                                for (qidx, cmd) in cmds.into_iter().enumerate() {
                                     let pill = egui::Button::new(
                                         RichText::new(&cmd.label).size(10.5).color(ZALO_BLUE),
                                     )
@@ -1676,6 +1676,12 @@ pub fn draw_group_chat_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I
                                     .corner_radius(CornerRadius::same(10));
                                     if ui.add(pill).on_hover_text(&cmd.text).clicked() {
                                         state.chat_draft = cmd.text;
+                                    }
+                                    if state.chat_quick_edit_open && ui.small_button("×").clicked() {
+                                        state.chat_quick_cmds.remove(qidx);
+                                        state.push_action(UiAction::SaveQuickCmds(
+                                            state.chat_quick_cmds.clone(),
+                                        ));
                                     }
                                 }
                                 if ui
@@ -1718,6 +1724,9 @@ pub fn draw_group_chat_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I
                                                     });
                                                     state.chat_quick_new_label.clear();
                                                     state.chat_quick_new_text.clear();
+                                                    state.push_action(UiAction::SaveQuickCmds(
+                                                        state.chat_quick_cmds.clone(),
+                                                    ));
                                                 }
                                             }
                                         });
@@ -2435,6 +2444,22 @@ mod tests {
             acts2.as_slice(),
             [UiAction::SendPrompt { session_id, text }]
                 if session_id == "sess-codex-2" && text == "Run cargo test"
+        ));
+
+        // QuickCmd list edit emits UiAction::SaveQuickCmds
+        let mut quick = vec![QuickCmd {
+            label: "/clip".to_owned(),
+            text: "cargo clippy".to_owned(),
+        }];
+        quick.push(QuickCmd {
+            label: "/fmt".to_owned(),
+            text: "cargo fmt --check".to_owned(),
+        });
+        st.push_action(UiAction::SaveQuickCmds(quick.clone()));
+        let acts3 = st.drain_actions();
+        assert!(matches!(
+            acts3.as_slice(),
+            [UiAction::SaveQuickCmds(list)] if list.len() == 2
         ));
     }
 }
