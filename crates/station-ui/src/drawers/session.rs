@@ -155,7 +155,7 @@ pub fn draw_session_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I18n
                     ui.add_space(8.0);
 
                     // Reserve space at the bottom for Compose box + PromptCoach banner.
-                    let compose_reserve = 148.0_f32;
+                    let compose_reserve = 132.0_f32;
                     let body_h = (ui.available_height() - compose_reserve).max(96.0);
                     egui::ScrollArea::vertical()
                         .id_salt(("session_drawer_body", &sess.id, state.session_tab as u8))
@@ -276,9 +276,10 @@ fn draw_session_header(
         }
     });
 
-    // Compact stat strip: Context % | Cost | Model
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    // 6-KPI stat strip: Context % | Cost | Tokens | RAM | Todos | Model
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
         let ctx_pct = (sess.ctx_pct * 100.0).round() as u32;
         stat_pill(ui, &i18n.tr("ui.sessionDrawer.ctx"), &format!("{ctx_pct}%"));
         stat_pill(
@@ -286,24 +287,29 @@ fn draw_session_header(
             &i18n.tr("ui.sessionDrawer.cost"),
             &format!("${:.2}", sess.cost_usd),
         );
+        let tok_k = if sess.tokens >= 1000 {
+            format!("{:.0}k", sess.tokens as f64 / 1000.0)
+        } else {
+            sess.tokens.to_string()
+        };
+        stat_pill(ui, "Tok", &tok_k);
+        if let Some(mb) = sess.ram_mb.filter(|&m| m > 0) {
+            stat_pill(ui, &i18n.tr("common.ram"), &format!("{mb}M"));
+        }
+        if sess.todos_total > 0 {
+            stat_pill(ui, "✓", &format!("{}/{}", sess.todos_done, sess.todos_total));
+        }
         if !sess.model.is_empty() {
-            egui::Frame::NONE
-                .fill(CARD)
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(8, 4))
-                .stroke(Stroke::new(1.0_f32, LINE))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(&sess.model)
-                            .font(FontId::new(10.0, FontFamily::Monospace))
-                            .color(MUTED),
-                    );
-                });
+            ui.label(
+                RichText::new(&sess.model)
+                    .font(FontId::new(9.5, FontFamily::Monospace))
+                    .color(MUTED),
+            );
         }
     });
 
-    // Header actions: Open IDE Window (O) + Account Switcher pill
-    ui.add_space(6.0);
+    // Header actions: Open IDE Window (O) + Undo + QR + 2-click Close (RAM) + Account Switcher
+    ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let open_btn = egui::Button::new(
@@ -318,6 +324,59 @@ fn draw_session_header(
             .clicked()
         {
             state.push_action(UiAction::OpenSessionWindow(sess.id.clone()));
+        }
+
+        if state
+            .session_undo
+            .as_ref()
+            .is_some_and(|u| u.session_id == sess.id && !u.files.is_empty())
+        {
+            let undo_btn = egui::Button::new(
+                heading_bold(i18n.tr("drawer.undo.btn"), 11.0).color(AMBER),
+            )
+            .fill(CARD_2)
+            .stroke(Stroke::new(1.0_f32, AMBER))
+            .corner_radius(CornerRadius::same(8));
+            if ui.add(undo_btn).clicked() {
+                state.session_tab = SessionDrawerTab::Undo;
+            }
+        }
+
+        if ui
+            .add(
+                egui::Button::new(heading_bold("QR", 10.5).color(MUTED))
+                    .fill(CARD_2)
+                    .stroke(Stroke::new(1.0_f32, LINE_2))
+                    .corner_radius(CornerRadius::same(8)),
+            )
+            .clicked()
+        {
+            state.active_drawer = ActiveDrawer::PhoneQr;
+        }
+
+        // 2-click Close session (RAM)
+        let close_key = format!("sess_close:{}", sess.id);
+        let armed = state.mac_drawer.armed_action.as_deref() == Some(close_key.as_str());
+        let close_lbl = if armed {
+            "Sure? Close (RAM)"
+        } else {
+            "Close (RAM)"
+        };
+        let close_btn = egui::Button::new(
+            heading_bold(close_lbl, 10.5).color(if armed { Color32::WHITE } else { RED }),
+        )
+        .fill(if armed { RED } else { CARD_2 })
+        .stroke(Stroke::new(1.0_f32, RED))
+        .corner_radius(CornerRadius::same(8));
+        if ui.add(close_btn).clicked() {
+            if armed {
+                state.mac_drawer.armed_action = None;
+                state.push_action(UiAction::StopSessionTask {
+                    session_id: sess.id.clone(),
+                });
+            } else {
+                state.mac_drawer.armed_action = Some(close_key);
+            }
         }
 
         if !state.accounts.is_empty() {
@@ -505,7 +564,64 @@ fn draw_chat_tab(
         return;
     };
 
-    for item in items {
+    // Collapse consecutive `tool` log items into a `<details>`-style header and render `summary` compaction pills.
+    let mut idx = 0usize;
+    while idx < items.len() {
+        let item = &items[idx];
+        if item.role == "summary" {
+            egui::CollapsingHeader::new(
+                heading_bold("⚡ Context compacted", 10.5).color(AMBER),
+            )
+            .id_salt(("sess_summary", &sess.id, idx))
+            .default_open(false)
+            .show(ui, |ui| {
+                let body = if state.streamer_mode {
+                    i18n.tr("station.streamerRedacted")
+                } else {
+                    item.text.clone()
+                };
+                ui.label(RichText::new(body).size(10.5).color(MUTED));
+            });
+            ui.add_space(5.0);
+            idx += 1;
+            continue;
+        }
+        if item.role == "tool" {
+            let start = idx;
+            while idx < items.len() && items[idx].role == "tool" {
+                idx += 1;
+            }
+            let count = idx - start;
+            if count > 1 {
+                egui::CollapsingHeader::new(
+                    RichText::new(format!("⚙ {count} tool steps"))
+                        .font(FontId::new(10.5, FontFamily::Monospace))
+                        .color(MUTED),
+                )
+                .id_salt(("sess_tools_group", &sess.id, start))
+                .default_open(false)
+                .show(ui, |ui| {
+                    for t in &items[start..idx] {
+                        draw_log_bubble(
+                            ui,
+                            &t.role,
+                            &t.text,
+                            &t.ts,
+                            state.streamer_mode,
+                            i18n,
+                            &sess.agent,
+                        );
+                        ui.add_space(4.0);
+                    }
+                });
+                ui.add_space(5.0);
+                continue;
+            }
+            let t = &items[start];
+            draw_log_bubble(ui, &t.role, &t.text, &t.ts, state.streamer_mode, i18n, &sess.agent);
+            ui.add_space(6.0);
+            continue;
+        }
         draw_log_bubble(
             ui,
             &item.role,
@@ -516,6 +632,7 @@ fn draw_chat_tab(
             &sess.agent,
         );
         ui.add_space(6.0);
+        idx += 1;
     }
 }
 
@@ -589,19 +706,24 @@ fn draw_steps_tab(
     state: &mut UiState,
     i18n: &I18nStore,
 ) {
-    // 1. Todo checklist (done/total)
-    let done = if !state.session_todos.is_empty() {
-        state.session_todos.iter().filter(|t| t.done).count()
+    // 1. Per-session TodoWrite checklist strictly scoped to `sess.id` (NEVER global whiteboard stickies!).
+    let session_todos = state
+        .session_todo_lists
+        .get(&sess.id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let done = if !session_todos.is_empty() {
+        session_todos.iter().filter(|t| t.done).count()
     } else {
         sess.todos_done
     };
-    let total = if !state.session_todos.is_empty() {
-        state.session_todos.len()
+    let total = if !session_todos.is_empty() {
+        session_todos.len()
     } else {
         sess.todos_total
     };
 
-    if total > 0 {
+    if total > 0 || !session_todos.is_empty() {
         egui::Frame::NONE
             .fill(CARD)
             .corner_radius(CornerRadius::same(10))
@@ -620,7 +742,7 @@ fn draw_steps_tab(
                     .color(INK),
                 );
                 ui.add_space(4.0);
-                for todo in &state.session_todos {
+                for todo in session_todos {
                     ui.horizontal(|ui| {
                         let mark = if todo.done { "✓" } else { "○" };
                         ui.label(
@@ -694,7 +816,7 @@ fn draw_steps_tab(
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if !streamer {
                                 let copy_btn = egui::Button::new(
-                                    RichText::new(i18n.tr("common.copy")).size(9.5).color(MUTED),
+                                    RichText::new(i18n.tr("drawer.copy")).size(9.5).color(MUTED),
                                 )
                                 .fill(CARD_2)
                                 .stroke(Stroke::new(1.0_f32, LINE))
@@ -703,7 +825,7 @@ fn draw_steps_tab(
                                 if ui.add(copy_btn).clicked() {
                                     state.push_action(UiAction::CopyToClipboard {
                                         text: ev.message.clone(),
-                                        toast_title: i18n.tr("common.copied"),
+                                        toast_title: i18n.tr("drawer.copied"),
                                         toast_body: ev.ts_label.clone(),
                                     });
                                 }
@@ -1548,5 +1670,73 @@ mod tests {
         let i18n = I18nStore::load_from_assets(&assets, "th");
         let missing_th = i18n.missing_keys_compared_to("en", "th");
         assert!(missing_th.is_empty(), "th.json missing keys: {missing_th:?}");
+    }
+
+    #[test]
+    fn steps_tab_uses_session_todos_not_whiteboard_and_no_common_copy() {
+        let src = include_str!("session.rs");
+        assert!(
+            !src.contains("\"common.copy\""),
+            "session.rs must use drawer.copy, never broken common.copy"
+        );
+        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let bundle = crate::fonts::load_font_bundle(&assets).expect("load_font_bundle");
+        let i18n = I18nStore::load_from_assets(&assets, "en");
+        let ctx = egui::Context::default();
+        crate::install_egui_fonts(&ctx, &bundle);
+
+        let mut state = UiState::with_demo_seed(
+            station_3d::OfficeLayout::Pro,
+            station_3d::BackdropKind::City,
+            false,
+        );
+        state.active_drawer = ActiveDrawer::Session;
+        state.session_tab = SessionDrawerTab::Steps;
+        state.selected_session = Some("sess-claude-1".to_owned());
+        state.session_todos = vec![crate::state::TodoItem {
+            id: "wb-1".to_owned(),
+            text: "GLOBAL_WHITEBOARD_STICKY".to_owned(),
+            done: false,
+            done_at: 0,
+        }];
+        state.session_todo_lists.insert(
+            "sess-claude-1".to_owned(),
+            vec![crate::state::TodoItem {
+                id: "s-todo-1".to_owned(),
+                text: "PER_SESSION_TODOWRITE_ITEM".to_owned(),
+                done: true,
+                done_at: 1,
+            }],
+        );
+
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw.clone(), |c| draw_session_drawer(c, &mut state, &i18n));
+        let out = ctx.run(raw, |c| draw_session_drawer(c, &mut state, &i18n));
+
+        fn collect(shape: &egui::Shape, buf: &mut String) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    buf.push_str(t.galley.text());
+                    buf.push('\n');
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, buf)),
+                _ => {}
+            }
+        }
+        let mut text = String::new();
+        for s in &out.shapes {
+            collect(&s.shape, &mut text);
+        }
+        assert!(
+            text.contains("PER_SESSION_TODOWRITE_ITEM"),
+            "Steps tab must render per-session TodoWrite items"
+        );
+        assert!(
+            !text.contains("GLOBAL_WHITEBOARD_STICKY"),
+            "Steps tab must NEVER leak global whiteboard sticky notes"
+        );
     }
 }
