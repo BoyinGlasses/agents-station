@@ -773,6 +773,60 @@ impl CodexAccounts {
             json!({ "ok": true, "state": "idle", "accounts": self.data.accounts })
         }
     }
+
+    /// Auto-switches Codex seat to the next eligible copy when rate limits hit >= 98%.
+    pub fn auto_switch_at_98pct(&mut self, used_pct: f64) -> Option<String> {
+        if !self.data.auto || !used_pct.is_finite() || used_pct < 98.0 {
+            return None;
+        }
+        let next = self
+            .data
+            .accounts
+            .iter()
+            .find(|a| {
+                Some(a.slug.as_str()) != self.seat_id.as_deref()
+                    && !a.later
+                    && self
+                        .copy_auth_file(&a.slug)
+                        .is_some_and(|p| p.is_file())
+            })?
+            .slug
+            .clone();
+        let res = self.mutate("use", &json!({ "id": next }));
+        (res.get("ok").and_then(Value::as_bool) == Some(true)).then_some(next)
+    }
+}
+
+/// Polls Codex account rate limits via `codex app-server` `account/rateLimits/read`.
+pub async fn poll_codex_rate_limits(cwd: &Path) -> Option<Value> {
+    let cli = crate::state::tasks::resolve_agent_cli("codex")?;
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let mut args = cli.args;
+    args.push("app-server".to_owned());
+    let rpc = crate::store::agent_rpc::AgentRpcClient::spawn(
+        crate::store::agent_rpc::RpcProtocolKind::CodexAppServer,
+        &cli.file,
+        &args,
+        cwd,
+        &[],
+        tx,
+    )
+    .ok()?;
+    let timeout = Duration::from_secs(4);
+    let _ = rpc
+        .request(
+            "initialize",
+            json!({ "clientInfo": { "name": "agents-station", "version": "0.1.0" } }),
+            Some(timeout),
+        )
+        .await;
+    let _ = rpc.notify("initialized", None).await;
+    let res = rpc
+        .request("account/rateLimits/read", json!({}), Some(timeout))
+        .await
+        .ok();
+    rpc.close().await;
+    res
 }
 
 #[cfg(test)]
