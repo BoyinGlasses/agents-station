@@ -2,7 +2,8 @@ use super::*;
 
 pub(super) fn parse_ui_perm_decision(decision: &str) -> Option<PermDecision> {
     match decision {
-        "allow" | "always" | "approve" => Some(PermDecision::Allow),
+        "allow" | "approve" => Some(PermDecision::Allow),
+        "always" => Some(PermDecision::Always),
         "deny" | "revise" => Some(PermDecision::Deny {
             reason: String::new(),
         }),

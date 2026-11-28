@@ -2243,7 +2243,16 @@ pub async fn post_presence(
     )?;
     let _ = require_auth(&state, peer, via_tunnel, &headers, &q)?;
     let focused = body.get("focused").and_then(Value::as_bool).unwrap_or(false);
-    state.office.lock().unwrap_or_else(|e| e.into_inner()).presence_focused = focused;
+    let client_id = body
+        .get("clientId")
+        .or_else(|| body.get("client_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("default");
+    state
+        .office
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .update_presence(client_id, focused, now_ms());
     Ok(Json(json!({ "ok": true, "focused": focused })))
 }
 
@@ -2252,13 +2261,31 @@ fn parse_answers_map(
     tool_input: Option<&Value>,
 ) -> Option<serde_json::Map<String, Value>> {
     let raw = body.get("answers")?;
+    let expected_qs = tool_input
+        .and_then(|i| i.get("questions"))
+        .and_then(Value::as_array);
     if let Some(obj) = raw.as_object() {
-        return (!obj.is_empty()).then(|| obj.clone());
+        if obj.is_empty() {
+            return None;
+        }
+        if let Some(qs) = expected_qs {
+            for q in qs {
+                let Some(q_text) = q.get("question").and_then(Value::as_str) else {
+                    continue;
+                };
+                let ok = obj
+                    .get(q_text)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !v.trim().is_empty());
+                if !ok {
+                    return None;
+                }
+            }
+        }
+        return Some(obj.clone());
     }
     let arr = raw.as_array()?;
-    let qs = tool_input
-        .and_then(|i| i.get("questions"))
-        .and_then(Value::as_array)?;
+    let qs = expected_qs?;
     let mut out = serde_json::Map::new();
     for item in arr {
         let Some(q_idx) = item.get("q").and_then(Value::as_u64).map(|n| n as usize) else {
@@ -2302,7 +2329,11 @@ fn parse_answers_map(
             out.insert(q_text.to_owned(), Value::String(val));
         }
     }
-    (!out.is_empty()).then_some(out)
+    let required_count = qs
+        .iter()
+        .filter(|q| q.get("question").and_then(Value::as_str).is_some())
+        .count();
+    (out.len() >= required_count && !out.is_empty()).then_some(out)
 }
 
 enum ParsedPermAction {
@@ -2337,9 +2368,10 @@ fn parse_perm_action(
                 return Err(StatusCode::BAD_REQUEST);
             }
             match choice {
-                Some("allow" | "always" | "approve") | None => {
+                Some("allow" | "approve") | None => {
                     Ok(ParsedPermAction::Decide(PermDecision::Allow))
                 }
+                Some("always") => Ok(ParsedPermAction::Decide(PermDecision::Always)),
                 Some("deny" | "revise") => {
                     Ok(ParsedPermAction::Decide(PermDecision::Deny {
                         reason: deny_reason(),
@@ -2459,7 +2491,10 @@ pub async fn post_panel_answer(
         .map(|p| p.kind.clone())
         .unwrap_or_else(|| "perm".to_owned());
     let action = parse_perm_action(&body, &perm_kind, office.hold_tool_input(id))?;
-    if matches!(action, ParsedPermAction::Decide(PermDecision::Allow))
+    if matches!(
+        action,
+        ParsedPermAction::Decide(PermDecision::Allow | PermDecision::Always)
+    )
         && office
             .pending_perms
             .get(id)
