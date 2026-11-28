@@ -48,14 +48,39 @@ pub enum WorkdayKind {
     MakeupSaturday,
 }
 
-const SWAPS_OFF: &[(i32, u32, u32)] = &[(2026, 1, 2), (2026, 8, 31)];
-const SWAPS_WORK: &[(i32, u32, u32)] = &[(2026, 1, 10), (2026, 8, 22)];
+const SWAPS_OFF: &[(i32, u32, u32)] = &[
+    (2025, 5, 2),
+    (2026, 1, 2),
+    (2026, 8, 31),
+    (2027, 4, 30),
+    (2027, 5, 3),
+];
+const SWAPS_WORK: &[(i32, u32, u32)] = &[
+    (2025, 4, 26),
+    (2026, 1, 10),
+    (2026, 8, 22),
+    (2027, 4, 24),
+    (2027, 5, 8),
+];
+
+/// Vietnamese Hùng Kings' Commemoration Day (10th day of 3rd lunar month, `day-swaps.js`).
+const HUNG_KINGS_DATES: &[(i32, u32, u32)] = &[
+    (2024, 4, 18),
+    (2025, 4, 7),
+    (2026, 4, 26),
+    (2027, 4, 16),
+    (2028, 4, 4),
+    (2029, 4, 23),
+    (2030, 4, 12),
+];
 
 fn is_vn_fixed_holiday(year: i32, month: u32, day: u32) -> bool {
     matches!(
         (month, day),
         (1, 1) | (4, 30) | (5, 1) | (9, 1) | (9, 2)
-    ) || (year >= 2026 && month == 11 && day == 24)
+    ) || HUNG_KINGS_DATES.contains(&(year, month, day))
+        || (year >= 2026 && month == 11 && day == 24)
+        || (year == 2025 && month == 1 && (27..=31).contains(&day))
         || (year == 2026 && month == 2 && (16..=20).contains(&day))
         || (year == 2027 && month == 2 && (4..=8).contains(&day))
 }
@@ -162,6 +187,7 @@ pub fn update_nap_system(
     replay: Option<Res<ReplayState>>,
     mut nap: Option<ResMut<NapState>>,
     mut life: Option<ResMut<OfficeLifeState>>,
+    mut sfx: Option<ResMut<crate::audio::SfxEngine>>,
     mut q_blinds: Query<&mut WindowBlind>,
     mut q_cloth: Query<(&mut Transform, &mut Visibility), Without<WindowBlind>>,
 ) {
@@ -171,8 +197,14 @@ pub fn update_nap_system(
     let dt = time.delta_secs().clamp(0.0, 0.25);
     let in_replay = replay.as_deref().is_some_and(|r| r.active);
     let mins = clock.as_deref().map(|c| c.minutes).unwrap_or(9 * 60 + 30);
+    let was_active = nap.active;
     let on = !in_replay && (750..810).contains(&mins); // 12:30..13:30
     nap.active = on;
+    if was_active && !on && !in_replay
+        && let Some(eng) = sfx.as_deref_mut()
+    {
+        eng.play_sfx(crate::audio::SfxKind::Bell);
+    }
     if let Some(l) = life.as_deref_mut() {
         l.nap_active = on;
     }
@@ -352,5 +384,27 @@ mod tests {
         assert!(!app.world().resource::<NapState>().active);
         let cloth_vis_after = *app.world().get::<Visibility>(cloth).unwrap();
         assert_eq!(cloth_vis_after, Visibility::Hidden, "cloth must hide when fully raised");
+    }
+
+    #[test]
+    fn hung_kings_and_2025_2027_day_swaps_recognized() {
+        // Hùng Kings' Commemoration Day (10/3 lunar) across 2025, 2026, 2027
+        assert_eq!(day_kind(2025, 4, 7), WorkdayKind::Holiday);
+        assert!(!is_workday(2025, 4, 7));
+        assert_eq!(day_kind(2026, 4, 26), WorkdayKind::Holiday);
+        assert_eq!(day_kind(2027, 4, 16), WorkdayKind::Holiday);
+        assert!(!is_workday(2027, 4, 16));
+
+        // 2025 swaps (May 2 off, Apr 26 make-up Saturday)
+        assert_eq!(day_kind(2025, 5, 2), WorkdayKind::SwapOff);
+        assert!(!is_workday(2025, 5, 2));
+        assert_eq!(day_kind(2025, 4, 26), WorkdayKind::MakeupSaturday);
+        assert!(is_workday(2025, 4, 26));
+
+        // 2027 swaps (May 3 off, May 8 make-up Saturday)
+        assert_eq!(day_kind(2027, 5, 3), WorkdayKind::SwapOff);
+        assert!(!is_workday(2027, 5, 3));
+        assert_eq!(day_kind(2027, 5, 8), WorkdayKind::MakeupSaturday);
+        assert!(is_workday(2027, 5, 8));
     }
 }
