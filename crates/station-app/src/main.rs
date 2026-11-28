@@ -732,6 +732,51 @@ fn run_tray_parent(cli: &cli::Cli) -> anyhow::Result<()> {
         Err(_) => None,
     };
 
+    // 3s /api/panel poller: posts WM_APP_NOTIFY_TRAY balloons and updates tray icon badge while in tray.
+    let panel_poller = {
+        let stop_bg = stop_listener.clone();
+        let port = cli.port;
+        std::thread::Builder::new()
+            .name("station-tray-panel-poller".to_owned())
+            .spawn(move || {
+                let mut seen_perms: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                let mut last_badge: Option<usize> = None;
+                while !stop_bg.load(Ordering::Relaxed) {
+                    for _ in 0..12 {
+                        if stop_bg.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                    if let Some(body) = fetch_local_panel_json(port)
+                        && let Some(perms) = body.get("perms").and_then(|v| v.as_array())
+                    {
+                        let count = perms.len();
+                        if last_badge != Some(count) {
+                            let _ = tray::update_tray_badge(hwnd_raw, count);
+                            last_badge = Some(count);
+                        }
+                        let mut live_ids = std::collections::HashSet::with_capacity(count);
+                        for p in perms {
+                            if let Some(id) = p.get("id").and_then(|v| v.as_str()) {
+                                live_ids.insert(id.to_owned());
+                                if seen_perms.insert(id.to_owned()) {
+                                    let kind = p
+                                        .get("kind")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("perm");
+                                    let _ = tray::notify_tray_hwnd_hold_alert(hwnd_raw, kind);
+                                }
+                            }
+                        }
+                        seen_perms.retain(|id| live_ids.contains(id));
+                    }
+                }
+            })
+            .ok()
+    };
+
     if !cli.no_open {
         daemon.spawn_initial_worker();
     }
@@ -742,9 +787,29 @@ fn run_tray_parent(cli: &cli::Cli) -> anyhow::Result<()> {
     if let Some(handle) = show_thread {
         let _ = handle.join();
     }
+    if let Some(handle) = panel_poller {
+        let _ = handle.join();
+    }
     daemon.cleanup();
     // `_http_guard` drops here: shuts down HTTP listener and runs `state.flush_all()`.
     Ok(())
+}
+
+fn fetch_local_panel_json(port: u16) -> Option<serde_json::Value> {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().ok()?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+    let req = format!(
+        "GET /api/panel HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).ok()?;
+    let mut raw = Vec::new();
+    stream.take(256 * 1024).read_to_end(&mut raw).ok()?;
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    serde_json::from_slice(&raw[split + 4..]).ok()
 }
 
 fn main() -> anyhow::Result<()> {

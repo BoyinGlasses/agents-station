@@ -18,6 +18,8 @@ const WM_APP_QUIT: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 3
 const WM_APP_NOTIFY_TRAY: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 4;
 #[cfg(windows)]
 const WM_APP_SWITCH_3D: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 5;
+#[cfg(windows)]
+const WM_APP_UPDATE_BADGE: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 6;
 
 pub const NOTIFY_REASON_CLOSED_TO_TRAY: usize = 0;
 pub const NOTIFY_REASON_MINIMIZED_TO_TRAY: usize = 1;
@@ -481,6 +483,26 @@ unsafe extern "system" fn tray_wndproc(
             WM_APP_SWITCH_3D => {
                 if !ctrl_ptr.is_null() {
                     (*ctrl_ptr).spawn_or_focus_worker(Some(false));
+                }
+                return 0;
+            }
+            WM_APP_UPDATE_BADGE => {
+                if !ctrl_ptr.is_null() {
+                    let ctrl = &mut *ctrl_ptr;
+                    if ctrl.icon_installed
+                        && let Some(mut nid) = ctrl.nid
+                    {
+                        use windows_sys::Win32::UI::Shell::{NIF_TIP, NIM_MODIFY, Shell_NotifyIconW};
+                        let tip = if wparam > 0 {
+                            format!("Agents Station ({wparam} waiting · :{})", ctrl.cfg.port)
+                        } else {
+                            format!("Agents Station (127.0.0.1:{})", ctrl.cfg.port)
+                        };
+                        nid.uFlags = NIF_TIP;
+                        copy_wide(&mut nid.szTip, &tip);
+                        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+                        ctrl.nid = Some(nid);
+                    }
                 }
                 return 0;
             }
@@ -984,6 +1006,24 @@ pub fn notify_tray_hwnd_hold_alert(hwnd_raw: isize, kind: &str) -> bool {
     #[cfg(not(windows))]
     {
         let _ = (hwnd_raw, kind);
+        false
+    }
+}
+
+/// Updates the tray icon tooltip badge with the current count of pending approvals.
+pub fn update_tray_badge(hwnd_raw: isize, pending_count: usize) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
+        if hwnd_raw == 0 {
+            return false;
+        }
+        unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_UPDATE_BADGE, pending_count, 0) != 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd_raw, pending_count);
         false
     }
 }
