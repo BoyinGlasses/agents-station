@@ -72,15 +72,20 @@ pub struct DemoEmittedEvent {
     pub subagent_id: Option<String>,
 }
 
-struct DemoProjectSpec {
-    name: &'static str,
-    dir: &'static str,
-    agent: &'static str,
-    prompt: &'static str,
+struct DemoTaskSpec {
+    prompt_en: &'static str,
+    prompt_vi: &'static str,
     steps: &'static [(&'static str, &'static str)],
     deploy: Option<&'static str>,
     has_sub: Option<(&'static str, &'static str)>,
     has_wait: Option<&'static str>,
+}
+
+struct DemoProjectSpec {
+    name: &'static str,
+    dir: &'static str,
+    agent: &'static str,
+    tasks: &'static [DemoTaskSpec],
 }
 
 const DEMO_PROJECTS: [DemoProjectSpec; 6] = [
@@ -88,103 +93,254 @@ const DEMO_PROJECTS: [DemoProjectSpec; 6] = [
         name: "shop-api",
         dir: "~/projects/shop-api",
         agent: "claude",
-        prompt: "Fix cart pagination edge cases and add tests",
-        steps: &[
-            ("read", "src/routes/cart.ts"),
-            ("grep", "paginate"),
-            ("edit", "src/routes/cart.ts"),
-            ("test", "npm test"),
-            ("testfail", "npm test"),
-            ("edit", "src/routes/cart.test.ts"),
-            ("test", "npm test"),
-            ("testok", "npm test"),
+        tasks: &[
+            DemoTaskSpec {
+                prompt_en: "Fix cart pagination edge cases and add tests",
+                prompt_vi: "Sửa lỗi phân trang giỏ hàng và thêm unit test",
+                steps: &[
+                    ("read", "src/routes/cart.ts"),
+                    ("grep", "paginate"),
+                    ("edit", "src/routes/cart.ts"),
+                    ("test", "npm test"),
+                    ("testfail", "npm test"),
+                    ("edit", "src/routes/cart.test.ts"),
+                    ("test", "npm test"),
+                    ("testok", "npm test"),
+                ],
+                deploy: Some("v2.4.1"),
+                has_sub: None,
+                has_wait: Some("Approve DB migration for cart index?"),
+            },
+            DemoTaskSpec {
+                prompt_en: "Add idempotency keys to checkout webhook",
+                prompt_vi: "Thêm idempotency key cho webhook thanh toán",
+                steps: &[
+                    ("read", "src/routes/checkout.ts"),
+                    ("edit", "src/routes/checkout.ts"),
+                    ("test", "npm test"),
+                    ("testok", "npm test"),
+                ],
+                deploy: Some("v2.4.2"),
+                has_sub: Some(("Explore", "Verify webhook retry backoff")),
+                has_wait: None,
+            },
         ],
-        deploy: Some("v2.4.1"),
-        has_sub: None,
-        has_wait: Some("Approve DB migration for cart index?"),
     },
     DemoProjectSpec {
         name: "landing-page",
         dir: "~/projects/landing-page",
         agent: "codex",
-        prompt: "Refresh hero visual and optimize WebP images",
-        steps: &[
-            ("read", "app/page.tsx"),
-            ("edit", "components/Hero.tsx"),
-            ("write", "components/HeroArt.tsx"),
-            ("bash", "npm run build"),
-            ("fetch", "dribbble.com"),
+        tasks: &[
+            DemoTaskSpec {
+                prompt_en: "Refresh hero visual and optimize WebP images",
+                prompt_vi: "Làm mới ảnh hero và tối ưu nén WebP",
+                steps: &[
+                    ("read", "app/page.tsx"),
+                    ("edit", "components/Hero.tsx"),
+                    ("write", "components/HeroArt.tsx"),
+                    ("bash", "npm run build"),
+                    ("fetch", "dribbble.com"),
+                ],
+                deploy: None,
+                has_sub: Some(("general-purpose", "Audit hero contrast & responsive layout")),
+                has_wait: None,
+            },
+            DemoTaskSpec {
+                prompt_en: "Tune Lighthouse LCP below 1.2s on mobile",
+                prompt_vi: "Tối ưu Lighthouse LCP dưới 1.2s trên di động",
+                steps: &[
+                    ("read", "app/layout.tsx"),
+                    ("edit", "components/Hero.tsx"),
+                    ("bash", "npm run build"),
+                ],
+                deploy: Some("landing"),
+                has_sub: None,
+                has_wait: None,
+            },
         ],
-        deploy: None,
-        has_sub: Some(("general-purpose", "Audit hero contrast & responsive layout")),
-        has_wait: None,
     },
     DemoProjectSpec {
         name: "data-pipeline",
         dir: "~/projects/data-pipeline",
         agent: "opencode",
-        prompt: "Deduplicate orders ETL and verify daily DAG",
-        steps: &[
-            ("read", "etl/orders.py"),
-            ("edit", "etl/orders.py"),
-            ("test", "pytest"),
-            ("testok", "pytest"),
-            ("web", "pandas drop_duplicates subset"),
+        tasks: &[
+            DemoTaskSpec {
+                prompt_en: "Deduplicate orders ETL and verify daily DAG",
+                prompt_vi: "Khử trùng lặp ETL đơn hàng và kiểm tra DAG hằng ngày",
+                steps: &[
+                    ("read", "etl/orders.py"),
+                    ("edit", "etl/orders.py"),
+                    ("test", "pytest"),
+                    ("testok", "pytest"),
+                    ("web", "pandas drop_duplicates subset"),
+                ],
+                deploy: None,
+                has_sub: Some(("Explore", "Inspect Airflow daily schedule DAG")),
+                has_wait: Some("Approve backfill on staging warehouse?"),
+            },
+            DemoTaskSpec {
+                prompt_en: "Add schema drift alert on revenue rollup",
+                prompt_vi: "Thêm cảnh báo lệch schema cho bảng doanh thu",
+                steps: &[
+                    ("read", "etl/revenue.py"),
+                    ("edit", "etl/revenue.py"),
+                    ("test", "pytest"),
+                    ("testok", "pytest"),
+                ],
+                deploy: None,
+                has_sub: None,
+                has_wait: None,
+            },
         ],
-        deploy: None,
-        has_sub: Some(("Explore", "Inspect Airflow daily schedule DAG")),
-        has_wait: Some("Approve backfill on staging warehouse?"),
     },
     DemoProjectSpec {
         name: "mobile-app",
         dir: "~/projects/mobile-app",
-        agent: "zcode",
-        prompt: "Fix Google OAuth login & keyboard avoidance",
-        steps: &[
-            ("read", "src/screens/Login.tsx"),
-            ("web", "expo auth session google"),
-            ("edit", "src/screens/Login.tsx"),
-            ("bash", "tsc --noEmit"),
-            ("test", "playwright"),
-            ("testok", "playwright"),
+        agent: "antigravity",
+        tasks: &[
+            DemoTaskSpec {
+                prompt_en: "Fix Google OAuth login & keyboard avoidance",
+                prompt_vi: "Sửa đăng nhập Google OAuth và tự né bàn phím",
+                steps: &[
+                    ("read", "src/screens/Login.tsx"),
+                    ("web", "expo auth session google"),
+                    ("edit", "src/screens/Login.tsx"),
+                    ("bash", "tsc --noEmit"),
+                    ("test", "playwright"),
+                    ("testok", "playwright"),
+                ],
+                deploy: None,
+                has_sub: None,
+                has_wait: None,
+            },
+            DemoTaskSpec {
+                prompt_en: "Cache offline order receipt thumbnails",
+                prompt_vi: "Lưu cache ảnh biên nhận khi mất mạng",
+                steps: &[
+                    ("read", "src/cache/images.ts"),
+                    ("edit", "src/cache/images.ts"),
+                    ("test", "playwright"),
+                    ("testok", "playwright"),
+                ],
+                deploy: None,
+                has_sub: Some(("Explore", "Check SQLite cache eviction")),
+                has_wait: None,
+            },
         ],
-        deploy: None,
-        has_sub: None,
-        has_wait: None,
     },
     DemoProjectSpec {
         name: "docs-site",
         dir: "~/projects/docs-site",
         agent: "antigravity",
-        prompt: "Update installation guide and build static docs",
-        steps: &[
-            ("read", "docs/intro.md"),
-            ("write", "docs/install.md"),
-            ("bash", "npm run docs:build"),
+        tasks: &[
+            DemoTaskSpec {
+                prompt_en: "Update installation guide and build static docs",
+                prompt_vi: "Cập nhật hướng dẫn cài đặt và build trang tài liệu",
+                steps: &[
+                    ("read", "docs/intro.md"),
+                    ("write", "docs/install.md"),
+                    ("bash", "npm run docs:build"),
+                ],
+                deploy: Some("docs"),
+                has_sub: None,
+                has_wait: None,
+            },
+            DemoTaskSpec {
+                prompt_en: "Add Vietnamese & Thai quickstart examples",
+                prompt_vi: "Thêm ví dụ bắt đầu nhanh tiếng Việt & Thái",
+                steps: &[
+                    ("read", "docs/quickstart.md"),
+                    ("write", "docs/quickstart.vi.md"),
+                    ("bash", "npm run docs:build"),
+                ],
+                deploy: Some("docs"),
+                has_sub: None,
+                has_wait: None,
+            },
         ],
-        deploy: Some("docs"),
-        has_sub: None,
-        has_wait: None,
     },
     DemoProjectSpec {
         name: "infra",
         dir: "~/projects/infra",
         agent: "claude",
-        prompt: "Update staging Terraform autoscaling rules",
-        steps: &[
-            ("read", "terraform/staging.tf"),
-            ("edit", "terraform/staging.tf"),
-            ("bash", "terraform plan"),
+        tasks: &[
+            DemoTaskSpec {
+                prompt_en: "Update staging Terraform autoscaling rules",
+                prompt_vi: "Cập nhật luật autoscaling Terraform trên staging",
+                steps: &[
+                    ("read", "terraform/staging.tf"),
+                    ("edit", "terraform/staging.tf"),
+                    ("bash", "terraform plan"),
+                ],
+                deploy: None,
+                has_sub: None,
+                has_wait: Some("Run terraform apply on staging?"),
+            },
+            DemoTaskSpec {
+                prompt_en: "Rotate TLS edge certificates before expiry",
+                prompt_vi: "Gia hạn chứng chỉ TLS biên trước ngày hết hạn",
+                steps: &[
+                    ("read", "terraform/edge_tls.tf"),
+                    ("edit", "terraform/edge_tls.tf"),
+                    ("bash", "terraform plan"),
+                ],
+                deploy: None,
+                has_sub: None,
+                has_wait: None,
+            },
         ],
-        deploy: None,
-        has_sub: None,
-        has_wait: Some("Run terraform apply on staging?"),
     },
 ];
+
+/// Demo host telemetry matching Oracle `demoMac` (RAM/Swap/CPU/Top processes).
+#[derive(Debug, Clone)]
+pub struct DemoMacSnapshot {
+    pub ram_used_gb: f32,
+    pub ram_total_gb: f32,
+    pub swap_used_gb: f32,
+    pub cpu_pct: f32,
+    pub battery_pct: u8,
+    pub charging: bool,
+}
+
+/// Demo token burn breakdown matching Oracle `demoBurn` (`today` & `7d` USD + model shares).
+#[derive(Debug, Clone)]
+pub struct DemoBurnSnapshot {
+    pub today_usd: f64,
+    pub week_usd: f64,
+    pub opus_share: f32,
+    pub sonnet_share: f32,
+    pub haiku_share: f32,
+}
+
+pub fn demo_mac(sim_secs: f32, office_minutes: f32) -> DemoMacSnapshot {
+    let wave = (sim_secs * 0.17).sin();
+    let (battery_pct, charging) = demo_battery(office_minutes);
+    DemoMacSnapshot {
+        ram_used_gb: (10.8 + wave * 1.4).clamp(8.5, 14.2),
+        ram_total_gb: 16.0,
+        swap_used_gb: (1.2 + (sim_secs * 0.09).cos().abs() * 0.8),
+        cpu_pct: (34.0 + wave * 18.0).clamp(12.0, 78.0),
+        battery_pct,
+        charging,
+    }
+}
+
+pub fn demo_burn(sim_secs: f32) -> DemoBurnSnapshot {
+    let bump = (sim_secs as f64 / 60.0) * 0.18;
+    DemoBurnSnapshot {
+        today_usd: 14.60 + bump,
+        week_usd: 86.40 + bump,
+        opus_share: 0.42,
+        sonnet_share: 0.46,
+        haiku_share: 0.12,
+    }
+}
 
 #[derive(Resource, Debug, Clone, Default)]
 pub struct DemoSimState {
     pub active: bool,
+    pub lang: String,
     pub sim_secs: f32,
     pub seq: u64,
     pub release_minor: u32,
@@ -205,29 +361,34 @@ impl DemoSimState {
         self.logs.clear();
         self.sub_order.clear();
         self.recent_events.clear();
+        let is_vi = self.lang.eq_ignore_ascii_case("vi");
         self.sessions = DEMO_PROJECTS
             .iter()
             .enumerate()
-            .map(|(i, p)| LiveDemoSession {
-                id: format!("demo-{i}"),
-                agent: p.agent.to_owned(),
-                name: p.name.to_owned(),
-                dir: p.dir.to_owned(),
-                desk: i,
-                status: "rest".to_owned(),
-                last_prompt: p.prompt.to_owned(),
-                tool_kind: None,
-                tool_label: None,
-                cost_usd: 0.4 + i as f64 * 0.9,
-                ctx_tokens: if i == 0 { 168_000 } else { 38_000 + i as u64 * 21_000 },
-                ctx_max: 200_000,
-                commits: 0,
-                subagents: Vec::new(),
-                task_idx: 0,
-                step_idx: 0,
-                next_step_at: 0.4 + i as f32 * 0.65,
-                resting: true,
-                waiting_perm: false,
+            .map(|(i, p)| {
+                let t0 = &p.tasks[0];
+                let prompt = if is_vi { t0.prompt_vi } else { t0.prompt_en };
+                LiveDemoSession {
+                    id: format!("demo-{i}"),
+                    agent: p.agent.to_owned(),
+                    name: p.name.to_owned(),
+                    dir: p.dir.to_owned(),
+                    desk: i,
+                    status: "rest".to_owned(),
+                    last_prompt: prompt.to_owned(),
+                    tool_kind: None,
+                    tool_label: None,
+                    cost_usd: 0.4 + i as f64 * 0.9,
+                    ctx_tokens: if i == 0 { 168_000 } else { 38_000 + i as u64 * 21_000 },
+                    ctx_max: 200_000,
+                    commits: 0,
+                    subagents: Vec::new(),
+                    task_idx: 0,
+                    step_idx: 0,
+                    next_step_at: 0.4 + i as f32 * 0.65,
+                    resting: true,
+                    waiting_perm: false,
+                }
             })
             .collect();
         self.push_log("demo-0", "Continued from previous cart pagination session".to_owned());
@@ -290,12 +451,15 @@ impl DemoSimState {
 
         let mut pending_logs: Vec<(String, String)> = Vec::new();
 
+        let is_vi = self.lang.eq_ignore_ascii_case("vi");
         for i in 0..self.sessions.len() {
             if now < self.sessions[i].next_step_at {
                 continue;
             }
-            let spec = &DEMO_PROJECTS[i % DEMO_PROJECTS.len()];
+            let proj = &DEMO_PROJECTS[i % DEMO_PROJECTS.len()];
             let s = &mut self.sessions[i];
+            let spec = &proj.tasks[s.task_idx % proj.tasks.len()];
+            let prompt = if is_vi { spec.prompt_vi } else { spec.prompt_en };
 
             // Start a new task from rest
             if s.resting {
@@ -303,12 +467,12 @@ impl DemoSimState {
                 s.waiting_perm = false;
                 s.status = "work".to_owned();
                 s.step_idx = 0;
-                s.last_prompt = spec.prompt.to_owned();
+                s.last_prompt = prompt.to_owned();
                 s.tool_kind = Some("prompt".to_owned());
-                s.tool_label = Some(spec.prompt.to_owned());
+                s.tool_label = Some(prompt.to_owned());
                 s.next_step_at = now + 1.8;
                 self.seq += 1;
-                pending_logs.push((s.id.clone(), format!("User: {}", spec.prompt)));
+                pending_logs.push((s.id.clone(), format!("User: {prompt}")));
                 emitted.push(DemoEmittedEvent {
                     seq: self.seq,
                     session_id: s.id.clone(),
@@ -316,7 +480,7 @@ impl DemoSimState {
                     agent: s.agent.clone(),
                     desk: s.desk,
                     event_type: "prompt".to_owned(),
-                    label: spec.prompt.to_owned(),
+                    label: prompt.to_owned(),
                     subagent_id: None,
                 });
                 continue;
@@ -442,7 +606,7 @@ impl DemoSimState {
                 agent: s.agent.clone(),
                 desk: s.desk,
                 event_type: "commit".to_owned(),
-                label: spec.prompt.to_owned(),
+                label: prompt.to_owned(),
                 subagent_id: None,
             });
 
