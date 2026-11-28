@@ -109,6 +109,14 @@ mod tests {
             ledger.lines().any(|l| l.trim() == expected_status),
             "PARITY_LEDGER.md missing exact summary line `{expected_status}`"
         );
+        assert!(
+            ledger.contains("public/assets/brands/ministop.svg"),
+            "PARITY_LEDGER.md must track public/assets/brands/ministop.svg"
+        );
+        assert!(
+            ledger.contains("v4-audit-2026-11-28"),
+            "PARITY_LEDGER.md must carry the verified 2026-11-28 v4 audit header marker"
+        );
     }
 
     #[test]
