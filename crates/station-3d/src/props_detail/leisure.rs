@@ -246,7 +246,7 @@ fn spawn_wall_tv(
         },
         fonts,
     );
-    let screen_mat = palette.textured_unlit(images, materials, tv_surf);
+    let screen_mat = palette.textured_unlit_screen(images, materials, tv_surf);
 
     commands
         .spawn((
@@ -263,7 +263,7 @@ fn spawn_wall_tv(
         .with_children(|g| {
             g.spawn((
                 WorldEntity,
-                Mesh3d(palette.unit_box.clone()),
+                Mesh3d(palette.unit_rbox.clone()),
                 MeshMaterial3d(bezel),
                 Transform::from_scale(Vec3::new(2.32, 1.34, 0.08)),
             ));
@@ -317,10 +317,10 @@ fn spawn_arcade(
             Visibility::default(),
         ))
         .with_children(|g| {
-            // Main cabinet + neon side strips
+            // Main rounded cabinet + neon side strips
             g.spawn((
                 WorldEntity,
-                Mesh3d(palette.unit_box.clone()),
+                Mesh3d(palette.unit_rbox.clone()),
                 MeshMaterial3d(cab_m),
                 Transform::from_xyz(0.0, 0.875, 0.0).with_scale(Vec3::new(0.8, 1.75, 0.7)),
             ));
@@ -335,7 +335,7 @@ fn spawn_arcade(
             // Angled control deck + joystick + 3 buttons (`arcade.js:44-47`)
             g.spawn((
                 WorldEntity,
-                Mesh3d(palette.unit_box.clone()),
+                Mesh3d(palette.unit_rbox.clone()),
                 MeshMaterial3d(deck_m),
                 Transform::from_xyz(0.0, 0.98, 0.42)
                     .with_rotation(Quat::from_rotation_x(0.25))
@@ -823,14 +823,12 @@ fn spawn_billiards(
                 .with_scale(Vec3::new(BIL_BALL_R * 2.0, 0.01, BIL_BALL_R * 2.0)),
             Visibility::Hidden,
         ));
-        // Burgundy rug under pool table (`billiards.js:47`)
+        // Rounded burgundy rug under pool table (`billiards.js:47`)
         g.spawn((
             WorldEntity,
-            Mesh3d(palette.unit_plane.clone()),
+            Mesh3d(palette.unit_rug_rounded.clone()),
             MeshMaterial3d(rug_m),
-            Transform::from_xyz(0.0, 0.008, 0.0)
-                .with_rotation(Quat::from_rotation_x(-FRAC_PI_2))
-                .with_scale(Vec3::new(2.4, 3.2, 1.0)),
+            Transform::from_xyz(0.0, 0.008, 0.0).with_scale(Vec3::new(2.4, 0.014, 3.2)),
         ));
         // Apron, lip, 6 turned walnut legs + collars/feet, stretcher (`billiards.js:50-58`)
         g.spawn((
@@ -967,11 +965,20 @@ fn spawn_billiards(
                 Transform::from_xyz(px, BIL_CLOTH_Y - 0.042, pz)
                     .with_scale(Vec3::new(pr * 2.0, 0.09, pr * 2.0)),
             ));
+            // 3-part pocket jaw: leather ring cap, vertical leather skirt, brass rim (`billiards.js:80-82`)
             g.spawn((
                 WorldEntity,
                 Mesh3d(palette.bil_pocket_arc_mesh.clone()),
                 MeshMaterial3d(leather_hood_m.clone()),
-                Transform::from_xyz(px, BIL_RAIL_Y + 0.002, pz)
+                Transform::from_xyz(px, BIL_RAIL_Y + 0.006, pz)
+                    .with_rotation(hood_rot)
+                    .with_scale(Vec3::new(sc * 1.24, sc * 1.24, 0.45)),
+            ));
+            g.spawn((
+                WorldEntity,
+                Mesh3d(palette.bil_pocket_arc_mesh.clone()),
+                MeshMaterial3d(leather_hood_m.clone()),
+                Transform::from_xyz(px, BIL_RAIL_Y - 0.022, pz)
                     .with_rotation(hood_rot)
                     .with_scale(Vec3::new(sc * 1.18, sc * 1.18, 2.2)),
             ));
@@ -1176,7 +1183,7 @@ fn spawn_karaoke_booth(
     let base = palette.mat(materials, "#24222A", 0.6, 0.0);
     let floor_m = palette.mat(materials, "#141418", 0.3, 0.2);
     let roof_cap = palette.mat(materials, "#E6DDF5", 0.6, 0.0);
-    let glass = palette.glass(materials, "#D7E6F5", 0.14);
+    let glass = palette.glass_front(materials, "#D7E6F5", 0.14, 0.05, 0.30);
     let ceil_mat = palette.owned_emissive(materials, "#B98CFF", 1.3);
     let led_mat = palette.owned_emissive(materials, "#FF4FB0", 1.9);
     let bezel_m = palette.mat(materials, "#0C0D10", 0.3, 0.1);
@@ -1188,11 +1195,10 @@ fn spawn_karaoke_booth(
     let hp_m = palette.mat(materials, "#F2F2F4", 0.5, 0.0);
     let cushion_m = palette.mat(materials, "#C2477F", 0.85, 0.0);
     let chrome = palette.mat(materials, "#C9CDD3", 0.25, 0.7);
-    let lyric_m = palette.emissive(materials, "#FF4FB0", 1.8);
 
-    let band_m = palette.textured_unlit(images, materials, draw_karaoke_band("KARAOKE", fonts));
-    let qr_m = palette.textured_unlit(images, materials, draw_karaoke_qr_badge(fonts));
-    let ktv_scr = palette.textured_unlit(
+    let band_m = palette.textured_unlit_screen(images, materials, draw_karaoke_band("KARAOKE", fonts));
+    let qr_m = palette.textured_unlit_alpha(images, materials, draw_karaoke_qr_badge(fonts));
+    let ktv_scr = palette.textured_unlit_screen(
         images,
         materials,
         draw_karaoke_screen_live(fonts, &KaraokeScreenStage::Idle { phase: 0.0 }, "en"),
@@ -1250,6 +1256,7 @@ fn spawn_karaoke_booth(
                 MeshMaterial3d(frame.clone()),
                 Transform::from_xyz(0.0, TOP + 0.04, 0.0)
                     .with_scale(Vec3::new(HX * 2.0 + 0.08, 0.08, HZ * 2.0 + 0.08)),
+                bevy::pbr::NotShadowCaster,
             ));
             g.spawn((
                 WorldEntity,
@@ -1257,6 +1264,7 @@ fn spawn_karaoke_booth(
                 MeshMaterial3d(roof_cap),
                 Transform::from_xyz(0.0, TOP + 0.085, 0.0)
                     .with_scale(Vec3::new(HX * 2.0 - 0.02, 0.012, HZ * 2.0 - 0.02)),
+                bevy::pbr::NotShadowCaster,
             ));
             g.spawn((
                 WorldEntity,
@@ -1264,6 +1272,7 @@ fn spawn_karaoke_booth(
                 MeshMaterial3d(ceil_mat.clone()),
                 Transform::from_xyz(0.0, TOP - 0.006, 0.0)
                     .with_scale(Vec3::new(HX * 2.0 - 0.30, 0.012, HZ * 2.0 - 0.30)),
+                bevy::pbr::NotShadowCaster,
             ));
             // Perimeter magenta LED strips (`karaoke.js:43-46`)
             for y in [TOP + 0.003, 0.074] {
@@ -1274,6 +1283,7 @@ fn spawn_karaoke_booth(
                         MeshMaterial3d(led_mat.clone()),
                         Transform::from_xyz(0.0, y, sz * (HZ + 0.045))
                             .with_scale(Vec3::new(HX * 2.0 + 0.09, 0.018, 0.012)),
+                        bevy::pbr::NotShadowCaster,
                     ));
                 }
                 for sx in [-1.0_f32, 1.0] {
@@ -1283,6 +1293,7 @@ fn spawn_karaoke_booth(
                         MeshMaterial3d(led_mat.clone()),
                         Transform::from_xyz(sx * (HX + 0.045), y, 0.0)
                             .with_scale(Vec3::new(0.012, 0.018, HZ * 2.0 + 0.09)),
+                        bevy::pbr::NotShadowCaster,
                     ));
                 }
             }
@@ -1331,14 +1342,6 @@ fn spawn_karaoke_booth(
                     ))
                     .id();
             }
-            g.spawn((
-                WorldEntity,
-                KaraokeLyricBar { phase: 0.0 },
-                Mesh3d(palette.unit_box.clone()),
-                MeshMaterial3d(lyric_m),
-                Transform::from_xyz(-0.18, 1.29, -HZ + 0.093)
-                    .with_scale(Vec3::new(0.28, 0.016, 0.004)),
-            ));
 
             // Dual wall speakers (`karaoke.js:55-58`)
             for sx in [-1.0_f32, 1.0] {
@@ -1382,7 +1385,7 @@ fn spawn_karaoke_booth(
                         KaraokeMic,
                         Transform::from_xyz(mx, 1.01, -HZ + 0.12)
                             .with_rotation(Quat::from_rotation_z(FRAC_PI_2 - 0.1)),
-                        Visibility::Hidden,
+                        Visibility::Inherited,
                     ))
                     .with_children(|m| {
                     m.spawn((
@@ -1418,11 +1421,9 @@ fn spawn_karaoke_booth(
                 ));
                 hp.spawn((
                     WorldEntity,
-                    Mesh3d(palette.unit_torus.clone()),
+                    Mesh3d(palette.bag_handle_mesh.clone()),
                     MeshMaterial3d(hp_m.clone()),
-                    Transform::from_xyz(0.0, 0.01, 0.04)
-                        .with_rotation(Quat::from_rotation_x(FRAC_PI_2))
-                        .with_scale(Vec3::new(0.14, 0.02, 0.14)),
+                    Transform::from_xyz(0.0, 0.0, 0.04).with_scale(Vec3::splat(1.75)),
                 ));
                 for sx in [-1.0_f32, 1.0] {
                     hp.spawn((
@@ -1481,6 +1482,7 @@ fn spawn_karaoke_booth(
                 MeshMaterial3d(glass.clone()),
                 Transform::from_xyz(-HX, 1.17, 0.0)
                     .with_scale(Vec3::new(0.012, 1.48, HZ * 2.0 - 0.06)),
+                bevy::pbr::NotShadowCaster,
             ));
             for y in [0.42_f32, 1.92] {
                 g.spawn((
@@ -1576,6 +1578,7 @@ fn spawn_karaoke_booth(
                         MeshMaterial3d(glass),
                         Transform::from_xyz(-DW * 0.5, 1.06, 0.0)
                             .with_scale(Vec3::new(DW - 0.04, 1.90, 0.01)),
+                        bevy::pbr::NotShadowCaster,
                     ));
                     d.spawn((
                         WorldEntity,
@@ -1805,7 +1808,10 @@ pub fn animate_leisure_system(
             .as_deref()
             .map(|p| p.dev_servers.iter().filter(|d| d.alive).count())
             .unwrap_or(0);
-        let today_summary = format!("{dev_alive} servers · {} workers", working + waiting + resting);
+        let today_summary = station_canvas2d::office_surfaces::format_wall_tv_today(
+            (working + waiting) * 6 + dev_alive * 3,
+            (working + dev_alive) * 4,
+        );
         let mut hasher = DefaultHasher::new();
         clock_hhmm.hash(&mut hasher);
         cpu_pct.hash(&mut hasher);
@@ -1814,6 +1820,7 @@ pub fn animate_leisure_system(
         waiting.hash(&mut hasher);
         resting.hash(&mut hasher);
         dev_alive.hash(&mut hasher);
+        night.hash(&mut hasher);
         let snap_hash = hasher.finish();
 
         for mut wtv in &mut screens.wall_tv_q {
@@ -1829,6 +1836,17 @@ pub fn animate_leisure_system(
                     images.as_deref_mut(),
                 ) {
                     let fe = shared_f.get_or_init();
+                    let mut pulse_30m = [0u32; 30];
+                    let active_n = (working + waiting) as u32;
+                    for (bi, slot) in pulse_30m.iter_mut().enumerate() {
+                        *slot = if active_n > 0 {
+                            (active_n + ((bi as u32 * 5 + cpu_pct as u32) % 4)).min(9)
+                        } else if bi >= 24 {
+                            1
+                        } else {
+                            0
+                        };
+                    }
                     let surf = draw_wall_tv_live(
                         fe,
                         &TvStatsInput {
@@ -1841,11 +1859,15 @@ pub fn animate_leisure_system(
                             waiting,
                             resting,
                             today_summary: today_summary.clone(),
-                            plan_pct: Some(52),
-                            pulse_30m: [((working + 1) as u32).min(9); 30],
+                            plan_pct: ram_pct,
+                            pulse_30m,
                         },
                     );
                     if WorldPalette::update_material_surface(&wtv.screen_mat, mats, imgs, surf) {
+                        if let Some(m) = mats.get_mut(&wtv.screen_mat) {
+                            let s = if night { 1.35 * 1.25 } else { 1.35 };
+                            m.base_color = Color::LinearRgba(LinearRgba::new(s, s, s, 1.0));
+                        }
                         wtv.last_hash = snap_hash;
                     }
                 }
@@ -2320,11 +2342,12 @@ pub fn animate_leisure_system(
             dtf.rotation = Quat::from_rotation_y(-ktv.door_open);
         }
 
-        let ktv_active = ktv_stage_enum != KaraokeStage::Idle || ktv.target_open > 0.2;
-        let mic_vis = if ktv_active {
-            Visibility::Inherited
-        } else {
+        // Shelf mics rest on shelf when idle, hidden only while singers hold them (`karaoke.js:60-66`)
+        let singing = ktv_stage_enum == KaraokeStage::Singing;
+        let mic_vis = if singing {
             Visibility::Hidden
+        } else {
+            Visibility::Inherited
         };
         for m_ent in ktv.mic_ents {
             if let Ok(mut mv) = ktv_sys.vis_q.get_mut(m_ent)
@@ -2333,7 +2356,6 @@ pub fn animate_leisure_system(
                 *mv = mic_vis;
             }
         }
-        let singing = ktv_stage_enum == KaraokeStage::Singing;
         let note_vis = if singing {
             Visibility::Inherited
         } else {
@@ -2494,9 +2516,9 @@ mod tests {
         let px0 = app.world().resource::<Assets<Image>>().get(&screen_img).unwrap().data.as_ref().unwrap()[0..4].to_vec();
         assert_eq!(px0, vec![0x15, 0x17, 0x1B, 0xFF]);
 
-        // Idle karaoke hides both mics and floating note sprites
+        // Idle karaoke shows both shelf mics and hides floating note sprites
         for (mic_v,) in app.world_mut().query_filtered::<(&Visibility,), With<KaraokeMic>>().iter(app.world()) {
-            assert_eq!(*mic_v, Visibility::Hidden);
+            assert_eq!(*mic_v, Visibility::Inherited);
         }
         for (note_v,) in app.world_mut().query_filtered::<(&Visibility,), With<KaraokeNoteSprite>>().iter(app.world()) {
             assert_eq!(*note_v, Visibility::Hidden);
@@ -2534,5 +2556,53 @@ mod tests {
         assert!(q1.angle_between(q0) > 0.05 && !q1.is_nan());
         let q_still = integrate_ball_roll(q1, Vec2::ZERO, 1.0 / 60.0, 0.028);
         assert!(!q_still.is_nan());
+    }
+
+    #[test]
+    fn karaoke_roof_has_not_shadow_caster_and_mics_visible_when_idle() {
+        let mut app = crate::tests::minimal_3d_test_app(OfficeLayout::Pro);
+        app.update();
+
+        let ktv_ent = app
+            .world_mut()
+            .query_filtered::<Entity, With<KaraokeBooth>>()
+            .single(app.world())
+            .expect("Pro must spawn KaraokeBooth");
+        let children: Vec<Entity> = app
+            .world()
+            .get::<Children>(ktv_ent)
+            .expect("KaraokeBooth children")
+            .iter()
+            .collect();
+        let mut roof_no_shadow = false;
+        for child in children {
+            if let Some(tf) = app.world().get::<Transform>(child)
+                && (tf.translation.y - 2.24).abs() < 0.05
+                && tf.scale.x > 1.0
+            {
+                roof_no_shadow = app.world().get::<bevy::pbr::NotShadowCaster>(child).is_some();
+            }
+        }
+        assert!(roof_no_shadow, "Karaoke roof must carry NotShadowCaster");
+
+        let mut mic_count = 0usize;
+        for vis in app
+            .world_mut()
+            .query_filtered::<&Visibility, With<KaraokeMic>>()
+            .iter(app.world())
+        {
+            assert_eq!(
+                *vis,
+                Visibility::Inherited,
+                "Karaoke shelf mics must be visible when booth is idle"
+            );
+            mic_count += 1;
+        }
+        assert_eq!(mic_count, 2);
+        assert_eq!(
+            app.world_mut().query::<&KaraokeLyricBar>().iter(app.world()).count(),
+            0,
+            "Invented KaraokeLyricBar pink box must be removed"
+        );
     }
 }
