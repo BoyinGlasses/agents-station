@@ -224,54 +224,67 @@ fn render_capture_station_ui(
 pub fn build_egui_font_definitions(bundle: &fonts::FontBundle) -> egui::FontDefinitions {
     let mut defs = egui::FontDefinitions::default();
 
-    let mut prop_names = Vec::new();
-    for (idx, bytes) in bundle.ui_regular.iter().enumerate() {
-        let name = format!("be_vietnam_pro_400_{idx}");
+    let insert_chain = |defs: &mut egui::FontDefinitions, prefix: &str, chain: &[Vec<u8>]| -> Vec<String> {
+        let mut names = Vec::with_capacity(chain.len() + 1);
+        for (idx, bytes) in chain.iter().enumerate() {
+            let name = format!("{prefix}_{idx}");
+            defs.font_data
+                .insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes.clone())));
+            names.push(name);
+        }
+        names
+    };
+
+    let mut prop_names = insert_chain(&mut defs, "be_vietnam_pro_400", &bundle.ui_regular);
+    let mut med_names = insert_chain(&mut defs, "be_vietnam_pro_500", &bundle.ui_medium);
+    let mut semi_names = insert_chain(&mut defs, "be_vietnam_pro_600", &bundle.ui_semibold);
+    let mut bold_names = insert_chain(&mut defs, "be_vietnam_pro_700", &bundle.ui_bold);
+    let mut xbold_names = insert_chain(&mut defs, "be_vietnam_pro_800", &bundle.ui_extrabold);
+    let mut mono_names = insert_chain(&mut defs, "jetbrains_mono_400", &bundle.mono_regular);
+    let mut mono_semi_names = insert_chain(&mut defs, "jetbrains_mono_600", &bundle.mono_semibold);
+
+    let insert_single = |defs: &mut egui::FontDefinitions, name: &str, bytes: &[u8]| -> String {
         defs.font_data
-            .insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes.clone())));
-        prop_names.push(name);
-    }
+            .insert(name.to_owned(), Arc::new(egui::FontData::from_owned(bytes.to_vec())));
+        name.to_owned()
+    };
 
-    let mut bold_names = Vec::new();
-    for (idx, bytes) in bundle.ui_bold.iter().enumerate() {
-        let name = format!("be_vietnam_pro_700_{idx}");
-        defs.font_data
-            .insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes.clone())));
-        bold_names.push(name);
-    }
+    let thai_400 = insert_single(&mut defs, "plex_thai_looped_400", &bundle.thai_regular);
+    let thai_500 = insert_single(&mut defs, "plex_thai_looped_500", &bundle.thai_medium);
+    let thai_600 = insert_single(&mut defs, "plex_thai_looped_600", &bundle.thai_semibold);
+    let thai_700 = insert_single(&mut defs, "plex_thai_looped_700", &bundle.thai_bold);
 
-    let mut mono_names = Vec::new();
-    for (idx, bytes) in bundle.mono_regular.iter().enumerate() {
-        let name = format!("jetbrains_mono_400_{idx}");
-        defs.font_data
-            .insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes.clone())));
-        mono_names.push(name);
-    }
+    prop_names.push(thai_400.clone());
+    mono_names.push(thai_400);
+    med_names.push(thai_500);
+    semi_names.push(thai_600.clone());
+    mono_semi_names.push(thai_600);
+    bold_names.push(thai_700.clone());
+    xbold_names.push(thai_700);
 
-    let thai_name = "plex_thai_looped_400".to_owned();
-    defs.font_data.insert(
-        thai_name.clone(),
-        Arc::new(egui::FontData::from_owned(bundle.thai_regular.clone())),
-    );
-    prop_names.push(thai_name.clone());
-    mono_names.push(thai_name);
-
-    let thai_bold_name = "plex_thai_looped_700".to_owned();
-    defs.font_data.insert(
-        thai_bold_name.clone(),
-        Arc::new(egui::FontData::from_owned(bundle.thai_bold.clone())),
-    );
-    bold_names.push(thai_bold_name);
-
-    // Keep egui's built-in fallback fonts at the tail of the bold family for symbols/emoji.
+    // Keep egui's built-in fallback fonts at the tail of each named family for symbols/emoji.
     let default_prop_tail = defs
         .families
         .get(&egui::FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
-    bold_names.extend(default_prop_tail);
-    defs.families
-        .insert(egui::FontFamily::Name(theme::FONT_BOLD.into()), bold_names);
+    let default_mono_tail = defs
+        .families
+        .get(&egui::FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default();
+
+    for (family_name, mut names, tail) in [
+        (theme::FONT_MEDIUM, med_names, &default_prop_tail),
+        (theme::FONT_SEMIBOLD, semi_names, &default_prop_tail),
+        (theme::FONT_BOLD, bold_names, &default_prop_tail),
+        (theme::FONT_EXTRABOLD, xbold_names, &default_prop_tail),
+        (theme::FONT_MONO_SEMIBOLD, mono_semi_names, &default_mono_tail),
+    ] {
+        names.extend(tail.iter().cloned());
+        defs.families
+            .insert(egui::FontFamily::Name(family_name.into()), names);
+    }
 
     let prop_family = defs.families.entry(egui::FontFamily::Proportional).or_default();
     for name in prop_names.into_iter().rev() {
@@ -302,8 +315,24 @@ fn install_fallback_bold_family(ctx: &egui::Context) {
         .get(&egui::FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
-    defs.families
-        .insert(egui::FontFamily::Name(theme::FONT_BOLD.into()), fallback);
+    let mono_fallback = defs
+        .families
+        .get(&egui::FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default();
+    for fam in [
+        theme::FONT_MEDIUM,
+        theme::FONT_SEMIBOLD,
+        theme::FONT_BOLD,
+        theme::FONT_EXTRABOLD,
+    ] {
+        defs.families
+            .insert(egui::FontFamily::Name(fam.into()), fallback.clone());
+    }
+    defs.families.insert(
+        egui::FontFamily::Name(theme::FONT_MONO_SEMIBOLD.into()),
+        mono_fallback,
+    );
     ctx.set_fonts(defs);
 }
 

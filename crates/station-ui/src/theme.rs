@@ -22,8 +22,12 @@ pub const RED: Color32 = Color32::from_rgb(0xFF, 0x5F, 0x5F);
 pub const BLUE: Color32 = Color32::from_rgb(0x6A, 0xAE, 0xFF);
 pub const LOGO: Color32 = Color32::from_rgb(0xF0, 0x8A, 0x3E);
 
-// Named bold font family registered in `install_egui_fonts` (`BeVietnamPro-700` + Thai bold).
+// Named font weight families registered in `install_egui_fonts` (`BeVietnamPro-{500,600,700,800}`, `JetBrainsMono-600`).
+pub const FONT_MEDIUM: &str = "medium";
+pub const FONT_SEMIBOLD: &str = "semibold";
 pub const FONT_BOLD: &str = "bold";
+pub const FONT_EXTRABOLD: &str = "extrabold";
+pub const FONT_MONO_SEMIBOLD: &str = "mono_semibold";
 
 // Compatibility aliases for existing HUD/drawer/lite callers while migrating to exact tokens.
 pub const BG_DEEP: Color32 = BG;
@@ -43,6 +47,34 @@ pub const TEXT_MUTED: Color32 = MUTED;
 pub fn heading_bold(text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text)
         .font(FontId::new(size, FontFamily::Name(FONT_BOLD.into())))
+        .color(INK)
+}
+
+/// Medium 500-weight label text (`BeVietnamPro-500`).
+pub fn text_medium(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text)
+        .font(FontId::new(size, FontFamily::Name(FONT_MEDIUM.into())))
+        .color(INK)
+}
+
+/// SemiBold 600-weight label text (`BeVietnamPro-600`).
+pub fn text_semibold(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text)
+        .font(FontId::new(size, FontFamily::Name(FONT_SEMIBOLD.into())))
+        .color(INK)
+}
+
+/// ExtraBold 800-weight display KPI text (`BeVietnamPro-800`).
+pub fn text_extrabold(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text)
+        .font(FontId::new(size, FontFamily::Name(FONT_EXTRABOLD.into())))
+        .color(INK)
+}
+
+/// SemiBold 600-weight monospace metric text (`JetBrainsMono-600`).
+pub fn mono_semibold(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text)
+        .font(FontId::new(size, FontFamily::Name(FONT_MONO_SEMIBOLD.into())))
         .color(INK)
 }
 
