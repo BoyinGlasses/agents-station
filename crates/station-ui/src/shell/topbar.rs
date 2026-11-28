@@ -38,13 +38,29 @@ const WEATHER_CITIES: &[(&str, &str)] = &[
     ("nt", "Nha Trang"),
 ];
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TopBarMetrics {
+    pub left_max_x: f32,
+    pub right_min_x: f32,
+}
+
 pub fn draw_topbar(
     ctx: &egui::Context,
     state: &mut UiState,
     i18n: &I18nStore,
     layout: &ShellLayout,
 ) {
+    let _ = draw_topbar_with_metrics(ctx, state, i18n, layout);
+}
+
+pub fn draw_topbar_with_metrics(
+    ctx: &egui::Context,
+    state: &mut UiState,
+    i18n: &I18nStore,
+    layout: &ShellLayout,
+) -> TopBarMetrics {
     let narrow = layout.topbar_height <= 52.0;
+    let mut metrics = TopBarMetrics::default();
     egui::TopBottomPanel::top("station_shell_topbar")
         .exact_height(layout.topbar_height)
         .frame(
@@ -70,41 +86,37 @@ pub fn draw_topbar(
                     if narrow { 14.0 } else { 15.5 },
                 ));
 
-                // HH:MM clock chip + weather chip
+                // Combined HH:MM + weather clock chip (#clock)
                 if !narrow {
-                    draw_compact_chip(
+                    let clock_text = if !state.weather_city.is_empty() {
+                        format!(
+                            "{} · {}°C {}",
+                            state.clock_label, state.weather_temp_c, state.weather_city
+                        )
+                    } else {
+                        state.clock_label.clone()
+                    };
+                    let clock_tip = if state.weather_desc.is_empty() {
+                        i18n.tr("ui.topBar.weather")
+                    } else {
+                        format!("{}: {}", i18n.tr("ui.topBar.weather"), state.weather_desc)
+                    };
+                    let resp = draw_clickable_compact_chip(
                         ui,
                         CARD,
                         LINE,
                         CornerRadius::same(7),
-                        RichText::new(&state.clock_label)
+                        RichText::new(clock_text)
                             .font(FontId::new(11.5, FontFamily::Monospace))
                             .color(MUTED),
                     );
-                    if !state.weather_city.is_empty() {
-                        let w_txt = format!("{}°C {}", state.weather_temp_c, state.weather_city);
-                        let w_tip = if state.weather_desc.is_empty() {
-                            i18n.tr("ui.topBar.weather")
-                        } else {
-                            format!("{}: {}", i18n.tr("ui.topBar.weather"), state.weather_desc)
-                        };
-                        if draw_clickable_compact_chip(
-                            ui,
-                            CARD,
-                            LINE,
-                            CornerRadius::same(7),
-                            RichText::new(w_txt).size(11.0).color(MUTED),
-                        )
-                        .on_hover_text(w_tip)
-                        .clicked()
-                        {
-                            state.settings_tab = 0;
-                            state.open_popover = Some(TopBarPopover::Settings);
-                        }
+                    if !state.weather_city.is_empty() && resp.on_hover_text(clock_tip).clicked() {
+                        state.settings_tab = 0;
+                        state.open_popover = Some(TopBarPopover::Settings);
                     }
                 }
 
-                // Optional DEMO / .demo-more / REPLAY chips
+                // Single DEMO chip + optional REPLAY chip
                 if state.demo_running {
                     draw_compact_chip(
                         ui,
@@ -113,20 +125,6 @@ pub fn draw_topbar(
                         CornerRadius::same(99),
                         heading_bold(i18n.tr("station.demoChip"), 10.5).color(DEMO_INK),
                     );
-                    if !narrow
-                        && draw_clickable_compact_chip(
-                            ui,
-                            DEMO_BG,
-                            DEMO_BORDER,
-                            CornerRadius::same(99),
-                            heading_bold("+", 10.5).color(DEMO_INK),
-                        )
-                        .on_hover_text(i18n.tr("ui.topBar.settings"))
-                        .clicked()
-                    {
-                        state.settings_tab = 3;
-                        state.open_popover = Some(TopBarPopover::Settings);
-                    }
                 }
                 if state.replay_playing && !narrow {
                     draw_compact_chip(
@@ -140,8 +138,9 @@ pub fn draw_topbar(
 
                 // 3D | 2D segmented switch
                 draw_view_switch(ui, state, i18n);
+                metrics.left_max_x = ui.cursor().left();
 
-                // Right-aligned control-room action cluster
+                // Right-aligned control-room action cluster (Harnesses moved to SessionRail '+' header)
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = if narrow { 5.0 } else { 7.0 };
 
@@ -151,7 +150,7 @@ pub fn draw_topbar(
                     } else {
                         IconKind::Sun
                     };
-                    if topbar_icon_button(ui, night_icon, state.night, false)
+                    if topbar_icon_button(ui, night_icon, state.night, 0)
                         .on_hover_text(i18n.tr("ui.topBar.nightTitle"))
                         .clicked()
                     {
@@ -159,10 +158,15 @@ pub fn draw_topbar(
                         state.push_action(UiAction::ToggleNight(state.night));
                     }
 
-                    // Phone icon button
-                    if !narrow {
+                    // Phone icon button — hidden unless LAN/Tunnel active or PhoneQr drawer open
+                    let show_phone = !narrow
+                        && (state.phone_modal.lan_on
+                            || state.phone_modal.tunnel_on
+                            || state.phone_modal.tunnel_url.is_some()
+                            || state.active_drawer == ActiveDrawer::PhoneQr);
+                    if show_phone {
                         let phone_on = state.active_drawer == ActiveDrawer::PhoneQr;
-                        if topbar_icon_button(ui, IconKind::Phone, phone_on, false)
+                        if topbar_icon_button(ui, IconKind::Phone, phone_on, 0)
                             .on_hover_text(i18n.tr("ui.topBar.phoneTitle"))
                             .clicked()
                         {
@@ -180,7 +184,7 @@ pub fn draw_topbar(
                         IconKind::Gear,
                         settings_lbl.as_deref(),
                         settings_on,
-                        false,
+                        0,
                     )
                     .on_hover_text(i18n.tr("ui.topBar.settingsTitle"))
                     .clicked()
@@ -196,7 +200,7 @@ pub fn draw_topbar(
                         IconKind::Rewind,
                         replay_lbl.as_deref(),
                         state.replay_playing,
-                        false,
+                        0,
                     )
                     .on_hover_text(i18n.tr("ui.topBar.replayTitle"))
                     .clicked()
@@ -204,7 +208,7 @@ pub fn draw_topbar(
                         state.push_action(UiAction::ToggleReplay);
                     }
 
-                    // Chat button (with red unread badge)
+                    // Chat button (with numeric red unread badge 1..4 / 5+)
                     let chat_on = state.active_drawer == ActiveDrawer::GroupChat;
                     let chat_lbl =
                         (!layout.compact_topbar_labels).then(|| i18n.tr("chat.open"));
@@ -213,13 +217,14 @@ pub fn draw_topbar(
                         IconKind::Chat,
                         chat_lbl.as_deref(),
                         chat_on,
-                        state.unread_chat > 0,
+                        state.unread_chat,
                     )
                     .on_hover_text(i18n.tr("chat.openTitle"))
                     .clicked()
                     {
                         state.open_popover = None;
                         state.unread_chat = 0;
+                        state.chat_peek_ttl_secs = 0.0;
                         state.toggle_drawer(ActiveDrawer::GroupChat);
                     }
 
@@ -229,14 +234,14 @@ pub fn draw_topbar(
                     // Plan quota pill (84x6 bar + Claude|Codex|Antigravity popover)
                     draw_plan_pill(ui, state, i18n, narrow);
 
-                    // Apps (Harnesses) pill/popover
-                    draw_apps_pill(ui, state, i18n, layout.compact_topbar_labels);
+                    metrics.right_min_x = ui.cursor().right();
                 });
             });
         });
 
     draw_active_popover(ctx, state, i18n, layout.topbar_height);
-    draw_chat_peek_toast(ctx, state, layout);
+    let _ = draw_chat_peek_toast(ctx, state, layout);
+    metrics
 }
 
 fn toggle_popover(state: &mut UiState, target: TopBarPopover) {
@@ -327,11 +332,39 @@ fn draw_view_switch(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
         });
 }
 
+fn paint_unread_badge(ui: &egui::Ui, btn_rect: Rect, count: usize) {
+    if count == 0 {
+        return;
+    }
+    let label = if count >= 5 {
+        "5+".to_owned()
+    } else {
+        count.to_string()
+    };
+    let g = ui.painter().layout_no_wrap(
+        label,
+        FontId::new(9.0, FontFamily::Name(theme::FONT_BOLD.into())),
+        Color32::WHITE,
+    );
+    let bw = (g.size().x + 7.0).max(15.0);
+    let bh = 15.0;
+    let center = btn_rect.right_top() + vec2(-3.0, 4.0);
+    let r = Rect::from_center_size(center, vec2(bw, bh));
+    ui.painter().rect_filled(r, CornerRadius::same(8), RED);
+    ui.painter()
+        .rect_stroke(r, CornerRadius::same(8), Stroke::new(1.5_f32, BAR), StrokeKind::Outside);
+    ui.painter().galley(
+        egui::pos2(r.center().x - g.size().x * 0.5, r.center().y - g.size().y * 0.5),
+        g,
+        Color32::WHITE,
+    );
+}
+
 fn topbar_icon_button(
     ui: &mut egui::Ui,
     kind: IconKind,
     active: bool,
-    show_badge: bool,
+    badge_count: usize,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
     let fill = if active {
@@ -347,11 +380,7 @@ fn topbar_icon_button(
     let icon_rect = Rect::from_center_size(rect.center(), vec2(16.0, 16.0));
     let icon_col = if active { ACCENT_HI } else { INK };
     icons::paint_icon(ui.painter(), icon_rect, kind, icon_col);
-    if show_badge {
-        let dot_pos = rect.right_top() + vec2(-8.0, 8.0);
-        ui.painter().circle_filled(dot_pos, 4.5, CARD);
-        ui.painter().circle_filled(dot_pos, 3.3, RED);
-    }
+    paint_unread_badge(ui, rect, badge_count);
     resp
 }
 
@@ -360,10 +389,10 @@ fn topbar_action_button(
     kind: IconKind,
     label: Option<&str>,
     active: bool,
-    show_badge: bool,
+    badge_count: usize,
 ) -> egui::Response {
     let Some(text) = label else {
-        return topbar_icon_button(ui, kind, active, show_badge);
+        return topbar_icon_button(ui, kind, active, badge_count);
     };
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
@@ -397,11 +426,7 @@ fn topbar_action_button(
         galley,
         INK,
     );
-    if show_badge {
-        let dot_pos = rect.right_top() + vec2(-8.0, 8.0);
-        ui.painter().circle_filled(dot_pos, 4.5, CARD);
-        ui.painter().circle_filled(dot_pos, 3.3, RED);
-    }
+    paint_unread_badge(ui, rect, badge_count);
     resp
 }
 
@@ -598,94 +623,6 @@ fn draw_plan_pill(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore, narr
     }
 }
 
-fn draw_apps_pill(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore, compact: bool) {
-    let running = state
-        .harnesses
-        .iter()
-        .filter(|h| h.status == HarnessStatus::RunningHooked)
-        .count();
-    let active = state.open_popover == Some(TopBarPopover::Apps);
-    let label_galley = (!compact).then(|| {
-        ui.painter().layout_no_wrap(
-            i18n.tr("station.apps"),
-            FontId::new(12.0, FontFamily::Name(theme::FONT_BOLD.into())),
-            INK,
-        )
-    });
-    let badge_galley = (running > 0).then(|| {
-        ui.painter().layout_no_wrap(
-            running.to_string(),
-            FontId::new(10.5, FontFamily::Name(theme::FONT_BOLD.into())),
-            Color32::from_rgb(0x8F, 0xED, 0xB8),
-        )
-    });
-
-    let pad_x = 10.0;
-    let gap = 6.0;
-    let mut w = pad_x + 15.0;
-    if let Some(g) = &label_galley {
-        w += gap + g.size().x;
-    }
-    if let Some(b) = &badge_galley {
-        w += gap + (b.size().x + 12.0).max(18.0);
-    }
-    w += pad_x;
-
-    let (rect, resp) = ui.allocate_exact_size(vec2(w.ceil(), 36.0), Sense::click());
-    let fill = if active {
-        ACCENT_SOFT
-    } else if resp.hovered() {
-        CARD_2
-    } else {
-        CARD
-    };
-    let border = if active { ACCENT_LINE } else { LINE_2 };
-    ui.painter()
-        .rect(rect, CornerRadius::same(10), fill, Stroke::new(1.0_f32, border), StrokeKind::Inside);
-
-    let cy = rect.center().y;
-    let mut x = rect.left() + pad_x;
-    let icon_rect = Rect::from_min_size(egui::pos2(x, cy - 7.5), vec2(15.0, 15.0));
-    icons::paint_icon(
-        ui.painter(),
-        icon_rect,
-        IconKind::Apps,
-        if active { ACCENT_HI } else { INK },
-    );
-    x += 15.0;
-
-    if let Some(g) = label_galley {
-        x += gap;
-        let gw = g.size().x;
-        let gh = g.size().y;
-        ui.painter().galley(egui::pos2(x, cy - gh * 0.5), g, INK);
-        x += gw;
-    }
-
-    if let Some(b) = badge_galley {
-        x += gap;
-        let bw = (b.size().x + 12.0).max(18.0);
-        let badge_r = Rect::from_min_size(egui::pos2(x, cy - 9.0), vec2(bw, 18.0));
-        ui.painter()
-            .rect_filled(badge_r, CornerRadius::same(9), GREEN_SOFT);
-        ui.painter().galley(
-            egui::pos2(
-                badge_r.center().x - b.size().x * 0.5,
-                badge_r.center().y - b.size().y * 0.5,
-            ),
-            b,
-            Color32::from_rgb(0x8F, 0xED, 0xB8),
-        );
-    }
-
-    if resp
-        .on_hover_text(i18n.tr("station.appsTitle"))
-        .clicked()
-    {
-        toggle_popover(state, TopBarPopover::Apps);
-    }
-}
-
 fn draw_active_popover(
     ctx: &egui::Context,
     state: &mut UiState,
@@ -810,22 +747,57 @@ fn draw_plan_popover(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
     });
 }
 
-fn draw_chat_peek_toast(ctx: &egui::Context, state: &mut UiState, layout: &ShellLayout) {
-    if state.unread_chat == 0
+fn is_peekable_chat_message(m: &crate::state::ChatMessage) -> bool {
+    if m.recalled {
+        return false;
+    }
+    let from = m.from.trim().to_ascii_lowercase();
+    let role = m.role.trim().to_ascii_lowercase();
+    let tag = m.tag.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+    if matches!(from.as_str(), "me" | "you" | "sys" | "system")
+        || matches!(role.as_str(), "sys" | "system" | "work" | "me")
+        || matches!(tag.as_str(), "sys" | "system" | "work")
+    {
+        return false;
+    }
+    !m.text.trim().is_empty() || m.sticker.is_some() || m.photo.is_some()
+}
+
+pub(crate) fn draw_chat_peek_toast(
+    ctx: &egui::Context,
+    state: &mut UiState,
+    layout: &ShellLayout,
+) -> bool {
+    if state.view_mode == ViewMode::Lite2D
+        || state.unread_chat == 0
         || state.active_drawer == ActiveDrawer::GroupChat
         || state.open_popover.is_some()
     {
-        return;
+        return false;
     }
     let Some(msg) = state
         .chat
         .iter()
         .rev()
-        .find(|m| m.from != "you" && !m.recalled && !m.text.trim().is_empty())
+        .find(|m| is_peekable_chat_message(m))
         .cloned()
     else {
-        return;
+        return false;
     };
+    if state.chat_peek_last_id.as_deref() != Some(msg.id.as_str()) {
+        state.chat_peek_last_id = Some(msg.id.clone());
+        state.chat_peek_ttl_secs = 4.2;
+    }
+    if state.chat_peek_ttl_secs <= 0.0 {
+        return false;
+    }
+
+    const ZALO_WHITE: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+    const ZALO_INK: Color32 = Color32::from_rgb(0x08, 0x1B, 0x3A);
+    const ZALO_MUTED: Color32 = Color32::from_rgb(0x52, 0x62, 0x7A);
+    const ZALO_BLUE: Color32 = Color32::from_rgb(0x00, 0x68, 0xFF);
+    const ZALO_BORDER: Color32 = Color32::from_rgba_premultiplied(0x08, 0x1B, 0x3A, 32);
+
     egui::Area::new(egui::Id::new("station_chat_peek_toast"))
         .order(egui::Order::Foreground)
         .anchor(
@@ -834,33 +806,113 @@ fn draw_chat_peek_toast(ctx: &egui::Context, state: &mut UiState, layout: &Shell
         )
         .show(ctx, |ui| {
             let resp = egui::Frame::NONE
-                .fill(POPOVER_BG)
-                .corner_radius(CornerRadius::same(11))
-                .inner_margin(Margin::symmetric(10, 7))
-                .stroke(Stroke::new(1.0_f32, ACCENT_LINE))
+                .fill(ZALO_WHITE)
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::symmetric(12, 10))
+                .stroke(Stroke::new(1.0_f32, ZALO_BORDER))
+                .shadow(egui::Shadow {
+                    offset: [0, 4],
+                    blur: 14,
+                    spread: 0,
+                    color: Color32::from_black_alpha(48),
+                })
                 .show(ui, |ui| {
-                    ui.set_max_width(240.0);
+                    ui.set_width(340.0 - 24.0);
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        theme::status_dot(ui, RED, 3.5);
-                        ui.label(heading_bold(&msg.sender, 11.0).color(INK));
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        // 2x2 chibi avatar cluster matching Zalo Desktop group notification
+                        let (cluster_r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+                        let palette = [
+                            Color32::from_rgb(0xEF, 0x8A, 0x5F),
+                            Color32::from_rgb(0x00, 0x68, 0xFF),
+                            Color32::from_rgb(0x2E, 0xB8, 0x72),
+                            Color32::from_rgb(0x8B, 0x5C, 0xF6),
+                        ];
+                        for (idx, (dx, dy)) in [
+                            (9.0, 9.0),
+                            (27.0, 9.0),
+                            (9.0, 27.0),
+                            (27.0, 27.0),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let c = cluster_r.min + vec2(dx, dy);
+                            ui.painter().circle_filled(c, 8.2, palette[idx]);
+                            ui.painter().circle_stroke(c, 8.2, Stroke::new(1.2_f32, ZALO_WHITE));
+                            let ch = state
+                                .sessions
+                                .get(idx)
+                                .and_then(|s| s.project.chars().next())
+                                .unwrap_or(['C', 'X', 'A', 'O'][idx]);
+                            let g = ui.painter().layout_no_wrap(
+                                ch.to_uppercase().to_string(),
+                                FontId::new(8.5, FontFamily::Name(theme::FONT_BOLD.into())),
+                                Color32::WHITE,
+                            );
+                            ui.painter().galley(
+                                egui::pos2(c.x - g.size().x * 0.5, c.y - g.size().y * 0.5),
+                                g,
+                                Color32::WHITE,
+                            );
+                        }
+
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(heading_bold(&msg.sender, 12.0).color(ZALO_INK));
+                                if !msg.ts.is_empty() {
+                                    ui.label(
+                                        RichText::new(&msg.ts)
+                                            .font(FontId::new(10.0, FontFamily::Monospace))
+                                            .color(ZALO_MUTED),
+                                    );
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    let badge = if state.unread_chat >= 5 {
+                                        "5+".to_owned()
+                                    } else {
+                                        state.unread_chat.to_string()
+                                    };
+                                    egui::Frame::NONE
+                                        .fill(ZALO_BLUE)
+                                        .corner_radius(CornerRadius::same(9))
+                                        .inner_margin(Margin::symmetric(6, 1))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                heading_bold(badge, 9.5).color(Color32::WHITE),
+                                            );
+                                        });
+                                });
+                            });
+                            let raw_body = if !msg.text.trim().is_empty() {
+                                msg.text.as_str()
+                            } else if msg.sticker.is_some() {
+                                "[Sticker]"
+                            } else {
+                                "[Photo]"
+                            };
+                            let preview: String = raw_body.chars().take(68).collect();
+                            let preview = if raw_body.chars().count() > 68 {
+                                format!("{preview}…")
+                            } else {
+                                preview
+                            };
+                            ui.label(RichText::new(preview).size(11.5).color(ZALO_MUTED));
+                        });
                     });
-                    let preview: String = msg.text.chars().take(54).collect();
-                    let preview = if msg.text.chars().count() > 54 {
-                        format!("{preview}…")
-                    } else {
-                        preview
-                    };
-                    ui.label(RichText::new(preview).size(10.5).color(MUTED));
                 })
                 .response
                 .interact(Sense::click());
             if resp.clicked() {
                 state.unread_chat = 0;
+                state.chat_peek_ttl_secs = 0.0;
                 state.open_popover = None;
                 state.active_drawer = ActiveDrawer::GroupChat;
             }
         });
+    true
 }
 
 fn draw_settings_popover(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
@@ -1479,6 +1531,116 @@ mod tests {
                 });
             });
             assert!(!out.shapes.is_empty(), "settings tab {tab} rendered empty");
+        }
+    }
+
+    #[test]
+    fn chat_peek_ignores_self_me_auto_hides_and_hides_in_lite2d() {
+        let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let bundle = crate::fonts::load_font_bundle(&assets).expect("load_font_bundle");
+        let ctx = egui::Context::default();
+        crate::install_egui_fonts(&ctx, &bundle);
+        let layout = crate::shell::compute_shell_layout(1280.0, false, false);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+            ..Default::default()
+        };
+
+        let mut state = UiState::new_live(OfficeLayout::Pro, BackdropKind::City, false);
+        state.unread_chat = 2;
+        state.chat = vec![
+            crate::state::ChatMessage {
+                id: "m-me".to_owned(),
+                from: "me".to_owned(),
+                sender: "Me".to_owned(),
+                text: "self message".to_owned(),
+                ..Default::default()
+            },
+            crate::state::ChatMessage {
+                id: "m-sys".to_owned(),
+                from: "bot".to_owned(),
+                sender: "System".to_owned(),
+                role: "sys".to_owned(),
+                text: "sys notice".to_owned(),
+                ..Default::default()
+            },
+            crate::state::ChatMessage {
+                id: "m-work".to_owned(),
+                from: "claude".to_owned(),
+                sender: "Claude".to_owned(),
+                tag: Some("work".to_owned()),
+                text: "work card".to_owned(),
+                ..Default::default()
+            },
+        ];
+        let mut shown = true;
+        let _ = ctx.run(raw.clone(), |c| {
+            shown = draw_chat_peek_toast(c, &mut state, &layout);
+        });
+        assert!(!shown, "peek must skip me/sys/work messages");
+
+        // Add a real peer chat message -> should show with 4.2s TTL
+        state.chat.push(crate::state::ChatMessage {
+            id: "m-peer".to_owned(),
+            from: "an".to_owned(),
+            sender: "An".to_owned(),
+            role: "member".to_owned(),
+            text: "Trưa nay ăn bún bò nhé!".to_owned(),
+            ts: "11:45".to_owned(),
+            ..Default::default()
+        });
+        let _ = ctx.run(raw.clone(), |c| {
+            shown = draw_chat_peek_toast(c, &mut state, &layout);
+        });
+        assert!(shown, "peer message must show white Zalo peek toast");
+        assert!((state.chat_peek_ttl_secs - 4.2).abs() < 0.01);
+
+        // Hidden in Lite2D mode
+        state.view_mode = ViewMode::Lite2D;
+        let _ = ctx.run(raw.clone(), |c| {
+            shown = draw_chat_peek_toast(c, &mut state, &layout);
+        });
+        assert!(!shown, "chat peek must never render in Lite2D");
+
+        // Auto-hides after 4.2s
+        state.view_mode = ViewMode::Mode3D;
+        state.tick_toasts(4.3);
+        let _ = ctx.run(raw, |c| {
+            shown = draw_chat_peek_toast(c, &mut state, &layout);
+        });
+        assert!(!shown, "chat peek must auto-hide after 4.2s");
+    }
+
+    #[test]
+    fn topbar_1280px_vi_has_zero_left_right_overlap() {
+        let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let bundle = crate::fonts::load_font_bundle(&assets).expect("load_font_bundle");
+        let ctx = egui::Context::default();
+        crate::install_egui_fonts(&ctx, &bundle);
+        let layout = crate::shell::compute_shell_layout(1280.0, false, false);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+            ..Default::default()
+        };
+
+        for lang in ["en", "vi", "th"] {
+            let i18n = I18nStore::load_from_assets(&assets, lang);
+            let mut state = UiState::with_demo_seed(OfficeLayout::Pro, BackdropKind::City, false);
+            state.weather_city = "Hà Nội".to_owned();
+            let mut metrics = TopBarMetrics::default();
+            // Run 2 frames so egui font metrics settle.
+            let _ = ctx.run(raw.clone(), |c| {
+                let _ = draw_topbar_with_metrics(c, &mut state, &i18n, &layout);
+            });
+            let _ = ctx.run(raw.clone(), |c| {
+                metrics = draw_topbar_with_metrics(c, &mut state, &i18n, &layout);
+            });
+            assert!(
+                metrics.left_max_x + 8.0 <= metrics.right_min_x,
+                "TopBar overlap at 1280px ({lang}): left_max_x={} right_min_x={}",
+                metrics.left_max_x,
+                metrics.right_min_x
+            );
         }
     }
 }

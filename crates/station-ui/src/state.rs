@@ -1243,11 +1243,14 @@ pub struct UiState {
     pub panel_steer_draft: String,
     pub activity_attention_only: bool,
     pub activity_type_filter: Option<String>,
+    pub activity_type_filters: HashSet<String>,
     pub activity_sheet_open: bool,
     pub open_popover: Option<TopBarPopover>,
     pub settings_tab: u8,
     pub plan_tab: u8,
     pub unread_chat: usize,
+    pub chat_peek_ttl_secs: f32,
+    pub chat_peek_last_id: Option<String>,
     pub connected: bool,
     pub kpi_tasks: u64,
     pub kpi_reads: u64,
@@ -1397,11 +1400,14 @@ impl UiState {
             panel_steer_draft: String::new(),
             activity_attention_only: false,
             activity_type_filter: None,
+            activity_type_filters: HashSet::new(),
             activity_sheet_open: false,
             open_popover: None,
             settings_tab: 0,
             plan_tab: 0,
             unread_chat: 0,
+            chat_peek_ttl_secs: 0.0,
+            chat_peek_last_id: None,
             connected: true,
             kpi_tasks: 0,
             kpi_reads: 0,
@@ -1807,11 +1813,14 @@ impl UiState {
             panel_steer_draft: String::new(),
             activity_attention_only: false,
             activity_type_filter: None,
+            activity_type_filters: HashSet::new(),
             activity_sheet_open: false,
             open_popover: None,
             settings_tab: 0,
             plan_tab: 0,
             unread_chat: 1,
+            chat_peek_ttl_secs: 0.0,
+            chat_peek_last_id: None,
             connected: true,
             kpi_tasks: 24,
             kpi_reads: 42,
@@ -2078,6 +2087,9 @@ impl UiState {
             t.ttl_sec -= dt;
         }
         self.toasts.retain(|t| t.ttl_sec > 0.0);
+        if self.chat_peek_ttl_secs > 0.0 {
+            self.chat_peek_ttl_secs = (self.chat_peek_ttl_secs - dt).max(0.0);
+        }
     }
 
     pub fn toggle_drawer(&mut self, target: ActiveDrawer) {
