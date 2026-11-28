@@ -473,6 +473,7 @@ pub fn spawn_furniture(
             let st_mat = palette.textured_lit(images, materials, st_surf, 0.85);
             let back_m = palette.mat(materials, col_hex, 0.9, 0.0);
             let face_rot = rot * Quat::from_rotation_y(FRAC_PI_2);
+            let tilt_rad = [0.035_f32, -0.04, 0.025, -0.03, 0.045, -0.025][slot % 6];
             commands
                 .spawn((
                     WorldEntity,
@@ -482,7 +483,7 @@ pub fn spawn_furniture(
                     },
                     Transform::from_xyz(bx, by, bz)
                         * Transform::from_translation(rot * Vec3::new(0.056, sy, sz))
-                        * Transform::from_rotation(face_rot),
+                        * Transform::from_rotation(face_rot * Quat::from_rotation_z(tilt_rad)),
                     if show {
                         Visibility::default()
                     } else {
@@ -513,7 +514,7 @@ pub fn spawn_furniture(
         let fwd = rot * Vec3::Z;
         let backing_m = palette.mat(materials, "#1C1F26", 0.6, 0.1);
         let neon_surf = draw_neon_ship_it(fonts);
-        let neon_mat = palette.textured_emissive(images, materials, neon_surf, 1.25);
+        let neon_mat = palette.textured_emissive_alpha(images, materials, neon_surf, 1.25);
         let neon_back = spawn_box_rot(
             commands,
             palette,
@@ -1000,6 +1001,11 @@ pub fn spawn_furniture(
                     rot * Quat::from_rotation_z(tilt),
                 );
                 bx += bw + brng.range(0.006, 0.03);
+                if brng.next_f32() < 0.06 && bx + 0.42 < w * 0.5 - 0.15 {
+                    let sp = at(bx + 0.20, sy, 0.05);
+                    spawn_typed_plant(commands, palette, materials, sp.x, sp.y, sp.z, 0.30, PlantKind::Bush);
+                    bx += 0.42;
+                }
             }
         }
         let p_left = at(-w * 0.32, 2.68, 0.0);
@@ -1388,7 +1394,7 @@ pub fn animate_furniture_system(
     // 4b. Server-room precision AC CoolerScreen (1.5 s live CPU% + °C canvas update)
     {
         let pct = (cpu_load * 100.0).round().clamp(0.0, 100.0) as u8;
-        let temp_c = 19.5 + (pct as f32 / 100.0) * 14.0;
+        let temp_c = 20.5 + cpu_load * 6.5;
         let key = (pct, (temp_c * 10.0).round() as i32);
         for mut cooler in &mut q.coolers_q {
             cooler.timer += dt;
