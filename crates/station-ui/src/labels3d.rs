@@ -195,7 +195,7 @@ pub fn accent_for_status(status: &str) -> Color32 {
     match status {
         "work" => GREEN,
         "wait" => AMBER,
-        "stuck" | "err" => RED,
+        "stuck" | "err" | "lost" => RED,
         "sub" => BLUE,
         _ => MUTED,
     }
@@ -502,9 +502,16 @@ fn paint_worker_tag(
     hovered: bool,
     is_sub: bool,
 ) {
-    let bg = Color32::from_rgba_unmultiplied(0x0E, 0x13, 0x1B, 242);
+    let is_lost = label.status.as_deref() == Some("lost");
+    let bg = if is_lost {
+        Color32::from_rgba_unmultiplied(0x2D, 0x11, 0x14, 245)
+    } else {
+        Color32::from_rgba_unmultiplied(0x0E, 0x13, 0x1B, 242)
+    };
     let border = if hovered {
         INK
+    } else if is_lost {
+        RED
     } else if label.status.as_deref() == Some("wait") {
         AMBER
     } else if label.status.as_deref() == Some("work") {

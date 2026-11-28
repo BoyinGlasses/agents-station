@@ -732,10 +732,23 @@ pub fn project_stage_labels_to_ui(
                 || ui.selected_session.as_deref() == Some(s.id.as_str());
             let perm = ui.pending_perms.iter().find(|p| p.session_id == s.id);
 
+            // Hide resting worker tags unless hovered/selected or holding a pending alert (my-office parity).
+            if s.status == "rest" && !is_hot && perm.is_none() {
+                continue;
+            }
+
+            let lost_srv = ui.mac_drawer.dev_servers.iter().find(|d| {
+                !d.cwd.is_empty() && !s.dir.is_empty() && s.dir.eq_ignore_ascii_case(&d.cwd)
+            });
             let tag_text = s.project.clone();
-            let tag_sub = Some(s.agent.clone());
+            let tag_sub = lost_srv.map(|d| format!(":{}", d.port));
             let tag_size =
                 estimate_label_size(ProjectedLabelKind::WorkerTag, &tag_text, tag_sub.as_deref());
+            let tag_status = if s.status == "err" {
+                "lost".to_owned()
+            } else {
+                s.status.clone()
+            };
 
             labels.push(ProjectedLabel {
                 id: tag_id,
@@ -751,8 +764,8 @@ pub fn project_stage_labels_to_ui(
                 size: tag_size,
                 text: tag_text,
                 subtitle: tag_sub,
-                accent: accent_for_status(&s.status),
-                status: Some(s.status.clone()),
+                accent: accent_for_status(&tag_status),
+                status: Some(tag_status),
                 session_id: Some(s.id.clone()),
                 place_id: None,
                 icon: None,
