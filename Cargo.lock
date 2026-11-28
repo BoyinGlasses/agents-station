@@ -5550,6 +5550,7 @@ dependencies = [
  "anyhow",
  "bevy",
  "bevy_egui",
+ "chrono",
  "pulldown-cmark",
  "serde",
  "serde_json",
