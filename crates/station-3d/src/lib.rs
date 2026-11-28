@@ -545,7 +545,6 @@ fn setup_chibi_closeup_scene(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    use bevy::core_pipeline::bloom::Bloom;
     use bevy::core_pipeline::tonemapping::Tonemapping;
     use std::f32::consts::FRAC_PI_4;
 
@@ -578,38 +577,33 @@ fn setup_chibi_closeup_scene(
         Vec3::new(14.0, 5.0, 0.2),
     );
 
-    // 3-point warm studio lighting + IBL
+    // Calibrated daytime studio sun + upward ground bounce (zero close-range point lights)
+    commands.insert_resource(AmbientLight {
+        color: palette::srgb_hex("#FFF4DC"),
+        brightness: lights::DAY_AMBIENT_BRIGHTNESS,
+        ..default()
+    });
     commands.spawn((
         WorldEntity,
         DirectionalLight {
-            color: Color::srgb(1.0, 0.96, 0.90),
-            illuminance: 16_000.0,
+            color: palette::srgb_hex("#FFE6C7"),
+            illuminance: lights::DAY_SUN_LUX,
             shadows_enabled: true,
+            shadow_depth_bias: 0.02,
+            shadow_normal_bias: 0.05,
             ..default()
         },
         Transform::from_xyz(3.5, 5.5, 4.5).looking_at(Vec3::new(0.0, 0.9, 0.0), Vec3::Y),
     ));
     commands.spawn((
         WorldEntity,
-        PointLight {
-            color: Color::srgb(0.95, 0.97, 1.0),
-            intensity: 45_000.0,
-            range: 14.0,
+        DirectionalLight {
+            color: palette::srgb_hex("#A9B98A"),
+            illuminance: lights::DAY_BOUNCE_LUX,
             shadows_enabled: false,
             ..default()
         },
-        Transform::from_xyz(-3.8, 2.6, 3.2),
-    ));
-    commands.spawn((
-        WorldEntity,
-        PointLight {
-            color: Color::srgb(1.0, 0.93, 0.82),
-            intensity: 35_000.0,
-            range: 12.0,
-            shadows_enabled: false,
-            ..default()
-        },
-        Transform::from_xyz(0.5, 2.4, -2.0),
+        Transform::from_xyz(-3.5, -5.0, -3.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
     // Back showcase arc: all 6 hairstyles, all 3 outfits, Pixar + Toy looks, and lazy held props
@@ -749,11 +743,14 @@ fn setup_chibi_closeup_scene(
         }),
         Msaa::Sample4,
         Tonemapping::AcesFitted,
-        Bloom::NATURAL,
+        bevy::render::camera::Exposure {
+            ev100: camera::DAY_EV100,
+        },
+        camera::day_bloom(),
         EnvironmentMapLight {
             diffuse_map: ibl.day_diffuse.clone(),
             specular_map: ibl.day_specular.clone(),
-            intensity: 750.0,
+            intensity: lights::DAY_IBL_INTENSITY,
             ..default()
         },
         Transform::from_xyz(0.0, 1.88, 5.55).looking_at(Vec3::new(0.0, 0.92, -0.25), Vec3::Y),
@@ -1432,5 +1429,39 @@ pub(crate) mod tests {
             life_systems::RAIN_POOL_CAP,
             "Startup spawn must honor active OfficeLifeState.rain_intensity"
         );
+    }
+
+    #[test]
+    fn chibi_closeup_camera_has_day_ev100_and_no_daytime_bloom() {
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<StandardMaterial>::default())
+            .insert_resource(Assets::<Image>::default())
+            .add_plugins(ChibiCloseupPlugin);
+        app.world_mut().run_schedule(Startup);
+        app.world_mut().flush();
+
+        let (exp, bloom_opt) = app
+            .world_mut()
+            .query_filtered::<(
+                Option<&bevy::render::camera::Exposure>,
+                Option<&bevy::core_pipeline::bloom::Bloom>,
+            ), With<Camera3d>>()
+            .single(app.world())
+            .expect("ChibiCloseupPlugin camera must exist");
+        let exp = exp.expect("ChibiCloseup camera must have Exposure { ev100: DAY_EV100 }");
+        assert!((exp.ev100 - camera::DAY_EV100).abs() < 1e-4, "ev100={}", exp.ev100);
+        assert!(
+            bloom_opt.is_none_or(|b| b.intensity == 0.0),
+            "ChibiCloseup must have zero daytime bloom, got {:?}",
+            bloom_opt.map(|b| b.intensity)
+        );
+        let close_pts = app
+            .world_mut()
+            .query::<&PointLight>()
+            .iter(app.world())
+            .count();
+        assert_eq!(close_pts, 0, "ChibiCloseup must have 0 close-range PointLights");
     }
 }
