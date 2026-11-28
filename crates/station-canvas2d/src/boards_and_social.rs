@@ -131,10 +131,16 @@ pub fn draw_whiteboard(input: &WhiteboardInput, fonts: &mut FontEngine) -> RgbaS
     };
     fonts.draw_text(&mut c, &sub, 626.0, 80.0, 20.0, hex("#6B7486"), TextAlign::Left, None, false, false);
 
-    // Add-note dashed slot
-    c.stroke_round_rect(646.0, 146.0, 118.0, 118.0, 6.0, 3.0, [43, 58, 85, 90]);
-    fonts.draw_text(&mut c, "+", 705.0, 172.0, 40.0, [43, 58, 85, 130], TextAlign::Center, None, true, false);
-    fonts.draw_text(&mut c, "Add note", 705.0, 224.0, 15.0, [43, 58, 85, 130], TextAlign::Center, None, false, false);
+    // Dynamic add-note dashed slot placed at next free sticky index (`0..6`, hidden when full)
+    if input.total_todos < 6 {
+        let col = (input.total_todos % 3) as f32;
+        let row = (input.total_todos / 3) as f32;
+        let sx = 646.0 + col * 132.0;
+        let sy = 146.0 + row * 144.0;
+        c.stroke_round_rect(sx, sy, 118.0, 118.0, 6.0, 3.0, [43, 58, 85, 90]);
+        fonts.draw_text(&mut c, "+", sx + 59.0, sy + 26.0, 40.0, [43, 58, 85, 130], TextAlign::Center, None, true, false);
+        fonts.draw_text(&mut c, "Add note", sx + 59.0, sy + 78.0, 15.0, [43, 58, 85, 130], TextAlign::Center, None, false, false);
+    }
 
     c.into_surface()
 }
@@ -147,7 +153,7 @@ pub fn draw_sticky_note(
     fonts: &mut FontEngine,
 ) -> RgbaSurface {
     let mut c = Canvas2d::new(192, 192);
-    c.fill(color);
+    c.fill(if done { hex("#E6E2D6") } else { color });
     c.fill_rect(0.0, 0.0, 192.0, 22.0, [0, 0, 0, 16]);
     let fg = if done { [40, 40, 40, 115] } else { hex("#2E2B26") };
 
@@ -934,5 +940,46 @@ mod tests {
             },
         );
         assert_eq!((tv.width, tv.height), (512, 280));
+    }
+
+    #[test]
+    fn whiteboard_draws_dashed_add_slot_at_next_free_index() {
+        let mut f = FontEngine::from_assets_dir(std::path::Path::new("."));
+        let surf0 = draw_whiteboard(
+            &WhiteboardInput {
+                title: "Whiteboard".into(),
+                yours_title: "Yours".into(),
+                streamer: false,
+                tasks: Vec::new(),
+                open_todos: 0,
+                total_todos: 0,
+            },
+            &mut f,
+        );
+        let surf2 = draw_whiteboard(
+            &WhiteboardInput {
+                title: "Whiteboard".into(),
+                yours_title: "Yours".into(),
+                streamer: false,
+                tasks: Vec::new(),
+                open_todos: 2,
+                total_todos: 2,
+            },
+            &mut f,
+        );
+        // Slot 2 occupies right-column cell (col=2, row=0) -> x in [900..1030], y in [140..270]
+        let mut diff_in_slot2 = 0usize;
+        for y in 140..270_u32 {
+            for x in 895..1035_u32 {
+                let idx = ((y * surf0.width + x) * 4) as usize;
+                if surf0.rgba[idx..idx + 4] != surf2.rgba[idx..idx + 4] {
+                    diff_in_slot2 += 1;
+                }
+            }
+        }
+        assert!(
+            diff_in_slot2 > 40,
+            "dashed Add-note slot must move to next free sticky index (2), diff_px={diff_in_slot2}"
+        );
     }
 }
