@@ -14,6 +14,7 @@ use crate::street::{GY, StreetMeshBuilder, spawn_backdrop_uv_quad};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use chrono::Local;
+use station_canvas2d::street_surfaces::draw_lamp_pool_tex;
 use station_canvas2d::vn_shop_brands::{
     RegionalEateryKind, VnShopBrand, brand_cell_rects, draw_brand_pack, draw_distant_eatery_sign,
     draw_painted_chain_front,
@@ -407,6 +408,12 @@ pub struct ShopFolk {
 }
 
 /// Marker on shop fascia quads so Day↔Night toggling updates lightbox emissive live.
+/// Warm additive pavement light pool spilling out of open walk-in shops at night (`shops.js:555, 822`).
+#[derive(Component)]
+pub struct CityNightShopPool {
+    pub brand: VnShopBrand,
+}
+
 #[derive(Component)]
 pub struct ShopLightboxNight;
 
@@ -1095,6 +1102,18 @@ pub fn spawn_walkin_shops_with_quality(
     let mut glass = StreetMeshBuilder::default();
     let mut shop_mats: HashMap<&'static str, Handle<StandardMaterial>> = HashMap::new();
     let mut doors = Vec::new();
+    let pool_img = ba.upload_image(images, draw_lamp_pool_tex());
+    let shop_pool_mat = ba.add_material(
+        materials,
+        StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(pool_img),
+            alpha_mode: AlphaMode::Add,
+            unlit: true,
+            ..default()
+        },
+    );
+    let shop_pool_mesh = ba.add_mesh(meshes, Mesh::from(Plane3d::new(Vec3::Y, Vec2::new(2.2, 1.2))));
     let today = Local::now().date_naive();
     let full_res = quality.profile().full_res_atlases;
     let init_hour = if night { 23.5 } else { 11.0 };
@@ -1300,6 +1319,20 @@ pub fn spawn_walkin_shops_with_quality(
             commands.spawn((
                 WorldEntity,
                 BackdropEntity,
+                CityNightShopPool { brand },
+                bevy::pbr::NotShadowCaster,
+                Mesh3d(shop_pool_mesh.clone()),
+                MeshMaterial3d(shop_pool_mat.clone()),
+                Transform::from_translation(f.pt(0.0, FL + 0.02, 1.0)).with_rotation(f.rot),
+                if night && open_now {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                },
+            ));
+            commands.spawn((
+                WorldEntity,
+                BackdropEntity,
                 WalkInShopRoom {
                     chain,
                     doorway,
@@ -1427,13 +1460,14 @@ pub struct ShopAnimParams<'w, 's> {
     materials: Option<ResMut<'w, Assets<StandardMaterial>>>,
     shop_materials: Option<ResMut<'w, Assets<crate::shaders::ShopInteriorMaterial>>>,
     snow_kings: Query<'w, 's, (&'static MixueSnowKing, &'static mut Transform), (Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>)>,
-    dancers: Query<'w, 's, (&'static TgddTubeDancer, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>)>,
-    arms: Query<'w, 's, (&'static TgddTubeArm, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>)>,
-    dmx_dancer: Query<'w, 's, (&'static DmxBlueDancer, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>)>,
-    fans: Query<'w, 's, (&'static DmxStandFan, &'static mut Transform), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>)>,
-    shutters: Query<'w, 's, (&'static mut ShopNightShutter, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopSlidingDoor>, Without<ShopFolk>)>,
-    doors: Query<'w, 's, (&'static mut ShopSlidingDoor, &'static mut Transform), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopFolk>)>,
-    folks: Query<'w, 's, (&'static ShopFolk, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>)>,
+    dancers: Query<'w, 's, (&'static TgddTubeDancer, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>)>,
+    arms: Query<'w, 's, (&'static TgddTubeArm, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>)>,
+    dmx_dancer: Query<'w, 's, (&'static DmxBlueDancer, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>)>,
+    fans: Query<'w, 's, (&'static DmxStandFan, &'static mut Transform), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>)>,
+    shutters: Query<'w, 's, (&'static mut ShopNightShutter, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopSlidingDoor>, Without<ShopFolk>, Without<CityNightShopPool>)>,
+    doors: Query<'w, 's, (&'static mut ShopSlidingDoor, &'static mut Transform), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopFolk>, Without<CityNightShopPool>)>,
+    folks: Query<'w, 's, (&'static ShopFolk, &'static mut Transform, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<CityNightShopPool>)>,
+    shop_pools: Query<'w, 's, (&'static CityNightShopPool, &'static mut Visibility), (Without<MixueSnowKing>, Without<TgddTubeDancer>, Without<TgddTubeArm>, Without<DmxBlueDancer>, Without<DmxStandFan>, Without<ShopNightShutter>, Without<ShopSlidingDoor>, Without<ShopFolk>)>,
     glows: Query<'w, 's, (&'static ShopInteriorGlow, &'static MeshMaterial3d<StandardMaterial>)>,
     ext_glows: Query<'w, 's, (&'static ShopInteriorGlow, &'static MeshMaterial3d<crate::shaders::ShopInteriorMaterial>)>,
 }
@@ -1536,6 +1570,13 @@ pub fn animate_walkin_shops_system(mut p: ShopAnimParams) {
     }
 
     let is_night_mode = p.lighting.as_deref().is_some_and(LightingState::is_night);
+    for (pool, mut vis) in &mut p.shop_pools {
+        *vis = if is_night_mode && is_shop_open(pool.brand, hour) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
     if let Some(shop_mats) = p.shop_materials.as_deref_mut() {
         for (glow, mh) in &p.ext_glows {
             if let Some(m) = shop_mats.get_mut(&mh.0) {
