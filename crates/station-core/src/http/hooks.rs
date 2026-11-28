@@ -4,8 +4,8 @@ use crate::redact::redact;
 use crate::shared::cache_clock::cache_from_status;
 use crate::shared::danger::danger_key;
 use crate::state::mac_hold::{
-    BAR_ALIVE_MS, DENY_HOLD_MS, HoldDecision, HoldInput, PHONE_HOLD_MS, effective_bar_hold_ms,
-    effective_hold_ms, hold_plan, wait_header_ms,
+    BAR_ALIVE_MS, DENY_HOLD_MS, HoldDecision, HoldInput, PHONE_HOLD_MS, WATCH_BACK_POLL_MS,
+    effective_bar_hold_ms, effective_hold_ms, hold_plan, wait_header_ms, watch_back_released,
 };
 use crate::state::overlap::{file_of, is_edit_tool};
 use crate::state::sessions::{PendingPerm, classify_tool, clip, now_ms, one_line};
@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
 
-pub const DEFAULT_HOLD_SECS: u64 = 295;
+pub const DEFAULT_HOLD_SECS: u64 = 45;
 pub const BG_HOLD_SECS: u64 = 86_400;
 
 pub fn hold_timeout_secs(bg: bool) -> u64 {
@@ -196,7 +196,20 @@ pub async fn post_event(
                         .unwrap_or_else(|e| e.into_inner())
                         .get("autoResume")
                         .and_then(Value::as_bool)
-                        .unwrap_or(false);
+                        .unwrap_or(crate::state::auto_resume::DEFAULT_AUTO_RESUME_ENABLED);
+                    let seat_switched = ev
+                        .raw
+                        .get("seat_switched")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                        || ev
+                            .raw
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .is_some_and(|e| {
+                                let l = e.to_ascii_lowercase();
+                                l.contains("rate_limit") || l.contains("rate limit") || l.contains("429")
+                            });
                     if enabled {
                         let has_override = state
                             .tasks
@@ -216,7 +229,7 @@ pub async fn post_event(
                             .auto_resume
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .check_and_record(enabled, &ev.session_id, has_bin, ts);
+                            .check_after_seat_switch(enabled, seat_switched, &ev.session_id, has_bin, ts);
                         if decision.ok {
                             {
                                 let mut office =
@@ -240,14 +253,21 @@ pub async fn post_event(
                             if let Some(cwd) = ev.cwd.as_deref()
                                 && Path::new(cwd).is_dir()
                             {
-                                let _ = crate::http::api::spawn_task_with_card(
+                                let _ = crate::http::api::spawn_work_with_card(
                                     &state,
-                                    crate::state::tasks::TaskStartRequest {
+                                    crate::state::tasks::WorkRequest {
                                         dir: cwd.to_owned(),
-                                        text: format!("Continue session {}", ev.session_id),
+                                        text: "Continue where you left off.".to_owned(),
                                         agent: "claude".to_owned(),
-                                        model: String::new(),
-                                        fork: false,
+                                        resume_sid: Some(ev.session_id.clone()),
+                                        data_dir: Some(state.data_dir.clone()),
+                                        port: Some(
+                                            state
+                                                .bound_port
+                                                .load(std::sync::atomic::Ordering::Relaxed),
+                                        ),
+                                        station_exe: std::env::current_exe().ok(),
+                                        ..Default::default()
                                     },
                                 );
                             }
@@ -399,14 +419,27 @@ pub async fn post_hook_status(
     let sid = body.get("session_id").and_then(Value::as_str).unwrap_or("");
     if !sid.is_empty() {
         let mut office = state.office.lock().unwrap_or_else(|e| e.into_inner());
-        let ctx_tokens = body
-            .get("context_window")
+        let ctx_obj = body.get("context_window");
+        let ctx_tokens = ctx_obj
             .and_then(|c| c.get("total_input_tokens"))
             .and_then(Value::as_u64);
-        if let Some(cache) = cache_from_status(body.get("prompt_cache"), ctx_tokens)
-            && let Some(s) = office.sessions.get_mut(sid)
-        {
-            s.cache = Some(cache);
+        let ctx_size = ctx_obj
+            .and_then(|c| c.get("context_window_size"))
+            .and_then(Value::as_u64);
+        let rate_limits = body.get("rate_limits").filter(|v| v.is_object()).cloned();
+        if let Some(s) = office.sessions.get_mut(sid) {
+            if let Some(cache) = cache_from_status(body.get("prompt_cache"), ctx_tokens) {
+                s.cache = Some(cache);
+            }
+            if let Some(toks) = ctx_tokens {
+                s.ctx_tokens = toks;
+            }
+            if let Some(max) = ctx_size {
+                s.ctx_max = max;
+            }
+            if let Some(rl) = rate_limits {
+                s.rate_limits = Some(rl);
+            }
         }
         if let Some(cost) = body.get("cost")
             && let Some(usd) = cost.get("total_cost_usd").and_then(Value::as_f64)
@@ -476,7 +509,7 @@ fn compute_hold_plan(state: &AppState, headers: &HeaderMap, normal_ms: u64) -> H
     let now = now_ms();
     let (focused, bar_last_seen_ms) = {
         let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
-        (office.presence_focused, office.bar_last_seen_ms)
+        (office.is_presence_focused_at(now), office.bar_last_seen_ms)
     };
     let (mac_approve, phone_approve) = {
         let prefs = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
@@ -566,19 +599,50 @@ async fn await_hold(
     state: Arc<AppState>,
     perm_id: String,
     hold_ms: u64,
-    rx: oneshot::Receiver<Value>,
+    watch_back: bool,
+    mut rx: oneshot::Receiver<Value>,
 ) -> Value {
     let mut guard = HoldCleanupGuard {
-        state,
+        state: Arc::clone(&state),
         id: perm_id,
         active: true,
     };
-    match tokio::time::timeout(Duration::from_millis(hold_ms), rx).await {
-        Ok(Ok(val)) => {
-            guard.active = false;
-            val
+    let deadline = tokio::time::sleep(Duration::from_millis(hold_ms));
+    tokio::pin!(deadline);
+    if !watch_back {
+        return tokio::select! {
+            res = &mut rx => match res {
+                Ok(val) => {
+                    guard.active = false;
+                    val
+                }
+                Err(_) => json!({}),
+            },
+            _ = &mut deadline => json!({}),
+        };
+    }
+    let mut poll = tokio::time::interval(Duration::from_millis(WATCH_BACK_POLL_MS));
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    poll.tick().await; // consume immediate first tick
+    loop {
+        tokio::select! {
+            res = &mut rx => match res {
+                Ok(val) => {
+                    guard.active = false;
+                    return val;
+                }
+                Err(_) => return json!({}),
+            },
+            _ = &mut deadline => return json!({}),
+            _ = poll.tick() => {
+                if let Some(idle) = state.sys.platform().idle_seconds()
+                    && watch_back_released(idle)
+                {
+                    // User returned to the desktop: release phone hold back to IDE.
+                    return json!({});
+                }
+            }
         }
-        _ => json!({}),
     }
 }
 
@@ -668,14 +732,15 @@ pub async fn post_hook_permission(
             danger: dk,
             created_at: ts,
         };
-        office.register_hold(perm, tx);
+        let suggestions = body.get("permission_suggestions").cloned();
+        office.register_hold_full(perm, tx, Some(tool_input.clone()), suggestions);
         (perm_id, push_title, push_body)
     };
     if hold.by == Some("phone") {
         spawn_phone_push(&state, push_title, push_body, format!("perm-{perm_id}"));
     }
 
-    let response = await_hold(state, perm_id, hold_ms, rx).await;
+    let response = await_hold(state, perm_id, hold_ms, hold.by == Some("phone"), rx).await;
     Ok(Json(response))
 }
 
@@ -766,7 +831,7 @@ pub async fn post_hook_question(
         spawn_phone_push(&state, push_title, push_body, format!("perm-{perm_id}"));
     }
 
-    let response = await_hold(state, perm_id, hold_ms, rx).await;
+    let response = await_hold(state, perm_id, hold_ms, hold.by == Some("phone"), rx).await;
     Ok(Json(response))
 }
 
@@ -849,7 +914,7 @@ pub async fn post_hook_denied(
         if hold.by == Some("phone") {
             spawn_phone_push(&state, push_title, push_body, format!("perm-{card_id}"));
         }
-        let response = await_hold(state, card_id, hold_ms, rx).await;
+        let response = await_hold(state, card_id, hold_ms, hold.by == Some("phone"), rx).await;
         Ok(Json(response))
     } else {
         Ok(Json(json!({})))
@@ -859,6 +924,7 @@ pub async fn post_hook_denied(
 #[cfg(test)]
 mod tests {
     use crate::http::{AppState, build_router};
+    use crate::state::sessions::{PendingPerm, now_ms};
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use serde_json::json;
@@ -1559,5 +1625,143 @@ mod tests {
 
         // Clean up perm-cross.
         state.office.lock().unwrap().cancel_hold("perm-cross");
+    }
+
+    #[test]
+    fn presence_expires_after_30s_without_heartbeat() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut office = crate::state::sessions::OfficeState::new(dir.path().to_path_buf());
+        office.update_presence("win-1", true, 10_000);
+        assert!(office.is_presence_focused_at(10_000));
+        assert!(office.is_presence_focused_at(39_999));
+        assert!(!office.is_presence_focused_at(40_001), "focused client must expire after 30s");
+        office.update_presence("win-1", false, 50_000);
+        assert!(!office.is_presence_focused_at(50_000));
+    }
+
+    #[tokio::test]
+    async fn always_decision_emits_updated_permissions_and_question_requires_all_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        state.office.lock().unwrap().presence_focused = true;
+        let app = build_router(Arc::clone(&state));
+
+        let perm_req = Request::builder()
+            .method("POST")
+            .uri("/hook/permission")
+            .header("host", "127.0.0.1:4310")
+            .header("x-office-wait", "5")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "session_id": "s-always",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "cargo test" },
+                    "permission_suggestions": [{ "type": "addRules", "rules": [{ "toolName": "Bash" }] }]
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let app_c = app.clone();
+        let perm_task = tokio::spawn(async move { app_c.oneshot(perm_req).await });
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        let perm_id = state
+            .office
+            .lock()
+            .unwrap()
+            .pending_perms
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
+        let resolve = Request::builder()
+            .method("POST")
+            .uri("/api/perm")
+            .header("host", "127.0.0.1:4310")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "id": perm_id, "choice": "always" }).to_string()))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(resolve).await.unwrap().status(), StatusCode::OK);
+        let p_json = read_json_body(perm_task.await.unwrap().unwrap()).await;
+        assert!(
+            p_json["hookSpecificOutput"]["decision"]["updatedPermissions"].is_array(),
+            "always decision must emit updatedPermissions: {p_json}"
+        );
+
+        // AskUserQuestion with 2 questions must reject incomplete 1-answer payload.
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        state.office.lock().unwrap().register_hold_with_input(
+            PendingPerm {
+                id: "q-strict".into(),
+                sess: "s-always".into(),
+                name: "repo".into(),
+                kind: "ask".into(),
+                tool_type: "ask".into(),
+                label: "Question".into(),
+                detail: "Q1\nQ2".into(),
+                danger: None,
+                created_at: now_ms(),
+            },
+            tx,
+            Some(json!({
+                "questions": [
+                    { "question": "Q1", "options": [{ "label": "A" }] },
+                    { "question": "Q2", "options": [{ "label": "B" }] }
+                ]
+            })),
+        );
+        let partial = Request::builder()
+            .method("POST")
+            .uri("/api/perm")
+            .header("host", "127.0.0.1:4310")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "id": "q-strict", "answers": { "Q1": "A" } }).to_string(),
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(partial).await.unwrap().status(),
+            StatusCode::BAD_REQUEST,
+            "AskUserQuestion must require answers for all questions"
+        );
+    }
+
+    #[tokio::test]
+    async fn status_hook_updates_ctx_and_rate_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let app = build_router(Arc::clone(&state));
+        // Seed session first
+        let ev = Request::builder()
+            .method("POST")
+            .uri("/event")
+            .header("host", "127.0.0.1:4310")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "session_id": "s-stat", "hook_event_name": "SessionStart", "cwd": "C:/repo" }).to_string(),
+            ))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(ev).await.unwrap().status(), StatusCode::OK);
+
+        let st_req = Request::builder()
+            .method("POST")
+            .uri("/hook/status")
+            .header("host", "127.0.0.1:4310")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "session_id": "s-stat",
+                    "context_window": { "total_input_tokens": 42_000, "context_window_size": 200_000 },
+                    "rate_limits": { "five_hour": { "used_percentage": 64.0 }, "seven_day": { "used_percentage": 22.0 } }
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        assert_eq!(app.oneshot(st_req).await.unwrap().status(), StatusCode::OK);
+        let office = state.office.lock().unwrap();
+        let s = office.sessions.get("s-stat").unwrap();
+        assert_eq!(s.ctx_tokens, 42_000);
+        assert_eq!(s.ctx_max, 200_000);
+        assert!(s.rate_limits.is_some());
     }
 }
