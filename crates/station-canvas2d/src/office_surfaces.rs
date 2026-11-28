@@ -1243,6 +1243,24 @@ pub fn draw_billiards_felt() -> RgbaSurface {
     c.into_surface()
 }
 
+/// 64×128 translucent 3-stroke rising steam texture for coffee cups & microwave wisps.
+pub fn draw_cup_steam_texture() -> RgbaSurface {
+    let mut c = Canvas2d::new(64, 128);
+    for stroke in 0..3 {
+        let base_x = 18.0 + stroke as f32 * 14.0;
+        let phase = stroke as f32 * 1.8;
+        for step in 0..24 {
+            let u = step as f32 / 23.0;
+            let y = 118.0 - u * 108.0;
+            let x = base_x + (u * std::f32::consts::TAU * 1.4 + phase).sin() * 5.5;
+            let fade = (u * std::f32::consts::PI).sin();
+            let alpha = (fade * 78.0).round().clamp(0.0, 255.0) as u8;
+            c.fill_circle(x, y, 5.5 + u * 2.5, [255, 250, 242, alpha]);
+        }
+    }
+    c.into_surface()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
