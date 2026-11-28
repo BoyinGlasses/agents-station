@@ -479,55 +479,14 @@ fn build_gui_app(cli: &cli::Cli) -> App {
                 false,
             );
             ui_state.server_port = cli.port;
-            if let Some(g) = prefs.get("gpuPref").and_then(|v| v.as_str()) {
-                ui_state.gpu_pref = station_ui::state::GpuPrefUi::from_pref_str(g);
-            }
-            if let Some(s) = prefs.get("soundOn").and_then(|v| v.as_bool()) {
-                ui_state.sound_on = s;
-            }
-            let (initial_city_code, initial_city_display) = station_3d::life::weather_city_display(
-                prefs
-                    .get("weatherCity")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(""),
+            let claude_dir = station_core::config::resolve_claude_dir(
+                std::env::var("CLAUDE_CONFIG_DIR").ok().as_deref(),
             );
-            ui_state.weather_city = initial_city_display;
-            if let Ok(raw) = std::fs::read_to_string(data_dir.join("whiteboard.json"))
-                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
-            {
-                if let Some(text) = val.get("text").and_then(|v| v.as_str()) {
-                    ui_state.whiteboard_text = text.to_owned();
-                }
-                if let Some(arr) = val.get("todos").and_then(|v| v.as_array()) {
-                    ui_state.session_todos = arr
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, t)| {
-                            let text = t.get("text").and_then(|v| v.as_str())?.trim();
-                            if text.is_empty() {
-                                return None;
-                            }
-                            let id = t
-                                .get("id")
-                                .and_then(|v| v.as_str())
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| format!("td-init-{i}"));
-                            let done = t.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
-                            let done_at = t.get("doneAt").and_then(|v| v.as_u64()).unwrap_or(0);
-                            Some(station_ui::state::TodoItem {
-                                id,
-                                text: text.to_owned(),
-                                done,
-                                done_at,
-                            })
-                        })
-                        .collect();
-                }
-            }
+            let initial_city_code =
+                hydrate_ui_state_from_disk(&mut ui_state, &prefs, &data_dir, &claude_dir);
             let initial_sound = ui_state.sound_on;
             let initial_city = initial_city_code;
-            let initial_quality = station_3d::QualityTier::from_pref_str(prefs.quality());
+            let initial_quality = ui_state.quality_tier;
             if is_lite_2d {
                 ui_state.view_mode = if cli.panel {
                     station_ui::ViewMode::PanelCompact
@@ -587,6 +546,149 @@ fn build_gui_app(cli: &cli::Cli) -> App {
     }
 
     app
+}
+
+fn hydrate_ui_state_from_disk(
+    ui_state: &mut station_ui::UiState,
+    prefs: &station_core::prefs::PrefsStore,
+    data_dir: &std::path::Path,
+    claude_dir: &std::path::Path,
+) -> String {
+    ui_state.quality_tier = station_3d::QualityTier::from_pref_str(prefs.quality());
+    if let Some(g) = prefs.get("gpuPref").and_then(|v| v.as_str()) {
+        ui_state.gpu_pref = station_ui::state::GpuPrefUi::from_pref_str(g);
+    }
+    if let Some(s) = prefs.get("soundOn").and_then(|v| v.as_bool()) {
+        ui_state.sound_on = s;
+    }
+    if let Some(v) = prefs.get("streamerMode").and_then(|v| v.as_bool()) {
+        ui_state.streamer_mode = v;
+    }
+    if let Some(v) = prefs.get("closeToTray").and_then(|v| v.as_bool()) {
+        ui_state.auto_close_tray = v;
+    }
+    if let Some(v) = prefs.get("promptCoach").and_then(|v| v.as_bool()) {
+        ui_state.prompt_coach_on = v;
+    }
+    if let Some(v) = prefs.get("quarterlyDrill").and_then(|v| v.as_bool()) {
+        ui_state.quarterly_drill_on = v;
+    }
+    if let Some(v) = prefs.get("notifyPerm").and_then(|v| v.as_bool()) {
+        ui_state.notify_perm = v;
+    }
+    ui_state.mac_approve_on = prefs
+        .get("macApprove")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    ui_state.cache_alert_on = prefs
+        .get("cacheNudge")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if let Some(days) = prefs.get("farewellDays").and_then(|v| v.as_u64()) {
+        ui_state.farewell_days = days as u16;
+    }
+    if let Some(lp) = prefs.get("loopPolicy").and_then(|v| v.as_object()) {
+        let cfg = station_core::state::loops::LoopConfig {
+            on: lp.get("on").and_then(|v| v.as_bool()).unwrap_or(true),
+            n: lp
+                .get("n")
+                .or_else(|| lp.get("tries"))
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32)
+                .unwrap_or(ui_state.loop_max_tries as u32),
+            min: lp
+                .get("min")
+                .or_else(|| lp.get("mins"))
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32)
+                .unwrap_or(ui_state.loop_max_mins as u32),
+        }
+        .normalized();
+        ui_state.loop_max_tries = cfg.n as u8;
+        ui_state.loop_max_mins = cfg.min as u16;
+    }
+
+    let (initial_city_code, initial_city_display) = station_3d::life::weather_city_display(
+        prefs
+            .get("weatherCity")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+    );
+    ui_state.weather_city = initial_city_display;
+
+    if let Ok(raw) = std::fs::read_to_string(data_dir.join("whiteboard.json"))
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        if let Some(text) = val.get("text").and_then(|v| v.as_str()) {
+            ui_state.whiteboard_text = text.to_owned();
+        }
+        if let Some(arr) = val.get("todos").and_then(|v| v.as_array()) {
+            ui_state.session_todos = arr
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| {
+                    let text = t.get("text").and_then(|v| v.as_str())?.trim();
+                    if text.is_empty() {
+                        return None;
+                    }
+                    let id = t
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("td-init-{i}"));
+                    let done = t.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let done_at = t.get("doneAt").and_then(|v| v.as_u64()).unwrap_or(0);
+                    Some(station_ui::state::TodoItem {
+                        id,
+                        text: text.to_owned(),
+                        done,
+                        done_at,
+                    })
+                })
+                .collect();
+        }
+    }
+
+    if let Ok(raw) = std::fs::read_to_string(data_dir.join("quick.json"))
+        && let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&raw)
+    {
+        let parsed: Vec<station_ui::state::QuickCmd> = arr
+            .into_iter()
+            .filter_map(|item| {
+                let label = item.get("label").and_then(|v| v.as_str())?.trim();
+                let text = item
+                    .get("prompt")
+                    .or_else(|| item.get("text"))
+                    .and_then(|v| v.as_str())?
+                    .trim();
+                (!label.is_empty() && !text.is_empty()).then(|| station_ui::state::QuickCmd {
+                    label: label.to_owned(),
+                    text: text.to_owned(),
+                })
+            })
+            .collect();
+        if !parsed.is_empty() {
+            ui_state.chat_quick_cmds = parsed;
+        }
+    }
+
+    if let Ok(raw_set) = std::fs::read_to_string(claude_dir.join("settings.json"))
+        && let Ok(cfg) = if raw_set.trim().is_empty() {
+            Ok(serde_json::json!({}))
+        } else {
+            serde_json::from_str::<serde_json::Value>(&raw_set)
+        }
+    {
+        let view = station_core::state::models::models_of(&cfg);
+        ui_state.model_policy_main = view.main;
+        ui_state.model_policy_sub = view.sub;
+    }
+    if let Ok(raw_md) = std::fs::read_to_string(claude_dir.join("CLAUDE.md")) {
+        ui_state.model_policy_split = station_core::state::models::has_split(&raw_md);
+    }
+
+    initial_city_code
 }
 
 struct ParentHttpGuard {
@@ -911,5 +1013,72 @@ mod tests {
         let full_cli = cli::Cli::parse_from(["agents-station"]);
         assert_eq!(initial_window_size(&full_cli), (1280.0, 720.0));
         assert!(!is_lite_or_panel(&full_cli));
+    }
+
+    #[test]
+    fn hydrate_ui_state_restores_streamer_prefs_quick_cmds_and_model_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        let claude_dir = tmp.path().join("claude");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+
+        std::fs::write(
+            data_dir.join("prefs.json"),
+            r#"{
+                "streamerMode": true,
+                "closeToTray": false,
+                "promptCoach": false,
+                "quarterlyDrill": false,
+                "notifyPerm": false,
+                "macApprove": false,
+                "cacheNudge": true,
+                "farewellDays": 90,
+                "quality": "low",
+                "loopPolicy": { "on": true, "n": 5, "min": 30 }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data_dir.join("quick.json"),
+            r#"[{ "label": "/ship", "prompt": "git status" }]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            claude_dir.join("settings.json"),
+            r#"{ "model": "sonnet", "env": { "CLAUDE_CODE_SUBAGENT_MODEL": "haiku" } }"#,
+        )
+        .unwrap();
+        let claude_md = station_core::state::models::with_split(
+            "",
+            true,
+            station_core::state::models::DEFAULT_SPLIT_NOTE,
+        );
+        std::fs::write(claude_dir.join("CLAUDE.md"), claude_md).unwrap();
+
+        let prefs = station_core::prefs::PrefsStore::load(data_dir);
+        let mut ui = station_ui::UiState::new_live(
+            station_3d::OfficeLayout::Pro,
+            station_3d::BackdropKind::City,
+            false,
+        );
+        hydrate_ui_state_from_disk(&mut ui, &prefs, data_dir, &claude_dir);
+
+        assert!(ui.streamer_mode);
+        assert!(!ui.auto_close_tray);
+        assert!(!ui.prompt_coach_on);
+        assert!(!ui.quarterly_drill_on);
+        assert!(!ui.notify_perm);
+        assert!(!ui.mac_approve_on);
+        assert!(ui.cache_alert_on);
+        assert_eq!(ui.farewell_days, 90);
+        assert_eq!(ui.quality_tier, station_3d::QualityTier::Low);
+        assert_eq!(ui.loop_max_tries, 5);
+        assert_eq!(ui.loop_max_mins, 30);
+        assert_eq!(ui.chat_quick_cmds.len(), 1);
+        assert_eq!(ui.chat_quick_cmds[0].label, "/ship");
+        assert_eq!(ui.chat_quick_cmds[0].text, "git status");
+        assert_eq!(ui.model_policy_main, "sonnet");
+        assert_eq!(ui.model_policy_sub, "haiku");
+        assert!(ui.model_policy_split);
     }
 }
