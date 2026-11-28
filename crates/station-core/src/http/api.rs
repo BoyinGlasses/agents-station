@@ -1454,11 +1454,23 @@ pub(crate) fn spawn_work_with_card(
     let state_done = Arc::clone(state);
     let cid_done = card_id.clone();
     let step_acc_done = Arc::clone(&step_acc);
+    let dir_name_done = dir_name.clone();
+    let agent_done = work_agent.clone();
     let on_done: Arc<dyn Fn(crate::state::tasks::TaskRecord) + Send + Sync> =
         Arc::new(move |rec| {
             let (steps, n) = {
                 let g = step_acc_done.lock().unwrap_or_else(|e| e.into_inner());
                 (g.0.clone(), g.1)
+            };
+            let captured_shots = if rec.shots.is_empty() {
+                Vec::new()
+            } else {
+                crate::state::tasks::capture_task_shots(&rec.shots)
+            };
+            let shot_payload = if captured_shots.is_empty() {
+                rec.shots.clone()
+            } else {
+                captured_shots
             };
             let mut updated_card = None;
             {
@@ -1473,16 +1485,63 @@ pub(crate) fn spawn_work_with_card(
                         "n": n,
                         "result": rec.result,
                         "error": rec.error,
-                        "shots": rec.shots,
+                        "shots": shot_payload,
                         "choices": rec.choices,
                     }),
                 ) {
                     updated_card = Some(m.clone());
                 }
+                let reply_text = if !rec.result.trim().is_empty() {
+                    rec.result.trim().to_owned()
+                } else if !rec.error.trim().is_empty() {
+                    format!("⚠️ {}", rec.error.trim())
+                } else {
+                    String::new()
+                };
+                if !reply_text.is_empty() {
+                    let reply_msg = office.chat.say(
+                        &agent_done,
+                        &dir_name_done,
+                        &reply_text,
+                        now_ms(),
+                        false,
+                        None,
+                    );
+                    office.broadcast(json!({ "k": "chat", "op": "send", "m": reply_msg }));
+                }
                 let _ = office.save_chat();
                 if let Some(m) = &updated_card {
                     office.broadcast(json!({ "k": "chat", "op": "work", "id": cid_done, "m": m }));
                 }
+            }
+            // Send Web Push notification on task completion if subscribers exist.
+            let push_msg = crate::store::push::PushMessage {
+                title: format!("{dir_name_done} ({})", rec.status),
+                body: if !rec.result.is_empty() {
+                    rec.result.chars().take(140).collect()
+                } else {
+                    rec.error.chars().take(140).collect()
+                },
+                tag: Some(format!("task-{}", rec.id)),
+                url: "/phone".to_owned(),
+                urgent: false,
+            };
+            let push_targets = state_done
+                .push
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .prepare_deliveries(&push_msg, now_ms() / 1000);
+            if !push_targets.is_empty() {
+                let st_push = Arc::clone(&state_done);
+                tokio::spawn(async move {
+                    let gone = crate::store::push::deliver_prepared(push_targets).await;
+                    if !gone.is_empty() {
+                        let mut p = st_push.push.lock().unwrap_or_else(|e| e.into_inner());
+                        for ep in gone {
+                            p.remove(&ep);
+                        }
+                    }
+                });
             }
             let queued = {
                 let mut sq = state_done
@@ -1771,6 +1830,8 @@ pub async fn post_tasks(
         data_dir: Some(state.data_dir.clone()),
         port: Some(state.bound_port.load(std::sync::atomic::Ordering::Relaxed)),
         thread_key,
+        task_id: None,
+        station_exe: std::env::current_exe().ok(),
     };
     Ok(Json(spawn_work_with_card(&state, req)))
 }
@@ -2002,9 +2063,11 @@ pub async fn get_models(
         if !matches!(agent, "claude" | "codex" | "opencode" | "antigravity" | "zcode") {
             return Err(StatusCode::BAD_REQUEST);
         }
+        let dir_opt = q.get("dir").map(std::path::PathBuf::from);
+        let models = crate::state::models::fetch_live_agent_models(agent, dir_opt.as_deref()).await;
         return Ok(Json(json!({
             "ok": true,
-            "models": if agent == "claude" { default_claude_models() } else { Vec::new() },
+            "models": models,
             "source": if agent == "claude" { "cli-aliases" } else { "cli" },
         })));
     }

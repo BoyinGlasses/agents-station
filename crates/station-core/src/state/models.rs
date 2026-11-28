@@ -125,6 +125,126 @@ pub fn default_claude_models() -> Vec<Value> {
         .collect()
 }
 
+/// Parses `opencode models` plain-text stdout into `[{ id, name }]`.
+pub fn parse_opencode_models_output(stdout: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.is_empty()
+            || line.starts_with('#')
+            || line.contains(' ')
+            || !line.contains('/')
+        {
+            continue;
+        }
+        let mut m = Map::new();
+        m.insert("id".to_owned(), Value::String(line.to_owned()));
+        m.insert("name".to_owned(), Value::String(line.to_owned()));
+        out.push(Value::Object(m));
+    }
+    out
+}
+
+/// Parses Codex `model/list` JSON-RPC result into `[{ id, name }]`.
+pub fn parse_codex_model_list(result: &Value) -> Vec<Value> {
+    let arr = result
+        .get("data")
+        .or_else(|| result.get("models"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(id) = item
+            .get("id")
+            .or_else(|| item.get("model"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let name = item
+            .get("displayName")
+            .or_else(|| item.get("name"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
+        let mut m = Map::new();
+        m.insert("id".to_owned(), Value::String(id.to_owned()));
+        m.insert("name".to_owned(), Value::String(name.to_owned()));
+        out.push(Value::Object(m));
+    }
+    out
+}
+
+/// Queries live model list for `codex` (`codex app-server` `model/list`) or `opencode` (`opencode models`).
+pub async fn fetch_live_agent_models(agent: &str, cwd: Option<&std::path::Path>) -> Vec<Value> {
+    match agent {
+        "claude" => default_claude_models(),
+        "codex" => {
+            let Some(cli) = crate::state::tasks::resolve_agent_cli("codex") else {
+                return Vec::new();
+            };
+            let (tx, _rx) = tokio::sync::mpsc::channel(8);
+            let mut args = cli.args.clone();
+            args.push("app-server".to_owned());
+            let dir = cwd
+                .filter(|p| p.is_dir())
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(crate::config::home_dir);
+            let Ok(rpc) = crate::store::agent_rpc::AgentRpcClient::spawn(
+                crate::store::agent_rpc::RpcProtocolKind::CodexAppServer,
+                &cli.file,
+                &args,
+                &dir,
+                &[],
+                tx,
+            ) else {
+                return Vec::new();
+            };
+            let timeout = std::time::Duration::from_secs(4);
+            let _ = rpc
+                .request(
+                    "initialize",
+                    serde_json::json!({ "clientInfo": { "name": "agents-station", "version": "0.1.0" } }),
+                    Some(timeout),
+                )
+                .await;
+            let _ = rpc.notify("initialized", None).await;
+            let res = rpc
+                .request("model/list", serde_json::json!({}), Some(timeout))
+                .await
+                .ok();
+            rpc.close().await;
+            res.as_ref().map(parse_codex_model_list).unwrap_or_default()
+        }
+        "opencode" => {
+            let Some(cli) = crate::state::tasks::resolve_agent_cli("opencode") else {
+                return Vec::new();
+            };
+            let mut args = cli.args;
+            args.push("models".to_owned());
+            tokio::task::spawn_blocking(move || {
+                let (code, out, _) = crate::state::bg_sessions::run_claude_cmd(
+                    &cli.file,
+                    &args,
+                    None,
+                    &[],
+                    std::time::Duration::from_secs(5),
+                );
+                if code == 0 {
+                    parse_opencode_models_output(&out)
+                } else {
+                    Vec::new()
+                }
+            })
+            .await
+            .unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
