@@ -215,4 +215,28 @@ mod tests {
             1
         );
     }
+
+    #[test]
+    fn hover_outline_extrudes_in_world_space_after_scale() {
+        let wgsl = include_str!("hover_outline.wgsl");
+        assert!(
+            wgsl.contains("mesh_normal_local_to_world"),
+            "hover_outline.wgsl must transform vertex normal to world space before extrusion"
+        );
+        let pos_idx = wgsl
+            .find("mesh_position_local_to_world")
+            .expect("must call mesh_position_local_to_world");
+        let extrude_idx = wgsl
+            .find("outline.params.x")
+            .expect("must extrude by outline.params.x");
+        assert!(
+            pos_idx < extrude_idx,
+            "world-space position transform must happen BEFORE adding world_normal * outline.params.x"
+        );
+        let shop_wgsl = include_str!("shop_interior.wgsl");
+        assert!(
+            shop_wgsl.contains("pbr_input.material.base_color.rgb"),
+            "shop_interior.wgsl must multiply glow by base_color.rgb"
+        );
+    }
 }

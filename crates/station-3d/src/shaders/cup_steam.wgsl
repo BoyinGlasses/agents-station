@@ -18,13 +18,17 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
 #else
     let uv = vec2<f32>(0.5, 0.5);
 #endif
-    let curl = sin(uv.y * 9.5 - t * 3.2 + phase) * 0.14;
-    let dx = (uv.x - (0.5 + curl)) * 2.25;
-    let radial = exp(-dx * dx * 3.2);
+    // 3-stroke blurred wisp silhouette matching 64x128 steam canvas texture
+    var strokes = 0.0;
+    for (var i = 0; i < 3; i = i + 1) {
+        let fi = f32(i);
+        let cx = 0.28 + fi * 0.22 + sin(uv.y * (8.5 + fi * 1.4) - t * (3.0 + fi * 0.45) + phase + fi * 1.9) * 0.09;
+        let dx = (uv.x - cx) * 6.5;
+        strokes += exp(-dx * dx * 1.8) * (0.65 + 0.35 * sin(uv.y * 12.0 - t * 4.2 + phase + fi * 2.1));
+    }
     let vert = sin(clamp(uv.y, 0.0, 1.0) * 3.14159265);
-    let wisp = 0.65 + 0.35 * sin(uv.y * 14.0 - t * 4.6 + phase * 1.7);
-    let alpha = clamp(radial * vert * wisp * opacity * warmth, 0.0, 0.85);
-    let rgb = vec3<f32>(1.05, 0.98, 0.92) * (0.85 + 0.25 * warmth);
+    let alpha = clamp(strokes * 0.42 * vert * opacity * warmth, 0.0, 0.82);
+    let rgb = vec3<f32>(1.02, 0.97, 0.90) * (0.85 + 0.25 * warmth);
     out.color = vec4<f32>(rgb, alpha);
     return out;
 }

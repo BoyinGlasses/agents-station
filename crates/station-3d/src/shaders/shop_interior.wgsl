@@ -31,7 +31,10 @@ fn fragment(
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
     let interior_glow = max(shop_ext.glow.x, 0.0);
-    pbr_input.material.emissive += vec4<f32>(shop_ext.glow.yzw * interior_glow, 0.0);
+    pbr_input.material.emissive += vec4<f32>(
+        pbr_input.material.base_color.rgb * shop_ext.glow.yzw * interior_glow,
+        0.0,
+    );
 
 #ifdef PREPASS_PIPELINE
     let out = deferred_output(in, pbr_input);
