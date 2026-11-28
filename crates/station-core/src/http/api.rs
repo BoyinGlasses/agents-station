@@ -211,18 +211,46 @@ pub async fn get_log(
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(120)
             .clamp(1, 500);
-        let (tp, is_non_claude) = {
+        let (tp, sess_agent) = {
             let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
             let sess = office.sessions.get(sid);
             (
                 sess.and_then(|s| s.transcript_path.clone()),
-                sess.is_some_and(|s| s.agent != "claude" && !s.agent.is_empty()),
+                sess.map(|s| s.agent.clone()).unwrap_or_default(),
             )
         };
+        let is_antigravity = sess_agent == "antigravity" || sid.starts_with("antigravity:");
+        let is_opencode = sess_agent == "opencode";
+        let is_non_claude = is_antigravity
+            || is_opencode
+            || (!sess_agent.is_empty() && sess_agent != "claude");
         if is_non_claude && sub_agent.is_none() {
+            if is_antigravity {
+                let brain_dir = state
+                    .ag_watcher
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .brain_dir()
+                    .to_path_buf();
+                let sid_owned = sid.clone();
+                let items = tokio::task::spawn_blocking(move || {
+                    crate::store::antigravity_runs::read_antigravity_transcript(
+                        &brain_dir,
+                        &sid_owned,
+                        limit,
+                    )
+                })
+                .await
+                .unwrap_or_default();
+                return Ok(Json(json!({ "ok": true, "items": items })));
+            }
             if let Some(path) = tp {
                 let items = tokio::task::spawn_blocking(move || {
-                    crate::store::codex_history::read_codex_history(&path, limit)
+                    if is_opencode {
+                        crate::store::antigravity_runs::read_opencode_history(&path, limit)
+                    } else {
+                        crate::store::codex_history::read_codex_history(&path, limit)
+                    }
                 })
                 .await
                 .unwrap_or_default();
@@ -6227,5 +6255,87 @@ mod tests {
                 .unwrap();
         assert_eq!(sub_json["subagent_id"], "sub9");
         assert_eq!(sub_json["items"][0]["text"], "sub output");
+    }
+
+    #[tokio::test]
+    async fn get_log_routes_codex_opencode_and_antigravity_sessions() {
+        use axum::body::to_bytes;
+        use serde_json::{Value, json};
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let ag_brain = dir.path().join("ag-brain");
+        let ag_log = ag_brain
+            .join("ag-conv-1")
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&ag_log).unwrap();
+        std::fs::write(
+            ag_log.join("transcript.jsonl"),
+            "{\"role\":\"user\",\"content\":\"hello ag\"}\n{\"role\":\"assistant\",\"content\":\"hi from antigravity\"}\n",
+        )
+        .unwrap();
+        *state.ag_watcher.lock().unwrap() =
+            crate::store::antigravity_runs::AntigravityWatcher::new(ag_brain);
+
+        let oc_log = dir.path().join("opencode-history.jsonl");
+        std::fs::write(
+            &oc_log,
+            "{\"role\":\"user\",\"text\":\"run opencode\"}\n{\"role\":\"assistant\",\"text\":\"opencode ok\"}\n",
+        )
+        .unwrap();
+
+        {
+            let mut office = state.office.lock().unwrap();
+            office.ingest_raw_event(json!({
+                "agent": "antigravity",
+                "session_id": "antigravity:ag-conv-1",
+                "hook_event_name": "SessionStart",
+                "cwd": "C:/repo"
+            }));
+            office.ingest_raw_event(json!({
+                "agent": "opencode",
+                "session_id": "oc-1",
+                "hook_event_name": "SessionStart",
+                "cwd": "C:/repo",
+                "transcript_path": oc_log.to_string_lossy()
+            }));
+            if let Some(s) = office.sessions.get_mut("opencode:oc-1") {
+                s.transcript_path = Some(oc_log);
+            }
+        }
+
+        let app = build_router(state);
+        let ag_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/log?id=antigravity:ag-conv-1")
+                    .header("host", "127.0.0.1:4310")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let ag_json: Value =
+            serde_json::from_slice(&to_bytes(ag_resp.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(ag_json["items"].as_array().unwrap().len(), 2);
+        assert_eq!(ag_json["items"][1]["text"], "hi from antigravity");
+
+        let oc_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/log?id=opencode:oc-1")
+                    .header("host", "127.0.0.1:4310")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let oc_json: Value =
+            serde_json::from_slice(&to_bytes(oc_resp.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(oc_json["items"].as_array().unwrap().len(), 2);
+        assert_eq!(oc_json["items"][1]["text"], "opencode ok");
     }
 }

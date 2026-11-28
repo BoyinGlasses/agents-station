@@ -518,9 +518,53 @@ fn spawn_maintenance_loop_with_intervals(
                     let _ = state.reap_once(now);
                     let cv = Arc::clone(&state.claude_version);
                     let ag = Arc::clone(&state.ag_watcher);
+                    let claude_dir = state.claude_dir.clone();
+                    let st_bg = Arc::clone(&state);
                     let _ = tokio::task::spawn_blocking(move || {
                         cv.lock().unwrap_or_else(|e| e.into_inner()).check(now);
-                        let _ = ag.lock().unwrap_or_else(|e| e.into_inner()).scan_changed();
+                        let ag_runs = ag.lock().unwrap_or_else(|e| e.into_inner()).scan_changed();
+                        let claude_sess_files = read_claude_session_files(&claude_dir);
+                        if !ag_runs.is_empty() || !claude_sess_files.is_empty() {
+                            let mut office = st_bg.office.lock().unwrap_or_else(|e| e.into_inner());
+                            for run in ag_runs {
+                                let age_ms = now.saturating_sub(run.modified_ms);
+                                if age_ms > 10 * 60 * 1000 {
+                                    continue;
+                                }
+                                let sid = format!("antigravity:{}", run.id);
+                                let ev_name = if age_ms <= 20_000 {
+                                    "UserPromptSubmit"
+                                } else {
+                                    "Stop"
+                                };
+                                office.ingest_raw_event(serde_json::json!({
+                                    "agent": "antigravity",
+                                    "session_id": sid,
+                                    "hook_event_name": ev_name,
+                                    "cwd": run.path.to_string_lossy(),
+                                }));
+                            }
+                            for (sid, cwd, inbox) in claude_sess_files {
+                                if let Some(s) = office.sessions.get_mut(&sid) {
+                                    if s.inbox.is_none() && inbox.is_some() {
+                                        s.inbox = inbox;
+                                    }
+                                    if s.cwd.is_empty() && !cwd.is_empty() {
+                                        s.cwd = cwd;
+                                    }
+                                } else if !cwd.is_empty() {
+                                    office.ingest_raw_event(serde_json::json!({
+                                        "agent": "claude",
+                                        "session_id": sid,
+                                        "hook_event_name": "SessionStart",
+                                        "cwd": cwd,
+                                    }));
+                                    if let Some(s) = office.sessions.get_mut(&sid) {
+                                        s.inbox = inbox;
+                                    }
+                                }
+                            }
+                        }
                     })
                     .await;
                 }
@@ -540,6 +584,50 @@ pub fn spawn_maintenance_loop(
     shutdown: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     spawn_maintenance_loop_with_intervals(state, shutdown, OTEL_FLUSH_INTERVAL, REAP_INTERVAL)
+}
+
+/// Reads `~/.claude/sessions/<pid>.json` files to discover active desks and `messagingSocketPath` (`inbox`).
+pub(crate) fn read_claude_session_files(
+    claude_dir: &std::path::Path,
+) -> Vec<(String, String, Option<String>)> {
+    let sessions_dir = claude_dir.join("sessions");
+    let Ok(rd) = std::fs::read_dir(&sessions_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten().take(64) {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let Some(sid) = v
+            .get("sessionId")
+            .or_else(|| v.get("session_id"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let cwd = v
+            .get("cwd")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let inbox = v
+            .get("messagingSocketPath")
+            .or_else(|| v.get("inbox"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        out.push((sid.to_owned(), cwd, inbox));
+    }
+    out
 }
 
 pub async fn start_http_server(
