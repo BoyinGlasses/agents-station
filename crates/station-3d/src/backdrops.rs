@@ -590,6 +590,52 @@ pub fn animate_backdrop_traffic_system(
     }
 }
 
+fn cast_weekday_to_chrono(weekday: u8) -> chrono::Weekday {
+    match weekday % 7 {
+        0 => chrono::Weekday::Sun,
+        1 => chrono::Weekday::Mon,
+        2 => chrono::Weekday::Tue,
+        3 => chrono::Weekday::Wed,
+        4 => chrono::Weekday::Thu,
+        5 => chrono::Weekday::Fri,
+        _ => chrono::Weekday::Sat,
+    }
+}
+
+/// Keeps `StreetClockOverride` synchronized with `ReplayState` (when scrubbing history) or
+/// `CastClock` (when deterministic sim clock is active) or local wall-clock time so street
+/// traffic density, shop shutters, *cơm bình dân* hours, and all 12 street vignettes stay coherent.
+pub fn sync_street_clock_override_system(
+    cast_clock: Option<Res<crate::cast::CastClock>>,
+    replay: Option<Res<crate::replay::ReplayState>>,
+    mut clock_ov: ResMut<crate::street::scenes_b::StreetClockOverride>,
+) {
+    use chrono::{TimeZone, Timelike};
+    if let Some(rp) = replay.as_deref()
+        && rp.active
+        && rp.cursor_ms > 0
+        && let chrono::LocalResult::Single(dt) = chrono::Local.timestamp_millis_opt(rp.cursor_ms as i64)
+    {
+        clock_ov.hour = dt.hour() as f32 + dt.minute() as f32 / 60.0;
+        clock_ov.weekday = dt.weekday();
+        clock_ov.is_lunar_1_or_15 = crate::street::scenes_b::is_vn_lunar_1_or_15(dt.date_naive());
+        return;
+    }
+    if let Some(cc) = cast_clock.as_deref()
+        && cc.sim_secs > 0.0
+    {
+        clock_ov.hour = (cc.minutes % 1440) as f32 / 60.0;
+        clock_ov.weekday = cast_weekday_to_chrono(cc.weekday);
+        let today = chrono::Local::now().date_naive();
+        clock_ov.is_lunar_1_or_15 = crate::street::scenes_b::is_vn_lunar_1_or_15(today);
+        return;
+    }
+    let now = chrono::Local::now();
+    clock_ov.hour = now.hour() as f32 + now.minute() as f32 / 60.0;
+    clock_ov.weekday = now.weekday();
+    clock_ov.is_lunar_1_or_15 = crate::street::scenes_b::is_vn_lunar_1_or_15(now.date_naive());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -185,6 +185,7 @@ fn register_office_runtime(
         .insert_resource(SharedFontEngine::new(assets_dir))
         .init_resource::<UiInputCapture>()
         .init_resource::<street::scenes_b::CsgtCheckpointState>()
+        .init_resource::<street::scenes_b::StreetClockOverride>()
         .add_event::<interact::PropActivated>()
         .add_event::<interact::WorkerSelected>()
         .add_event::<camera::FirstPersonActionEvent>();
@@ -235,6 +236,12 @@ fn register_office_runtime(
                 life_systems::update_workflow_life_system,
                 life_systems::update_nap_system,
                 street::animate_city_signals_and_night_system,
+                backdrops::sync_street_clock_override_system
+                    .before(street::traffic::animate_street_traffic_system)
+                    .before(street::shops_walkin::animate_walkin_shops_system)
+                    .before(street::eat_com::animate_eat_com_steam_system)
+                    .before(street::scenes_a::animate_street_scenes_a_system)
+                    .before(street::scenes_b::animate_street_scenes_b_system),
                 street::traffic::animate_street_traffic_system,
                 street::shops_walkin::animate_walkin_shops_system,
                 street::eat_com::animate_eat_com_steam_system,
