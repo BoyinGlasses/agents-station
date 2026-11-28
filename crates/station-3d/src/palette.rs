@@ -18,8 +18,10 @@ pub struct WorldEntity;
 #[derive(Resource)]
 pub struct WorldPalette {
     pub unit_box: Handle<Mesh>,
+    pub unit_rbox: Handle<Mesh>,
     pub unit_cyl: Handle<Mesh>,
     pub unit_sphere: Handle<Mesh>,
+    pub unit_rock: Handle<Mesh>,
     pub unit_plane: Handle<Mesh>,
     pub unit_cone: Handle<Mesh>,
     pub unit_torus: Handle<Mesh>,
@@ -149,8 +151,10 @@ impl WorldPalette {
     pub fn new(meshes: &mut Assets<Mesh>) -> Self {
         Self {
             unit_box: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+            unit_rbox: meshes.add(rounded_box_mesh(1.0, 1.0, 1.0, 0.05, 2)),
             unit_cyl: meshes.add(Cylinder::new(0.5, 1.0)),
             unit_sphere: meshes.add(Sphere::new(0.5)),
+            unit_rock: meshes.add(Sphere::new(0.5).mesh().ico(0).unwrap_or_else(|_| Mesh::from(Sphere::new(0.5)))),
             unit_plane: meshes.add(Plane3d::new(Vec3::Z, Vec2::splat(0.5))),
             unit_cone: meshes.add(Cone::new(0.5, 1.0)),
             unit_torus: meshes.add(Torus::new(0.32, 0.5)),
@@ -702,6 +706,24 @@ impl WorldPalette {
         mat
     }
 
+    /// Alpha-blended unlit surface (e.g. Karaoke QR sticker badge with rounded transparent corners).
+    pub fn textured_unlit_alpha(
+        &mut self,
+        images: &mut Assets<Image>,
+        materials: &mut Assets<StandardMaterial>,
+        surface: RgbaSurface,
+    ) -> Handle<StandardMaterial> {
+        let tex = self.upload_surface(images, surface);
+        let mat = materials.add(StandardMaterial {
+            base_color_texture: Some(tex),
+            unlit: true,
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        });
+        self.owned_materials.push(mat.clone());
+        mat
+    }
+
     /// Unlit display/screen surface with `1.35x` linear pre-compensation so post-ACESFitted
     /// output preserves crisp sRGB contrast matching Three.js `toneMapped: false` screens.
     pub fn textured_unlit_screen(
@@ -1013,8 +1035,10 @@ impl WorldPalette {
     ) {
         for h in [
             &self.unit_box,
+            &self.unit_rbox,
             &self.unit_cyl,
             &self.unit_sphere,
+            &self.unit_rock,
             &self.unit_plane,
             &self.unit_cone,
             &self.unit_torus,
