@@ -69,7 +69,10 @@ pub struct StaffCastState {
     pub accountant_warned: bool,
     pub cleaner_round_done: bool,
     pub courier_parcel_active: bool,
+    pub courier_delivered_day: Option<u32>,
+    pub receptionist_altar_ritual: bool,
     pub guard_night_shift: bool,
+    pub guard_torch_on: bool,
     pub intern_turns: u32,
     pub intern_days: u32,
     pub intern_permanent: bool,
@@ -90,7 +93,10 @@ impl Default for StaffCastState {
             accountant_warned: false,
             cleaner_round_done: false,
             courier_parcel_active: false,
+            courier_delivered_day: None,
+            receptionist_altar_ritual: false,
             guard_night_shift: false,
+            guard_torch_on: false,
             intern_turns: 7,
             intern_days: 1,
             intern_permanent: false,
@@ -446,6 +452,7 @@ pub fn step_staff_roles_system(
     time: Res<Time>,
     mut commands: Commands,
     mut nav: Option<ResMut<NavGraph>>,
+    clock: Option<Res<crate::cast::CastClock>>,
     mut state: Option<ResMut<StaffCastState>>,
     chibi_cache: Option<Res<ChibiMeshCache>>,
     mut palette: Option<ResMut<WorldPalette>>,
@@ -476,11 +483,42 @@ pub fn step_staff_roles_system(
     let dt = time.delta_secs().clamp(0.0, 0.1);
     let m = state.clock_minutes;
     let pro = nav.layout().is_pro();
+    let is_workday = clock
+        .as_deref()
+        .map(|c| c.is_workday && c.weekday != 0)
+        .unwrap_or(true);
+    let day_index = clock.as_deref().map(|c| c.day_index).unwrap_or(1);
     state.guard_night_shift = !(390..1320).contains(&m);
+    state.guard_torch_on = state.guard_night_shift;
+
+    // Auto-dispatch scheduled afternoon Shopee courier parcel once per workday around 14:00
+    if is_workday
+        && (840..855).contains(&m)
+        && state.courier_delivered_day != Some(day_index)
+    {
+        state.courier_delivered_day = Some(day_index);
+        state.courier_parcel_active = true;
+    }
 
     for (ent, mut npc, chibi, mut walker, mut vis, intern_tenure, active_prop, evac_opt) in &mut staff_q {
         if evac_opt.is_some() {
             continue;
+        }
+        // Workday schedule: Director, HR, Accountant, and Receptionist leave on Sundays/holidays
+        if !is_workday
+            && matches!(
+                npc.role,
+                StaffRole::Director | StaffRole::Hr | StaffRole::Accountant | StaffRole::Receptionist
+            )
+        {
+            *vis = Visibility::Hidden;
+            sync_lazy_prop(&mut commands, cache, pal, mats, ent, active_prop, None);
+            continue;
+        } else if matches!(
+            npc.role,
+            StaffRole::Director | StaffRole::Hr | StaffRole::Accountant | StaffRole::Receptionist
+        ) {
+            *vis = Visibility::Visible;
         }
         // Dwell only counts down after the NPC finishes walking to its destination.
         if !walker.is_walking() && npc.dwell_secs > 0.0 {
@@ -698,14 +736,17 @@ pub fn step_staff_roles_system(
             }
 
             StaffRole::Receptionist => {
-                // Behind walnut counter; waves when Shopee courier arrives
-                if state.courier_parcel_active && !walker.is_walking() {
+                // Morning altar incense ritual (08:30–09:00) or courier sign-off at walnut counter
+                if (state.receptionist_altar_ritual || (510..540).contains(&m)) && !walker.is_walking() {
+                    desired_prop = Some(PropKind::IncenseSticks);
+                } else if state.courier_parcel_active && !walker.is_walking() {
                     desired_prop = Some(PropKind::Paper);
                 }
             }
 
             StaffRole::Cleaner => {
-                let in_shift = (1140..1215).contains(&m); // 19:00–20:15 evening cleaning window
+                // 18:30–20:15 evening cleaning shift (`staff.js`: 18:30–19:30 + late aisle finish)
+                let in_shift = (1110..1215).contains(&m);
                 let clean_due = !state.cleaner_round_done && in_shift;
                 if !walker.is_walking() && npc.dwell_secs <= 0.0 {
                     if clean_due {
@@ -756,7 +797,11 @@ pub fn step_staff_roles_system(
                         }
                     }
                 }
-                *vis = if npc.active_job || walker.is_walking() || in_shift {
+                let cleaning_active = npc.active_job || walker.is_walking() || in_shift;
+                if cleaning_active {
+                    desired_prop = Some(PropKind::Mop);
+                }
+                *vis = if cleaning_active {
                     Visibility::Visible
                 } else {
                     Visibility::Hidden
@@ -1392,6 +1437,56 @@ mod tests {
         for (npc, vis) in world.query::<(&OfficeStaffNpc, &Visibility)>().iter(&world) {
             if npc.role == StaffRole::FarewellGuest {
                 assert_eq!(*vis, Visibility::Visible);
+            }
+        }
+    }
+
+    #[test]
+    fn cleaner_holds_mop_at_1830_and_staff_leave_on_sunday() {
+        let mut world = build_pro_world();
+        world.insert_resource(crate::cast::CastClock {
+            minutes: 18 * 60 + 30,
+            weekday: 3, // Wednesday workday
+            is_workday: true,
+            ..default()
+        });
+        let mut sched = Schedule::default();
+        sched.add_systems((step_staff_roles_system, step_nav_walkers_system).chain());
+
+        world.resource_mut::<StaffCastState>().clock_minutes = 18 * 60 + 30;
+        tick_staff(&mut world, &mut sched, 50);
+
+        let (cleaner_vis, cleaner_prop) = world
+            .query::<(&OfficeStaffNpc, &Visibility, Option<&ActivePropEntity>)>()
+            .iter(&world)
+            .find(|(n, _, _)| n.role == StaffRole::Cleaner)
+            .map(|(_, v, p)| (*v, p.map(|x| x.kind)))
+            .expect("Cleaner entity");
+        assert_eq!(cleaner_vis, Visibility::Visible, "Cleaner must be on shift at 18:30");
+        assert_eq!(
+            cleaner_prop,
+            Some(PropKind::Mop),
+            "Cleaner must hold PropKind::Mop at 18:30"
+        );
+
+        // Switch to Sunday -> Director, HR, Accountant, and Receptionist leave (Hidden)
+        {
+            let mut clk = world.resource_mut::<crate::cast::CastClock>();
+            clk.weekday = 0;
+            clk.is_workday = false;
+        }
+        tick_staff(&mut world, &mut sched, 50);
+        for (npc, vis) in world.query::<(&OfficeStaffNpc, &Visibility)>().iter(&world) {
+            if matches!(
+                npc.role,
+                StaffRole::Director | StaffRole::Hr | StaffRole::Accountant | StaffRole::Receptionist
+            ) {
+                assert_eq!(
+                    *vis,
+                    Visibility::Hidden,
+                    "{:?} must leave on Sunday",
+                    npc.role
+                );
             }
         }
     }
