@@ -483,6 +483,48 @@ impl OtelStore {
         s
     }
 
+    pub fn set_session_cwd(&mut self, sid: &str, cwd: &str) {
+        if sid.is_empty() || cwd.is_empty() {
+            return;
+        }
+        if let Some(s) = self.st.sess.get_mut(sid) {
+            if s.cwd != cwd {
+                s.cwd = cwd.to_owned();
+                self.dirty = true;
+            }
+        } else {
+            self.st.sess.insert(
+                sid.to_owned(),
+                SessionMeta {
+                    m: false,
+                    cwd: cwd.to_owned(),
+                    l: 0,
+                },
+            );
+            self.dirty = true;
+        }
+    }
+
+    pub fn day_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.days.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    pub fn prune_old(&mut self, now_ms: u64) {
+        const SESS_TTL_MS: u64 = 35 * DAY_MS;
+        const SEEN_TTL_MS: u64 = DAY_MS;
+        if self.st.sess.len() > MAX_SESSIONS {
+            self.st
+                .sess
+                .retain(|_, meta| meta.l == 0 || now_ms.saturating_sub(meta.l) <= SESS_TTL_MS);
+        }
+        self.seen_events
+            .retain(|_, &mut seen_at| now_ms.saturating_sub(seen_at) <= SEEN_TTL_MS);
+        self.seen_events_order
+            .retain(|k| self.seen_events.contains_key(k));
+    }
+
     fn add_sum(led: &mut HashMap<String, SumTuple>, key: String, v: &SumTuple) {
         let final_k = if !led.contains_key(&key) && led.len() >= MAX_SUMS {
             let parts: Vec<&str> = key.split('\t').collect();
