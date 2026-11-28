@@ -79,6 +79,7 @@ struct UndoFileRec {
     existed: bool,
     kept: Option<PathBuf>,
     big: bool,
+    confirmed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -223,6 +224,7 @@ impl UndoManager {
             existed: meta.is_some(),
             kept: None,
             big: false,
+            confirmed: false,
         };
         if let Some(m) = meta {
             if m.len() > self.max_bytes {
@@ -251,6 +253,36 @@ impl UndoManager {
             && t.end == 0
         {
             t.end = now_ms;
+        }
+    }
+
+    /// Confirms that a pre-captured edit actually executed (PostToolUse).
+    pub fn confirm(&mut self, sid: &str, file: &Path, cwd: Option<&Path>) {
+        let Some((resolved, _)) = resolve_target(file, cwd) else {
+            return;
+        };
+        if let Some(t) = self.turns.get_mut(sid).and_then(|l| l.last_mut())
+            && let Some(rec) = t.files.iter_mut().find(|x| x.file == resolved)
+        {
+            rec.confirmed = true;
+        }
+    }
+
+    /// Drops an unexecuted backup when a PreToolUse edit was rejected or failed before modifying disk.
+    pub fn reject(&mut self, sid: &str, file: &Path, cwd: Option<&Path>) {
+        let Some((resolved, _)) = resolve_target(file, cwd) else {
+            return;
+        };
+        if let Some(t) = self.turns.get_mut(sid).and_then(|l| l.last_mut())
+            && let Some(pos) = t
+                .files
+                .iter()
+                .position(|x| x.file == resolved && !x.confirmed)
+        {
+            let removed = t.files.remove(pos);
+            if let Some(kept) = removed.kept {
+                let _ = std::fs::remove_file(kept);
+            }
         }
     }
 
@@ -744,5 +776,27 @@ mod tests {
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .count();
         assert!(remaining <= 50, "expected <= 50 undo dirs after prune, got {remaining}");
+    }
+
+    #[test]
+    fn undo_reject_drops_unexecuted_backup_and_confirm_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let undo_root = dir.path().join("undo");
+        let f1 = dir.path().join("a.rs");
+        let f2 = dir.path().join("b.rs");
+        std::fs::write(&f1, "orig-a").unwrap();
+        std::fs::write(&f2, "orig-b").unwrap();
+
+        let mut u = UndoManager::new(undo_root);
+        u.prompt("s-rej", "edit files", 1000);
+        u.before("s-rej", &f1, Some(dir.path()));
+        u.before("s-rej", &f2, Some(dir.path()));
+        u.confirm("s-rej", &f1, Some(dir.path()));
+        u.reject("s-rej", &f2, Some(dir.path()));
+        std::fs::write(&f1, "edited-a").unwrap();
+
+        let plan = u.plan("s-rej").expect("f1 remains in plan");
+        assert_eq!(plan.files.len(), 1);
+        assert!(plan.files[0].file.ends_with("a.rs"));
     }
 }
