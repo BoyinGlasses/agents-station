@@ -105,7 +105,52 @@ impl MaterialExtension for ShopGlowExt {
 
 pub type ShopInteriorMaterial = ExtendedMaterial<StandardMaterial, ShopGlowExt>;
 
-/// Registers the 3 custom WGSL materials safely (uses full `MaterialPlugin` when `AssetPlugin` is present,
+#[derive(Asset, AsBindGroup, Debug, Clone, Reflect)]
+pub struct VelvetSheenExt {
+    #[uniform(100)]
+    pub sheen: Vec4, // xyz: linear sheen tint, w: strength
+}
+
+impl Default for VelvetSheenExt {
+    fn default() -> Self {
+        Self::skin()
+    }
+}
+
+impl VelvetSheenExt {
+    pub fn skin() -> Self {
+        let lin = Color::srgb_u8(0xFF, 0x9E, 0x80).to_linear();
+        Self {
+            sheen: Vec4::new(lin.red, lin.green, lin.blue, 0.45),
+        }
+    }
+
+    pub fn fabric(base_srgb: Color) -> Self {
+        let lin = base_srgb.to_linear();
+        let mix = |c: f32| c + (1.0 - c) * 0.55;
+        Self {
+            sheen: Vec4::new(mix(lin.red), mix(lin.green), mix(lin.blue), 0.70),
+        }
+    }
+
+    pub fn hair(base_srgb: Color) -> Self {
+        let lin = base_srgb.to_linear();
+        let mix = |c: f32| c + (1.0 - c) * 0.40;
+        Self {
+            sheen: Vec4::new(mix(lin.red), mix(lin.green), mix(lin.blue), 0.60),
+        }
+    }
+}
+
+impl MaterialExtension for VelvetSheenExt {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://station_3d/shaders/velvet_sheen.wgsl".into()
+    }
+}
+
+pub type VelvetSheenMaterial = ExtendedMaterial<StandardMaterial, VelvetSheenExt>;
+
+/// Registers the 4 custom WGSL materials safely (uses full `MaterialPlugin` when `AssetPlugin` is present,
 /// falling back to `Assets<T>` resources in minimal headless unit tests).
 pub struct OfficeShadersPlugin;
 
@@ -115,15 +160,18 @@ impl Plugin for OfficeShadersPlugin {
             embedded_asset!(app, "hover_outline.wgsl");
             embedded_asset!(app, "cup_steam.wgsl");
             embedded_asset!(app, "shop_interior.wgsl");
+            embedded_asset!(app, "velvet_sheen.wgsl");
             app.add_plugins((
                 MaterialPlugin::<HoverOutlineMaterial>::default(),
                 MaterialPlugin::<CupSteamMaterial>::default(),
                 MaterialPlugin::<ShopInteriorMaterial>::default(),
+                MaterialPlugin::<VelvetSheenMaterial>::default(),
             ));
         } else {
             app.init_resource::<Assets<HoverOutlineMaterial>>()
                 .init_resource::<Assets<CupSteamMaterial>>()
-                .init_resource::<Assets<ShopInteriorMaterial>>();
+                .init_resource::<Assets<ShopInteriorMaterial>>()
+                .init_resource::<Assets<VelvetSheenMaterial>>();
         }
     }
 }
