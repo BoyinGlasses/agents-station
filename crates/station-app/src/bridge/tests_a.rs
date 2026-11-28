@@ -1544,7 +1544,11 @@ pub(super) fn all_remaining_ui_actions_execute_real_behavior_with_zero_noop_stub
         ui.push_action(UiAction::SetWeatherCity("hn".to_owned()));
         ui.push_action(UiAction::SetSound(false));
         ui.push_action(UiAction::ToggleCameraFp);
-        ui.push_action(UiAction::TriggerPhoto);
+        ui.push_action(UiAction::CapturePhoto {
+            size: station_ui::state::PhotoSize::Fhd,
+            show_names: true,
+            show_mark: true,
+        });
         ui.push_action(UiAction::ToggleDemo);
         ui.push_action(UiAction::ToggleReplay);
         ui.push_action(UiAction::SendGroupChat {
@@ -1552,7 +1556,20 @@ pub(super) fn all_remaining_ui_actions_execute_real_behavior_with_zero_noop_stub
             reply_to: None,
             sticker: None,
         });
-        ui.push_action(UiAction::SaveWhiteboard("- Ship Task 6\n- Verify tests".to_owned()));
+        ui.push_action(UiAction::SyncWhiteboardTodos(vec![
+            station_ui::state::TodoItem {
+                id: "t1".to_owned(),
+                text: "Ship Task 6".to_owned(),
+                done: false,
+                done_at: 0,
+            },
+            station_ui::state::TodoItem {
+                id: "t2".to_owned(),
+                text: "Verify tests".to_owned(),
+                done: false,
+                done_at: 0,
+            },
+        ]));
         ui.push_action(UiAction::SetGpuPref(GpuPrefUi::Integrated));
         ui.push_action(UiAction::SendPrompt {
             session_id: "sess-prompt-1".to_owned(),

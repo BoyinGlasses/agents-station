@@ -1031,6 +1031,22 @@ pub enum UiAction {
     SetAutoCam(bool),
     SetToolToasts(bool),
     SetNotifyPerm(bool),
+    SetStreamerMode(bool),
+    SetAutoCloseTray(bool),
+    SetPromptCoach(bool),
+    SetQuarterlyDrill(bool),
+    SaveModelPolicy {
+        main: String,
+        sub: String,
+        split_enabled: bool,
+    },
+    SaveLoopPolicy {
+        max_tries: u8,
+        max_mins: u16,
+    },
+    SetMacApprove(bool),
+    SetFarewellDays(u16),
+    SetCacheAlert(bool),
     FocusTourProp(u8),
     FetchTimeline(TimelineRange),
     ReplaySeekTimestampMs(i64),
@@ -1053,9 +1069,9 @@ pub enum UiAction {
     },
     ToggleCameraFp,
     TriggerFirstPersonInteract,
-    TriggerPhoto,
     ToggleDemo,
     ToggleReplay,
+    ToggleReplayRecord,
     ReplayTogglePlay,
     ReplayScrub(f32),
     ReplaySetSpeed(f32),
@@ -1178,7 +1194,6 @@ pub enum UiAction {
         id: String,
         data_url: String,
     },
-    SaveWhiteboard(String),
     SyncWhiteboardTodos(Vec<TodoItem>),
     FetchWrapped,
     ExportWrappedPng {
@@ -1376,6 +1391,18 @@ pub struct UiState {
     pub auto_cam: bool,
     pub show_tool_toasts: bool,
     pub notify_perm: bool,
+    pub prompt_coach_on: bool,
+    pub model_policy_main: String,
+    pub model_policy_sub: String,
+    pub model_policy_split: bool,
+    pub loop_max_tries: u8,
+    pub loop_max_mins: u16,
+    pub mac_approve_on: bool,
+    pub farewell_days: u16,
+    pub cache_alert_on: bool,
+    pub quarterly_drill_on: bool,
+    pub replay_recording: bool,
+    pub sfx_volume: f32,
     pub resting_collapsed: bool,
     pub guided_tour_active: bool,
     pub guided_tour_step: u8,
@@ -1543,6 +1570,18 @@ impl UiState {
             auto_cam: false,
             show_tool_toasts: true,
             notify_perm: true,
+            prompt_coach_on: true,
+            model_policy_main: "claude-opus-4-6".to_owned(),
+            model_policy_sub: "claude-sonnet-4-6".to_owned(),
+            model_policy_split: true,
+            loop_max_tries: 6,
+            loop_max_mins: 15,
+            mac_approve_on: true,
+            farewell_days: 30,
+            cache_alert_on: true,
+            quarterly_drill_on: true,
+            replay_recording: false,
+            sfx_volume: 0.7,
             resting_collapsed: false,
             guided_tour_active: false,
             guided_tour_step: 0,
@@ -2128,6 +2167,18 @@ impl UiState {
             auto_cam: false,
             show_tool_toasts: true,
             notify_perm: true,
+            prompt_coach_on: true,
+            model_policy_main: "claude-opus-4-6".to_owned(),
+            model_policy_sub: "claude-sonnet-4-6".to_owned(),
+            model_policy_split: true,
+            loop_max_tries: 6,
+            loop_max_mins: 15,
+            mac_approve_on: true,
+            farewell_days: 30,
+            cache_alert_on: true,
+            quarterly_drill_on: true,
+            replay_recording: false,
+            sfx_volume: 0.7,
             resting_collapsed: false,
             guided_tour_active: false,
             guided_tour_step: 0,
@@ -2368,5 +2419,36 @@ mod tests {
             t0 + std::time::Duration::from_secs(6)
         ));
         assert!(try_arm_or_confirm_perm(&mut armed, "safe", false, t0));
+    }
+
+    #[test]
+    fn zero_dead_ui_action_variants() {
+        let src = include_str!("state.rs");
+        let enum_start = src
+            .find("pub enum UiAction")
+            .expect("UiAction enum must exist");
+        let enum_body = &src[enum_start..];
+        let enum_end = enum_body.find("\n}").expect("UiAction closing brace");
+        let variants = &enum_body[..enum_end];
+        for dead in ["TriggerPhoto", "PostGroupChat", "SaveWhiteboard"] {
+            assert!(
+                !variants.contains(dead),
+                "dead UiAction variant `{dead}` must be removed"
+            );
+        }
+        for required in [
+            "SetStreamerMode",
+            "SetAutoCloseTray",
+            "SaveModelPolicy",
+            "SaveLoopPolicy",
+            "SetFarewellDays",
+            "SetCacheAlert",
+            "ToggleReplayRecord",
+        ] {
+            assert!(
+                variants.contains(required),
+                "persisted UiAction variant `{required}` must exist"
+            );
+        }
     }
 }

@@ -1357,67 +1357,6 @@ pub(super) fn try_handle(
                     let _ = async_tx.try_send(BridgeAsyncResult::ChatImage(res));
                 });
             }
-            UiAction::SaveWhiteboard(text) => {
-                let todos = parse_whiteboard_todos(&text);
-                match &bridge.backend {
-                    BridgeBackend::InProcess { app_state, .. } => {
-                        if let Ok(mut office) = app_state.office.lock() {
-                            let _ = office.set_todos(todos);
-                            ui.session_todos = parse_todos_from_values(&office.todos);
-                            ui.whiteboard_text =
-                                station_ui::drawers::whiteboard::format_todos_markdown(
-                                    &ui.session_todos,
-                                );
-                        }
-                    }
-                    BridgeBackend::AttachedHttp { action_tx, .. } => {
-                        let clean_todos: Vec<Value> = todos
-                            .into_iter()
-                            .map(|mut v| {
-                                if let Some(obj) = v.as_object_mut()
-                                    && let Some(raw) = obj.get("text").and_then(Value::as_str)
-                                {
-                                    let clean = station_core::redact::redact(raw);
-                                    obj.insert("text".to_owned(), Value::String(clean));
-                                }
-                                v
-                            })
-                            .collect();
-                        ui.session_todos = parse_todos_from_values(&clean_todos);
-                        let _ = action_tx.try_send(RemoteActionCmd {
-                            path: "/api/todos",
-                            body: json!({ "todos": clean_todos }),
-                            refresh: RefreshKind::Live,
-                            launch_toast_label: None,
-                        });
-                    }
-                    BridgeBackend::BindError { .. } => {
-                        ui.push_toast(i18n.tr("board.cardTitle"), i18n.tr("board.saveOffline"));
-                        return Ok(());
-                    }
-                }
-                let redraw_text = ui.whiteboard_text.clone();
-                if let (Some(mats), Some(imgs), Some(shared_fonts)) = (
-                    world_params.materials.as_deref_mut(),
-                    world_params.images.as_deref_mut(),
-                    world_params.shared_fonts.as_deref_mut(),
-                ) {
-                    let fonts = shared_fonts.get_or_init();
-                    for wb_mat in &aux.wb_q {
-                        station_3d::furniture::redraw_whiteboard_surface(
-                            &redraw_text,
-                            ui.streamer_mode,
-                            &wb_mat.0,
-                            mats,
-                            imgs,
-                            fonts,
-                        );
-                    }
-                }
-                if let Some(sfx) = aux.sfx.as_deref_mut() {
-                    sfx.play_sfx(SfxKind::Rustle);
-                }
-            }
             UiAction::SyncWhiteboardTodos(mut todos) => {
                 for t in &mut todos {
                     t.text = station_core::redact::redact(t.text.trim())

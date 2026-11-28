@@ -222,6 +222,84 @@ pub(super) fn try_handle(
                 ui.notify_perm = on;
                 persist_pref(&bridge, "notifyPerm", json!(on));
             }
+            UiAction::SetStreamerMode(on) => {
+                ui.streamer_mode = on;
+                persist_pref(&bridge, "streamerMode", json!(on));
+                let redraw_text = ui.whiteboard_text.clone();
+                if let (Some(mats), Some(imgs), Some(shared_fonts)) = (
+                    world_params.materials.as_deref_mut(),
+                    world_params.images.as_deref_mut(),
+                    world_params.shared_fonts.as_deref_mut(),
+                ) {
+                    let fonts = shared_fonts.get_or_init();
+                    for wb_mat in &aux.wb_q {
+                        station_3d::furniture::redraw_whiteboard_surface(
+                            &redraw_text,
+                            ui.streamer_mode,
+                            &wb_mat.0,
+                            mats,
+                            imgs,
+                            fonts,
+                        );
+                    }
+                }
+            }
+            UiAction::SetAutoCloseTray(on) => {
+                ui.auto_close_tray = on;
+                persist_pref(&bridge, "closeToTray", json!(on));
+            }
+            UiAction::SetPromptCoach(on) => {
+                ui.prompt_coach_on = on;
+                persist_pref(&bridge, "promptCoach", json!(on));
+            }
+            UiAction::SetQuarterlyDrill(on) => {
+                ui.quarterly_drill_on = on;
+                persist_pref(&bridge, "quarterlyDrill", json!(on));
+            }
+            UiAction::SaveModelPolicy {
+                main,
+                sub,
+                split_enabled,
+            } => {
+                ui.model_policy_main = main.clone();
+                ui.model_policy_sub = sub.clone();
+                ui.model_policy_split = split_enabled;
+                persist_pref(
+                    &bridge,
+                    "modelPolicy",
+                    json!({ "main": main, "sub": sub, "split": split_enabled }),
+                );
+            }
+            UiAction::SaveLoopPolicy {
+                max_tries,
+                max_mins,
+            } => {
+                ui.loop_max_tries = max_tries;
+                ui.loop_max_mins = max_mins;
+                persist_pref(
+                    &bridge,
+                    "loopPolicy",
+                    json!({ "tries": max_tries, "mins": max_mins }),
+                );
+            }
+            UiAction::SetMacApprove(on) => {
+                ui.mac_approve_on = on;
+                persist_pref(&bridge, "macApprove", json!(on));
+            }
+            UiAction::SetFarewellDays(days) => {
+                ui.farewell_days = days;
+                persist_pref(&bridge, "farewellDays", json!(days));
+            }
+            UiAction::SetCacheAlert(on) => {
+                ui.cache_alert_on = on;
+                persist_pref(&bridge, "cacheAlert", json!(on));
+            }
+            UiAction::ToggleReplayRecord => {
+                ui.replay_recording = !ui.replay_recording;
+                if let Some(sfx) = aux.sfx.as_deref_mut() {
+                    sfx.play_sfx(SfxKind::Click);
+                }
+            }
             UiAction::FocusTourProp(step) => {
                 let preset = match step {
                     0 | 1 | 6 => station_3d::camera::CameraPreset::Desks,
@@ -583,28 +661,6 @@ pub(super) fn try_handle(
                     }
                     ui.push_toast(i18n.tr("ui.firstPersonHud.title"), label);
                 }
-            }
-            UiAction::TriggerPhoto => {
-                let shots_dir = bridge.data_dir.join("shots");
-                let _ = std::fs::create_dir_all(&shots_dir);
-                let fname = format!("shot-{}.png", now_ms());
-                let shot_path = shots_dir.join(&fname);
-                if let Some(sfx) = aux.sfx.as_deref_mut() {
-                    sfx.play_sfx(SfxKind::Shutter);
-                }
-                if !aux.primary_win_q.is_empty() {
-                    commands
-                        .spawn(Screenshot::primary_window())
-                        .observe(save_to_disk(shot_path));
-                } else {
-                    let _ = save_photostrip_png(
-                        &shot_path,
-                        &ui,
-                        world_params.shared_fonts.as_deref_mut(),
-                        &bridge.assets_dir,
-                    );
-                }
-                ui.push_toast(i18n.tr("ui.photo.label"), format!("shots/{fname}"));
             }
             UiAction::ToggleDemo => {
                 ui.demo_running = !ui.demo_running;
