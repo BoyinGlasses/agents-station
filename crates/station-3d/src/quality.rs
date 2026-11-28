@@ -9,16 +9,16 @@ use bevy::render::renderer::RenderAdapterInfo;
 #[serde(rename_all = "lowercase")]
 pub enum QualityTier {
     Auto,
-    High,
     #[default]
+    High,
     Medium,
     Low,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum EffectiveQuality {
-    High,
     #[default]
+    High,
     Medium,
     Low,
 }
@@ -118,7 +118,7 @@ impl EffectiveQuality {
                 city_shadows: true,
                 full_res_atlases: true,
                 bloom: true,
-                hair_ni_nj: (14, 16),
+                hair_ni_nj: (16, 40),
                 city_half_extent: (-6, 4),
                 max_vehicles: 166,
                 rain_streaks: 220,
@@ -201,7 +201,7 @@ pub struct OfficeQualityState {
 
 impl Default for OfficeQualityState {
     fn default() -> Self {
-        Self::new(QualityTier::Medium)
+        Self::new(QualityTier::High)
     }
 }
 
@@ -372,8 +372,8 @@ mod tests {
 
     #[test]
     fn default_quality_is_medium_and_all_four_tiers_resolve_exact_profiles() {
-        assert_eq!(QualityTier::default(), QualityTier::Medium);
-        assert_eq!(QualityTier::from_pref_str(""), QualityTier::Medium);
+        assert_eq!(QualityTier::default(), QualityTier::High);
+        assert_eq!(QualityTier::from_pref_str(""), QualityTier::High);
         assert_eq!(
             QualityTier::Auto.resolve(AdapterClass::Discrete { vram_mb: 6144 }, 16384),
             EffectiveQuality::High
@@ -444,5 +444,16 @@ mod tests {
             .single(app.world())
             .unwrap();
         assert!(!sun.shadows_enabled);
+    }
+
+    #[test]
+    fn desktop_default_is_high_with_night_bloom_and_2048_shadows() {
+        assert_eq!(QualityTier::default(), QualityTier::High);
+        assert_eq!(EffectiveQuality::default(), EffectiveQuality::High);
+        let prof = OfficeQualityState::default().profile();
+        assert_eq!(prof.shadow_map_size, 2048);
+        assert_eq!(prof.msaa_samples, 4);
+        assert!(prof.bloom);
+        assert_eq!(prof.hair_ni_nj, (16, 40));
     }
 }
