@@ -107,8 +107,6 @@ pub struct StructuredLogResponse {
 #[derive(Debug, Default)]
 struct FileCursor {
     offset: u64,
-    #[allow(dead_code)]
-    len: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -491,13 +489,11 @@ impl TranscriptScanner {
         let mut reset = false;
         if size < cur.offset {
             cur.offset = 0;
-            cur.len = size;
             reset = true;
         }
         if size == cur.offset {
             return None;
         }
-        cur.len = size;
         let mut f = File::open(path).ok()?;
         f.seek(SeekFrom::Start(cur.offset)).ok()?;
         let to_read = (size - cur.offset).min(CHUNK_BYTES as u64) as usize;
