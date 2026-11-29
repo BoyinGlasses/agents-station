@@ -6379,6 +6379,8 @@ mod tests {
             if let Some(s) = office.sessions.get_mut("opencode:oc-1") {
                 s.transcript_path = Some(oc_log);
             }
+            assert!(office.sessions.contains_key("antigravity:ag-conv-1"));
+            assert!(!office.sessions.contains_key("antigravity:antigravity:ag-conv-1"));
         }
 
         let app = build_router(state);

@@ -587,7 +587,6 @@ fn spawn_maintenance_loop_with_intervals(
                                 if age_ms > 10 * 60 * 1000 {
                                     continue;
                                 }
-                                let sid = format!("antigravity:{}", run.id);
                                 let ev_name = if age_ms <= 20_000 {
                                     "UserPromptSubmit"
                                 } else {
@@ -595,9 +594,8 @@ fn spawn_maintenance_loop_with_intervals(
                                 };
                                 office.ingest_raw_event(serde_json::json!({
                                     "agent": "antigravity",
-                                    "session_id": sid,
+                                    "session_id": run.id,
                                     "hook_event_name": ev_name,
-                                    "cwd": run.path.to_string_lossy(),
                                 }));
                             }
                             for (sid, cwd, inbox) in claude_sess_files {

@@ -203,7 +203,12 @@ pub fn normalize_agent_event(mut payload: Value) -> Option<NormalizedEvent> {
         {
             working.insert("codex_transcript_path".to_owned(), tr_path);
         }
-        let prefixed_sid = format!("{agent_raw}:{sid}");
+        let prefix = format!("{agent_raw}:");
+        let prefixed_sid = if sid.starts_with(&prefix) {
+            sid.clone()
+        } else {
+            format!("{prefix}{sid}")
+        };
         working.insert("session_id".to_owned(), Value::String(prefixed_sid));
 
         if ev_name == "Interrupt" {
@@ -330,6 +335,14 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(ag_fail.hook_event_name, "PostToolUseFailure");
+
+        let ag_prefixed = normalize_agent_event(json!({
+            "agent": "antigravity",
+            "session_id": "antigravity:conv-9",
+            "hook_event_name": "Stop"
+        }))
+        .unwrap();
+        assert_eq!(ag_prefixed.session_id, "antigravity:conv-9");
 
         assert!(
             normalize_agent_event(json!({
