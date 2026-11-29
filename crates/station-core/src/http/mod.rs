@@ -555,6 +555,7 @@ fn spawn_maintenance_loop_with_intervals(
         let mut owners_tick =
             tokio::time::interval_at(start + Duration::from_secs(15), Duration::from_secs(15));
         owners_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut bg_probed = false;
 
         loop {
             tokio::select! {
@@ -576,8 +577,32 @@ fn spawn_maintenance_loop_with_intervals(
                     let ag = Arc::clone(&state.ag_watcher);
                     let claude_dir = state.claude_dir.clone();
                     let st_bg = Arc::clone(&state);
+                    let do_probe_bg = if !bg_probed && reap_every >= Duration::from_secs(1) {
+                        bg_probed = true;
+                        true
+                    } else {
+                        false
+                    };
                     let _ = tokio::task::spawn_blocking(move || {
                         cv.lock().unwrap_or_else(|e| e.into_inner()).check(now);
+                        if do_probe_bg {
+                            let _ = st_bg.tasks.lock().unwrap_or_else(|e| e.into_inner()).probe_bg();
+                        }
+                        let has_bg = st_bg
+                            .tasks
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .has_tracked_bg_jobs();
+                        if has_bg
+                            && let Some(cli) = crate::state::tasks::resolve_agent_cli("claude")
+                        {
+                            let rows = crate::state::bg_sessions::list_claude_bg(&cli.file, &[]);
+                            let _ = st_bg
+                                .tasks
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .poll_bg_rows(&rows, now);
+                        }
                         let ag_runs = ag.lock().unwrap_or_else(|e| e.into_inner()).scan_changed();
                         let claude_sess_files = read_claude_session_files(&claude_dir);
                         if !ag_runs.is_empty() || !claude_sess_files.is_empty() {
@@ -1061,5 +1086,37 @@ mod tests {
         let cfg = state.office.lock().unwrap().loops.config();
         assert!(cfg.on);
         assert_eq!((cfg.n, cfg.min), (5, 30));
+    }
+
+    #[test]
+    fn app_state_tasks_track_and_complete_bg_jobs_via_poll_bg_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().to_path_buf(), None).unwrap();
+        let work_dir = dir.path().join("repo");
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        let mut tm = state.tasks.lock().unwrap();
+        let reg = tm.validate_and_register(
+            crate::state::tasks::TaskStartRequest {
+                dir: work_dir.to_string_lossy().into_owned(),
+                text: "bg work".into(),
+                agent: "claude".into(),
+                model: String::new(),
+                fork: false,
+            },
+            1_000,
+        );
+        let tid = reg["task"]["id"].as_str().unwrap().to_owned();
+        tm.track_bg_job(tid.clone(), "bg-job-1".into(), 1_000);
+        assert!(tm.has_tracked_bg_jobs());
+
+        let evs = tm.poll_bg_rows(
+            &[json!({ "id": "bg-job-1", "sessionId": "sid-bg-9", "state": "done" })],
+            25_000,
+        );
+        assert!(!evs.is_empty());
+        assert!(!tm.has_tracked_bg_jobs());
+        assert_eq!(tm.recent_completed().last().unwrap().sid.as_deref(), Some("sid-bg-9"));
+        assert_eq!(tm.recent_completed().last().unwrap().status, "done");
     }
 }

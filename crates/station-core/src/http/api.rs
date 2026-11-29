@@ -1659,12 +1659,88 @@ pub(crate) fn spawn_work_with_card(
             }
         });
 
-    let res = crate::state::tasks::TaskManager::dispatch_work(
+    let state_perm = Arc::clone(state);
+    let dir_name_perm = dir_name.clone();
+    let on_permission: crate::state::tasks::RpcPermissionHandler =
+        Arc::new(move |task_id, _method, tool, input, _options| {
+            let st = Arc::clone(&state_perm);
+            let proj_name = dir_name_perm.clone();
+            Box::pin(async move {
+                let ts = now_ms();
+                let summary = crate::state::sessions::classify_tool(&tool, &input);
+                let raw_detail = input
+                    .get("command")
+                    .or_else(|| input.get("file_path"))
+                    .or_else(|| input.get("url"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| input.to_string());
+                let danger = crate::shared::danger::danger_key(
+                    Some("perm"),
+                    Some(&summary.kind),
+                    Some(&raw_detail),
+                )
+                .map(str::to_owned);
+                let detail: String = crate::redact::redact(&raw_detail).chars().take(400).collect();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let perm_id = {
+                    let mut office = st.office.lock().unwrap_or_else(|e| e.into_inner());
+                    let id = format!("p_{}_{}", ts, office.next_seq());
+                    office.register_hold_full(
+                        crate::state::sessions::PendingPerm {
+                            id: id.clone(),
+                            sess: format!("antigravity:{task_id}"),
+                            name: proj_name,
+                            kind: "perm".to_owned(),
+                            tool_type: summary.kind,
+                            label: summary.label,
+                            detail,
+                            danger,
+                            created_at: ts,
+                        },
+                        tx,
+                        Some(input),
+                        None,
+                    );
+                    id
+                };
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(crate::http::hooks::DEFAULT_HOLD_SECS),
+                    rx,
+                )
+                .await
+                {
+                    Ok(Ok(val)) => {
+                        let allowed = val
+                            .pointer("/hookSpecificOutput/permissionDecision")
+                            .and_then(Value::as_str)
+                            == Some("allow")
+                            || val
+                                .pointer("/hookSpecificOutput/decision/behavior")
+                                .and_then(Value::as_str)
+                                == Some("allow");
+                        if allowed {
+                            crate::store::agent_rpc::ApprovalReply::Allow
+                        } else {
+                            crate::store::agent_rpc::ApprovalReply::Deny
+                        }
+                    }
+                    _ => {
+                        let mut office = st.office.lock().unwrap_or_else(|e| e.into_inner());
+                        office.cancel_hold(&perm_id);
+                        crate::store::agent_rpc::ApprovalReply::Deny
+                    }
+                }
+            })
+        });
+
+    let res = crate::state::tasks::TaskManager::dispatch_work_with_permissions(
         Arc::clone(&state.tasks),
         req,
         ts,
         Some(on_step),
         Some(on_done),
+        Some(on_permission),
     );
     if res.get("ok").and_then(Value::as_bool) == Some(true) {
         if let Some(tid) = res

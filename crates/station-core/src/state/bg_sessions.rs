@@ -396,6 +396,10 @@ impl BgSessionWatcher {
         self.jobs.remove(task_id);
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.jobs.is_empty()
+    }
+
     pub fn poll_rows(&mut self, rows: &[Value], now_ms: u64) -> Vec<BgWatcherEvent> {
         let mut events = Vec::new();
         let mut to_remove = Vec::new();

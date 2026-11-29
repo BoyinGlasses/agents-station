@@ -42,6 +42,18 @@ pub struct TaskCommandSpec {
 pub type CommandOverride =
     Arc<dyn Fn(&TaskStartRequest, &str) -> Option<TaskCommandSpec> + Send + Sync>;
 
+pub type RpcPermissionHandler = Arc<
+    dyn Fn(
+            String,
+            String,
+            String,
+            Value,
+            Vec<(String, String)>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ApprovalReply> + Send>>
+        + Send
+        + Sync,
+>;
+
 pub fn resolve_agent_cli(agent: &str) -> Option<ResolvedCli> {
     let env_key = match agent {
         "claude" => Some("OFFICE_CLAUDE_BIN"),
@@ -535,6 +547,28 @@ pub fn save_threads(
     write_json_atomic(&data_dir.join("task-threads.json"), &list)
 }
 
+fn persist_finished_thread(
+    data_dir_opt: &Option<PathBuf>,
+    thread_key: &Option<String>,
+    finished: &Option<TaskRecord>,
+    now_ms: u64,
+) {
+    if let (Some(dd), Some(key), Some(rec)) = (data_dir_opt, thread_key, finished)
+        && let Some(sid) = &rec.sid
+    {
+        let mut map = load_threads(dd, now_ms);
+        map.insert(
+            key.clone(),
+            ThreadEntry {
+                sid: sid.clone(),
+                at: now_ms,
+                running: false,
+            },
+        );
+        let _ = save_threads(dd, &map, now_ms);
+    }
+}
+
 pub struct TaskManager {
     running: HashMap<String, TaskRecord>,
     completed: VecDeque<TaskRecord>,
@@ -572,6 +606,10 @@ impl TaskManager {
 
     pub fn track_bg_job(&mut self, task_id: String, job_id: String, started_at: u64) {
         self.bg_watcher.track(task_id, job_id, started_at);
+    }
+
+    pub fn has_tracked_bg_jobs(&self) -> bool {
+        !self.bg_watcher.is_empty()
     }
 
     pub fn poll_bg_rows(&mut self, rows: &[Value], now_ms: u64) -> Vec<BgWatcherEvent> {
@@ -786,10 +824,21 @@ impl TaskManager {
 
     pub fn dispatch_work(
         tasks: Arc<Mutex<TaskManager>>,
+        req: WorkRequest,
+        now_ms: u64,
+        on_step: Option<Arc<dyn Fn(String, String) + Send + Sync>>,
+        on_done: Option<Arc<dyn Fn(TaskRecord) + Send + Sync>>,
+    ) -> Value {
+        Self::dispatch_work_with_permissions(tasks, req, now_ms, on_step, on_done, None)
+    }
+
+    pub fn dispatch_work_with_permissions(
+        tasks: Arc<Mutex<TaskManager>>,
         mut req: WorkRequest,
         now_ms: u64,
         on_step: Option<Arc<dyn Fn(String, String) + Send + Sync>>,
         on_done: Option<Arc<dyn Fn(TaskRecord) + Send + Sync>>,
+        on_permission: Option<RpcPermissionHandler>,
     ) -> Value {
         req.text = req.text.trim().chars().take(MAX_TEXT).collect();
         if req.agent.is_empty() {
@@ -802,6 +851,116 @@ impl TaskManager {
             model: req.model.clone(),
             fork: req.fork,
         };
+        let (has_override, use_interactive_acp) = {
+            let guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let has_ov = guard.command_override.is_some();
+            (
+                has_ov,
+                !has_ov && req.agent == "antigravity" && on_permission.is_some(),
+            )
+        };
+        if use_interactive_acp {
+            let (res, task_id, cli, dir, timeout, prompt, data_dir_opt, thread_key) = {
+                let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
+                let reg = guard.validate_and_register(simple.clone(), now_ms);
+                if reg.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return reg;
+                }
+                let id = reg["task"]["id"].as_str().unwrap_or("").to_owned();
+                let Some(cli) = resolve_agent_cli("antigravity") else {
+                    guard.running.remove(&id);
+                    guard.recent.pop_back();
+                    return json!({ "ok": false, "code": "noAgent" });
+                };
+                (
+                    reg,
+                    id,
+                    cli,
+                    req.dir.clone(),
+                    guard.timeout,
+                    req.text.clone(),
+                    req.data_dir.clone(),
+                    req.thread_key.clone(),
+                )
+            };
+            let (events_tx, mut events_rx) = tokio::sync::mpsc::channel::<RpcSessionEvent>(64);
+            let mut rpc_args = cli.args.clone();
+            rpc_args.push("--acp".into());
+            let rpc = match AgentRpcClient::spawn(
+                RpcProtocolKind::Acp,
+                &cli.file,
+                &rpc_args,
+                Path::new(&dir),
+                &[],
+                events_tx,
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.running.remove(&task_id);
+                    guard.recent.pop_back();
+                    return json!({
+                        "ok": false,
+                        "code": "noAgent",
+                        "error": e.to_string(),
+                    });
+                }
+            };
+            let (kill_tx, kill_rx) = oneshot::channel::<()>();
+            {
+                let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
+                guard.kill_handles.insert(task_id.clone(), kill_tx);
+            }
+            let tasks_bg = Arc::clone(&tasks);
+            let id_bg = task_id.clone();
+            let perm_cb = on_permission.expect("checked is_some");
+            tokio::spawn(async move {
+                let id_perm = id_bg.clone();
+                let outcome = tokio::select! {
+                    r = run_interactive_rpc_turn(
+                        &rpc,
+                        RpcProtocolKind::Acp,
+                        &dir,
+                        &prompt,
+                        &mut events_rx,
+                        move |_req_id, method, tool, input, options| {
+                            perm_cb(id_perm.clone(), method, tool, input, options)
+                        },
+                        timeout,
+                    ) => Some(r),
+                    _ = kill_rx => None,
+                };
+                drop(rpc);
+                match outcome {
+                    Some(Ok(out_s)) => {
+                        let finished = {
+                            let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.complete(&id_bg, true, &out_s, "")
+                        };
+                        persist_finished_thread(&data_dir_opt, &thread_key, &finished, now_ms);
+                        if let (Some(rec), Some(cb)) = (finished, on_done) {
+                            cb(rec);
+                        }
+                    }
+                    Some(Err(err)) => {
+                        let err_s = err.to_string();
+                        let finished = {
+                            let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.complete(&id_bg, false, "", &err_s)
+                        };
+                        if let (Some(rec), Some(cb)) = (finished, on_done) {
+                            cb(rec);
+                        }
+                    }
+                    None => {
+                        let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.stop(&id_bg);
+                    }
+                }
+            });
+            return res;
+        }
+        let _ = has_override;
         let (res, task_id, spec, dir, timeout, cfg_dir, data_dir_opt, thread_key) = {
             let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
             let reg = guard.validate_and_register(simple.clone(), now_ms);
@@ -964,20 +1123,7 @@ impl TaskManager {
                         let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
                         guard.complete(&id_bg, ok, &out_s, &err_s)
                     };
-                    if let (Some(dd), Some(key), Some(rec)) = (&data_dir_opt, &thread_key, &finished)
-                        && let Some(sid) = &rec.sid
-                    {
-                        let mut map = load_threads(dd, now_ms);
-                        map.insert(
-                            key.clone(),
-                            ThreadEntry {
-                                sid: sid.clone(),
-                                at: now_ms,
-                                running: false,
-                            },
-                        );
-                        let _ = save_threads(dd, &map, now_ms);
-                    }
+                    persist_finished_thread(&data_dir_opt, &thread_key, &finished, now_ms);
                     if let (Some(rec), Some(cb)) = (finished, on_done) {
                         cb(rec);
                     }
@@ -1722,5 +1868,92 @@ mod tests {
             cmd.contains("task=job_42"),
             "print_settings must pass actual task_id: {cmd}"
         );
+    }
+
+    #[tokio::test]
+    async fn run_interactive_rpc_turn_handles_acp_permission_and_streams_reply() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let (client_in, mut server_out) = tokio::io::duplex(4096);
+        let (server_in, client_out) = tokio::io::duplex(4096);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let rpc = AgentRpcClient::from_streams(RpcProtocolKind::Acp, client_out, client_in, tx);
+
+        let peer = tokio::spawn(async move {
+            let mut reader = BufReader::new(server_in);
+            let mut line = String::new();
+
+            reader.read_line(&mut line).await.unwrap();
+            let init_req: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(init_req["method"], "initialize");
+            server_out
+                .write_all(format!("{}\n", json!({ "jsonrpc": "2.0", "id": init_req["id"], "result": {} })).as_bytes())
+                .await
+                .unwrap();
+
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let sess_req: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(sess_req["method"], "session/new");
+            server_out
+                .write_all(format!("{}\n", json!({ "jsonrpc": "2.0", "id": sess_req["id"], "result": { "sessionId": "acp-1" } })).as_bytes())
+                .await
+                .unwrap();
+
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let prompt_req: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(prompt_req["method"], "session/prompt");
+
+            let perm_req = json!({
+                "jsonrpc": "2.0",
+                "id": 55,
+                "method": "session/request_permission",
+                "params": {
+                    "toolCall": { "title": "cargo test", "kind": "execute", "rawInput": { "command": "cargo test" } },
+                    "options": [
+                        { "optionId": "allow-once", "kind": "allow_once", "name": "Allow once" },
+                        { "optionId": "reject-once", "kind": "reject_once", "name": "Deny" }
+                    ]
+                }
+            });
+            server_out.write_all(format!("{perm_req}\n").as_bytes()).await.unwrap();
+            server_out.flush().await.unwrap();
+
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let perm_reply: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(perm_reply["id"], 55);
+            assert_eq!(perm_reply["result"]["outcome"]["optionId"], "allow-once");
+
+            let chunk = json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": { "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "All passed" } } }
+            });
+            let done = json!({ "jsonrpc": "2.0", "method": "turn/completed", "params": { "turn": { "status": "completed" } } });
+            server_out.write_all(format!("{chunk}\n{done}\n").as_bytes()).await.unwrap();
+            server_out.flush().await.unwrap();
+        });
+
+        let mut perm_tools = Vec::new();
+        let text = run_interactive_rpc_turn(
+            &rpc,
+            RpcProtocolKind::Acp,
+            "C:/repo",
+            "run test",
+            &mut rx,
+            |_req_id, _method, tool, _input, _opts| {
+                perm_tools.push(tool);
+                async { ApprovalReply::Allow }
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        peer.await.unwrap();
+        assert_eq!(perm_tools, vec!["bash"]);
+        assert_eq!(text, "All passed");
     }
 }
