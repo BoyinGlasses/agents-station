@@ -539,7 +539,6 @@ fn build_gui_app(cli: &cli::Cli) -> App {
             .clone()
             .unwrap_or_else(|| PathBuf::from(format!("artifacts/{scene_name}.png")));
         app.add_plugins(capture::CapturePlugin {
-            scene: scene_name.clone(),
             out_path,
             settle_frames: 6,
         });

@@ -12,15 +12,12 @@ const CAPTURE_WIDTH: u32 = 1280;
 const CAPTURE_HEIGHT: u32 = 720;
 
 pub struct CapturePlugin {
-    pub scene: String,
     pub out_path: PathBuf,
     pub settle_frames: u32,
 }
 
 #[derive(Resource)]
 struct CaptureState {
-    #[allow(dead_code)]
-    scene: String,
     out_path: PathBuf,
     settle_frames: u32,
     frame_count: u32,
@@ -31,7 +28,6 @@ struct CaptureState {
 impl Plugin for CapturePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(CaptureState {
-            scene: self.scene.clone(),
             out_path: self.out_path.clone(),
             settle_frames: self.settle_frames.max(4),
             frame_count: 0,
