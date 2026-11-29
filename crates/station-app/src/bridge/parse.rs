@@ -838,6 +838,10 @@ pub(super) fn parse_mac_trend_from_json(val: &Value) -> (Vec<f32>, Vec<f32>) {
         ram.push((rp / 100.0).clamp(0.0, 1.0));
         swap.push((sm / swap_total_mb).clamp(0.0, 1.0));
     }
+    if ram.len() == 1 {
+        ram.push(ram[0]);
+        swap.push(swap[0]);
+    }
     (ram, swap)
 }
 
@@ -1941,6 +1945,52 @@ pub(super) fn is_valid_tunnel_host_input(host: &str) -> bool {
 }
 
 pub(super) fn current_process_private_mb() -> f32 {
-    0.0
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct ProcessMemoryCountersEx {
+            cb: u32,
+            page_fault_count: u32,
+            peak_working_set_size: usize,
+            working_set_size: usize,
+            quota_peak_paged_pool_usage: usize,
+            quota_paged_pool_usage: usize,
+            quota_peak_non_paged_pool_usage: usize,
+            quota_non_paged_pool_usage: usize,
+            pagefile_usage: usize,
+            peak_pagefile_usage: usize,
+            private_usage: usize,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn K32GetProcessMemoryInfo(
+                process: windows_sys::Win32::Foundation::HANDLE,
+                ppsmem_counters: *mut ProcessMemoryCountersEx,
+                cb: u32,
+            ) -> i32;
+        }
+        let mut counters: ProcessMemoryCountersEx = unsafe { std::mem::zeroed() };
+        counters.cb = std::mem::size_of::<ProcessMemoryCountersEx>() as u32;
+        let ok = unsafe {
+            K32GetProcessMemoryInfo(
+                windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                &mut counters,
+                counters.cb,
+            )
+        };
+        if ok != 0 {
+            let bytes = if counters.private_usage > 0 {
+                counters.private_usage
+            } else {
+                counters.working_set_size
+            };
+            return (bytes as f64 / (1024.0 * 1024.0)) as f32;
+        }
+        0.0
+    }
+    #[cfg(not(windows))]
+    {
+        0.0
+    }
 }
 

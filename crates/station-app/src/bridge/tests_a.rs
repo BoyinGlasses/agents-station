@@ -1737,6 +1737,27 @@ pub(super) fn settings_policies_todos_sparklines_quick_and_replay_rec_wire_end_t
 }
 
 #[test]
+pub(super) fn single_point_mac_trend_duplicates_for_sparkline_and_reads_private_ws() {
+    let val = json!({
+        "mem": { "swapTotal": 4_u64 * 1024 * 1024 * 1024 },
+        "trend": [{ "ramPct": 62.5, "swapMb": 512 }]
+    });
+    let (ram, swap) = parse_mac_trend_from_json(&val);
+    assert_eq!(ram.len(), 2);
+    assert_eq!(swap.len(), 2);
+    assert!((ram[0] - 0.625).abs() < 1e-5);
+    assert!((ram[0] - ram[1]).abs() < 1e-6);
+    assert!((swap[0] - 0.125).abs() < 1e-5);
+    assert!((swap[0] - swap[1]).abs() < 1e-6);
+
+    #[cfg(windows)]
+    assert!(
+        current_process_private_mb() > 1.0,
+        "current_process_private_mb must read live Win32 Private WS > 1 MB"
+    );
+}
+
+#[test]
 pub(super) fn send_prompt_routes_busy_to_steer_and_idle_to_tasks_without_double_execution() {
     let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
 

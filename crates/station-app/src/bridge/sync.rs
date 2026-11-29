@@ -427,7 +427,7 @@ pub(super) fn sync_in_process_telemetry(
         }
         merge_mac_drawer_telemetry(&mut ui.mac_drawer, parse_mac_drawer_from_json(&sys_val));
         let (ram_hist, swap_hist) = parse_mac_trend_from_json(&sys_val);
-        if !ram_hist.is_empty() {
+        if ram_hist.len() >= 2 {
             ui.mac_ram_history = ram_hist;
             ui.mac_swap_history = swap_hist;
         } else {
