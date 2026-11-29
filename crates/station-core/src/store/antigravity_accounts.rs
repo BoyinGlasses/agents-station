@@ -307,12 +307,69 @@ fn sqlite_write_args() -> [&'static str; 2] {
     ["-cmd", ".timeout 2000"]
 }
 
+fn resolve_sqlite3_bin_with(
+    path_lookup: Option<PathBuf>,
+    winget_packages: Option<&Path>,
+    extra_candidates: &[&Path],
+) -> Option<PathBuf> {
+    if let Some(p) = path_lookup.filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    if let Some(pkg_dir) = winget_packages
+        && let Ok(entries) = std::fs::read_dir(pkg_dir)
+    {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let pt = p.join("platform-tools").join("sqlite3.exe");
+            if pt.is_file() {
+                return Some(pt);
+            }
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if name.contains("sqlite") {
+                let direct = p.join("sqlite3.exe");
+                if direct.is_file() {
+                    return Some(direct);
+                }
+            }
+        }
+    }
+    extra_candidates
+        .iter()
+        .copied()
+        .find(|p| p.is_file())
+        .map(Path::to_path_buf)
+}
+
+fn resolve_sqlite3_bin() -> Option<PathBuf> {
+    let from_path = crate::store::cli_command::find_in_path(&["sqlite3.exe", "sqlite3"])
+        .map(|r| r.file);
+    #[cfg(windows)]
+    {
+        let winget = std::env::var_os("LOCALAPPDATA")
+            .map(|l| PathBuf::from(l).join("Microsoft").join("WinGet").join("Packages"));
+        let extra = [Path::new(r"C:\sqlite\sqlite3.exe")];
+        resolve_sqlite3_bin_with(from_path, winget.as_deref(), &extra)
+    }
+    #[cfg(not(windows))]
+    {
+        resolve_sqlite3_bin_with(from_path, None, &[])
+    }
+}
+
 fn sqlite_read_keys(vscdb: &Path, keys: &[&str]) -> Option<HashMap<String, String>> {
+    let bin = resolve_sqlite3_bin()?;
     let key_list = keys.iter().map(|k| sql_quote(k)).collect::<Vec<_>>().join(", ");
     let query = format!(
         "SELECT key, CAST(value AS TEXT) AS value FROM ItemTable WHERE key IN ({key_list})"
     );
-    let mut cmd = Command::new("sqlite3");
+    let mut cmd = Command::new(&bin);
     cmd.args(sqlite_read_args())
         .arg(vscdb)
         .arg(&query)
@@ -365,7 +422,10 @@ fn sqlite_write_keys(vscdb: &Path, set: &[(&str, &str)]) -> bool {
     }
     sql.push_str("COMMIT;\n");
 
-    let mut cmd = Command::new("sqlite3");
+    let Some(bin) = resolve_sqlite3_bin() else {
+        return false;
+    };
+    let mut cmd = Command::new(&bin);
     cmd.args(sqlite_write_args())
         .arg(vscdb)
         .stdin(Stdio::piped())
@@ -518,25 +578,30 @@ impl AntigravityAccounts {
         let mut parsed_plan = String::new();
         let key: String;
 
-        if is_sqlite_header(&bytes)
-            && let Some(vals) = sqlite_read_keys(&self.vscdb_path, &[KEY_TOKEN, KEY_STATUS])
-        {
-            token_raw = vals.get(KEY_TOKEN).cloned().unwrap_or_default();
-            status_raw = vals.get(KEY_STATUS).cloned().unwrap_or_default();
-            if let Some(st) = status_of(&status_raw) {
-                parsed_email = st.email;
-                parsed_name = st.name;
-                parsed_plan = if st.tier_name.is_empty() {
-                    st.tier
+        if is_sqlite_header(&bytes) {
+            if let Some(vals) = sqlite_read_keys(&self.vscdb_path, &[KEY_TOKEN, KEY_STATUS]) {
+                token_raw = vals.get(KEY_TOKEN).cloned().unwrap_or_default();
+                status_raw = vals.get(KEY_STATUS).cloned().unwrap_or_default();
+                if let Some(st) = status_of(&status_raw) {
+                    parsed_email = st.email;
+                    parsed_name = st.name;
+                    parsed_plan = if st.tier_name.is_empty() {
+                        st.tier
+                    } else {
+                        st.tier_name
+                    };
+                }
+                if let Some(tok) = token_of(&token_raw)
+                    && !tok.refresh.is_empty()
+                {
+                    key = sha256_prefix(tok.refresh.as_bytes(), 16);
                 } else {
-                    st.tier_name
-                };
-            }
-            if let Some(tok) = token_of(&token_raw)
-                && !tok.refresh.is_empty()
-            {
-                key = sha256_prefix(tok.refresh.as_bytes(), 16);
+                    key = sha256_prefix(&bytes, 16);
+                }
             } else {
+                if resolve_sqlite3_bin().is_none() {
+                    self.note = "sqlite3Missing".to_owned();
+                }
                 key = sha256_prefix(&bytes, 16);
             }
         } else {
@@ -1046,5 +1111,23 @@ mod tests {
         assert_eq!(deferred["deferred"], true);
         assert_eq!(mgr.view()["pending"].as_str(), Some(id1.as_str()));
         assert_eq!(std::fs::read(&vscdb).unwrap(), b"SEAT_TWO");
+    }
+
+    #[test]
+    fn resolve_sqlite3_bin_discovers_winget_platform_tools_and_sqlite_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg_dir = dir.path().join("Packages");
+        let pt_exe = pkg_dir
+            .join("Google.PlatformTools_123")
+            .join("platform-tools")
+            .join("sqlite3.exe");
+        std::fs::create_dir_all(pt_exe.parent().unwrap()).unwrap();
+        std::fs::write(&pt_exe, b"").unwrap();
+
+        assert_eq!(
+            resolve_sqlite3_bin_with(None, Some(&pkg_dir), &[]),
+            Some(pt_exe)
+        );
+        assert_eq!(resolve_sqlite3_bin_with(None, None, &[]), None);
     }
 }
