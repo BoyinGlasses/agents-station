@@ -315,7 +315,7 @@ async fn run_cli_async(cli: &Cli, harnesses: Option<Arc<dyn HarnessApi>>) -> Res
                     );
                 }
                 _ => {
-                    for a in ["claude", "codex", "opencode", "zcode", "antigravity"] {
+                    for a in ["claude", "codex", "antigravity", "opencode"] {
                         let hooked = is_agent_hooked(a, None, cli.port);
                         println!("  {a:<12} {}", if hooked { "installed" } else { "missing" });
                     }
