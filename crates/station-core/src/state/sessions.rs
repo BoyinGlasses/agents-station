@@ -766,13 +766,17 @@ impl OfficeState {
                 return Some(ev);
             }
             "UserPromptSubmit" => {
-                self.stats.prompts += 1;
-                let cleaned = redact(&one_line(ev.prompt.as_deref().unwrap_or("")));
-                let clipped = clip(&cleaned, 120);
                 sess.status = "work".to_owned();
-                sess.last_prompt = Some(clipped.clone());
-                self.undo.prompt(&ev.session_id, &clipped, ts);
-                ("prompt".to_owned(), clipped)
+                let cleaned = redact(&one_line(ev.prompt.as_deref().unwrap_or("")));
+                if cleaned.is_empty() {
+                    (String::new(), String::new())
+                } else {
+                    self.stats.prompts += 1;
+                    let clipped = clip(&cleaned, 120);
+                    sess.last_prompt = Some(clipped.clone());
+                    self.undo.prompt(&ev.session_id, &clipped, ts);
+                    ("prompt".to_owned(), clipped)
+                }
             }
             "PreToolUse" => {
                 sess.status = "work".to_owned();
@@ -873,24 +877,27 @@ impl OfficeState {
             self.note_dir(&scwd);
         }
 
-        let id = self.seq.fetch_add(1, Ordering::Relaxed);
-        let item = FeedItem {
-            id,
-            ts,
-            sess: ev.session_id.clone(),
-            name: sname,
-            kind: feed_kind,
-            label: feed_label,
-            desc: None,
-            image: None,
-        };
-        if self.feed.len() >= FEED_MAX {
-            self.feed.pop_front();
-        }
-        self.feed.push_back(item.clone());
-
         let sess_json = self.sessions.get(&ev.session_id).cloned();
-        let msg = json!({ "k": "ev", "e": item, "s": sess_json });
+        let msg = if feed_kind.is_empty() {
+            json!({ "k": "ev", "s": sess_json })
+        } else {
+            let id = self.seq.fetch_add(1, Ordering::Relaxed);
+            let item = FeedItem {
+                id,
+                ts,
+                sess: ev.session_id.clone(),
+                name: sname,
+                kind: feed_kind,
+                label: feed_label,
+                desc: None,
+                image: None,
+            };
+            if self.feed.len() >= FEED_MAX {
+                self.feed.pop_front();
+            }
+            self.feed.push_back(item.clone());
+            json!({ "k": "ev", "e": item, "s": sess_json })
+        };
         let _ = append_replay_event(&self.data_dir, ts, &msg);
         self.broadcast(msg);
         Some(ev)
@@ -1638,5 +1645,59 @@ mod tests {
         assert_eq!(reloaded.todos[1]["done"], true);
         let snap = reloaded.snapshot_json(true, "en");
         assert_eq!(snap["todos"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn empty_user_prompt_submit_keeps_last_prompt_stats_undo_and_feed_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let fpath = repo.join("main.rs");
+        std::fs::write(&fpath, "fn a() {}\n").unwrap();
+
+        let mut st = OfficeState::new(dir.path().to_path_buf());
+        st.ingest_raw_event(json!({
+            "session_id": "oc:s1",
+            "agent": "opencode",
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": repo.to_string_lossy(),
+            "prompt": "Fix auth"
+        }))
+        .unwrap();
+        st.ingest_raw_event(json!({
+            "session_id": "oc:s1",
+            "agent": "opencode",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Edit",
+            "tool_input": { "file_path": fpath.to_string_lossy() }
+        }))
+        .unwrap();
+        std::fs::write(&fpath, "fn b() {}\n").unwrap();
+        st.ingest_raw_event(json!({
+            "session_id": "oc:s1",
+            "agent": "opencode",
+            "hook_event_name": "Stop"
+        }))
+        .unwrap();
+
+        let feed_before = st.feed.len();
+        let prompts_before = st.stats.prompts;
+        assert!(st.undo.plan("opencode:oc:s1").is_some());
+
+        // Subsequent empty UserPromptSubmit (status busy / permission.replied)
+        st.ingest_raw_event(json!({
+            "session_id": "oc:s1",
+            "agent": "opencode",
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "   "
+        }))
+        .unwrap();
+
+        let sess = st.sessions.get("opencode:oc:s1").unwrap();
+        assert_eq!(sess.status, "work");
+        assert_eq!(sess.last_prompt.as_deref(), Some("Fix auth"));
+        assert_eq!(st.stats.prompts, prompts_before);
+        assert_eq!(st.feed.len(), feed_before);
+        assert!(st.undo.plan("opencode:oc:s1").is_some());
     }
 }
