@@ -804,6 +804,8 @@ impl OfficeState {
                     self.stats.edits += 1;
                     let f = file_of(&ev.tool_input, &scwd);
                     if !f.is_empty() {
+                        let cwd_opt = (!scwd.is_empty()).then(|| Path::new(scwd.as_str()));
+                        self.undo.confirm(&ev.session_id, Path::new(&f), cwd_opt);
                         self.overlap.edited(&ev.session_id, &f, ts);
                     }
                 } else if tname == "Bash" {
@@ -847,6 +849,13 @@ impl OfficeState {
                 sess.fails += 1;
                 self.stats.fails += 1;
                 let tname = ev.tool_name.as_deref().unwrap_or("tool");
+                if is_edit_tool(tname) {
+                    let f = file_of(&ev.tool_input, &scwd);
+                    if !f.is_empty() {
+                        let cwd_opt = (!scwd.is_empty()).then(|| Path::new(scwd.as_str()));
+                        self.undo.reject(&ev.session_id, Path::new(&f), cwd_opt);
+                    }
+                }
                 let err = clip(&redact(ev.error.as_deref().unwrap_or("")), 80);
                 ("fail".to_owned(), format!("{tname}: {err}"))
             }
@@ -1744,5 +1753,71 @@ mod tests {
         let (_seq2, evs2, reset2) = st.events_since(seq_after);
         assert!(!reset2);
         assert!(evs2.is_empty());
+    }
+
+    #[test]
+    fn post_tool_use_failure_rejects_unconfirmed_undo_backup_while_post_tool_use_confirms() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let fpath = repo.join("file.rs");
+        std::fs::write(&fpath, "fn a() {}\n").unwrap();
+
+        let mut st = OfficeState::new(dir.path().to_path_buf());
+        st.ingest_raw_event(json!({
+            "session_id": "s-undo-cb",
+            "agent": "claude",
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": repo.to_string_lossy(),
+            "prompt": "edit file"
+        }));
+        st.ingest_raw_event(json!({
+            "session_id": "s-undo-cb",
+            "agent": "claude",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Edit",
+            "tool_input": { "file_path": fpath.to_string_lossy() }
+        }));
+        assert!(st.undo.plan("s-undo-cb").is_some());
+
+        st.ingest_raw_event(json!({
+            "session_id": "s-undo-cb",
+            "agent": "claude",
+            "hook_event_name": "PostToolUseFailure",
+            "tool_name": "Edit",
+            "tool_input": { "file_path": fpath.to_string_lossy() },
+            "error": "denied"
+        }));
+        assert!(
+            st.undo.plan("s-undo-cb").is_none(),
+            "PostToolUseFailure must drop unconfirmed undo backup"
+        );
+
+        st.ingest_raw_event(json!({
+            "session_id": "s-undo-cb",
+            "agent": "claude",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Edit",
+            "tool_input": { "file_path": fpath.to_string_lossy() }
+        }));
+        st.ingest_raw_event(json!({
+            "session_id": "s-undo-cb",
+            "agent": "claude",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Edit",
+            "tool_input": { "file_path": fpath.to_string_lossy() }
+        }));
+        st.ingest_raw_event(json!({
+            "session_id": "s-undo-cb",
+            "agent": "claude",
+            "hook_event_name": "PostToolUseFailure",
+            "tool_name": "Edit",
+            "tool_input": { "file_path": fpath.to_string_lossy() },
+            "error": "later fail"
+        }));
+        assert!(
+            st.undo.plan("s-undo-cb").is_some(),
+            "Confirmed PostToolUse backup must be kept even after a later failure"
+        );
     }
 }
