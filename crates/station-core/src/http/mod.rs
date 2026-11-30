@@ -604,7 +604,10 @@ fn spawn_maintenance_loop_with_intervals(
                                 .poll_bg_rows(&rows, now);
                         }
                         let ag_runs = ag.lock().unwrap_or_else(|e| e.into_inner()).scan_changed();
-                        let claude_sess_files = read_claude_session_files(&claude_dir);
+                        let platform = st_bg.sys.platform();
+                        let claude_sess_files = read_claude_session_files(&claude_dir, |pid| {
+                            platform.is_pid_alive(pid)
+                        });
                         if !ag_runs.is_empty() || !claude_sess_files.is_empty() {
                             let mut office = st_bg.office.lock().unwrap_or_else(|e| e.into_inner());
                             for run in ag_runs {
@@ -665,9 +668,10 @@ pub fn spawn_maintenance_loop(
     spawn_maintenance_loop_with_intervals(state, shutdown, OTEL_FLUSH_INTERVAL, REAP_INTERVAL)
 }
 
-/// Reads `~/.claude/sessions/<pid>.json` files to discover active desks and `messagingSocketPath` (`inbox`).
+/// Reads `~/.claude/sessions/<pid>.json` files for live processes to discover active desks and `messagingSocketPath` (`inbox`).
 pub(crate) fn read_claude_session_files(
     claude_dir: &std::path::Path,
+    is_pid_alive: impl Fn(u32) -> bool,
 ) -> Vec<(String, String, Option<String>)> {
     let sessions_dir = claude_dir.join("sessions");
     let Ok(rd) = std::fs::read_dir(&sessions_dir) else {
@@ -679,12 +683,26 @@ pub(crate) fn read_claude_session_files(
         if p.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
+        let stem_pid = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse::<u32>().ok());
         let Ok(raw) = std::fs::read_to_string(&p) else {
             continue;
         };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
             continue;
         };
+        let pid = v
+            .get("pid")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .or(stem_pid);
+        if let Some(pid) = pid
+            && !is_pid_alive(pid)
+        {
+            continue;
+        }
         let Some(sid) = v
             .get("sessionId")
             .or_else(|| v.get("session_id"))
@@ -1118,5 +1136,26 @@ mod tests {
         assert!(!tm.has_tracked_bg_jobs());
         assert_eq!(tm.recent_completed().last().unwrap().sid.as_deref(), Some("sid-bg-9"));
         assert_eq!(tm.recent_completed().last().unwrap().status, "done");
+    }
+
+    #[test]
+    fn read_claude_session_files_skips_dead_pids() {
+        let dir = tempfile::tempdir().unwrap();
+        let sess_dir = dir.path().join("sessions");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        std::fs::write(
+            sess_dir.join("11111.json"),
+            r#"{"pid":11111,"sessionId":"live-1","cwd":"C:\\repo"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            sess_dir.join("99999.json"),
+            r#"{"pid":99999,"sessionId":"dead-1","cwd":"C:\\repo"}"#,
+        )
+        .unwrap();
+
+        let got = read_claude_session_files(dir.path(), |pid| pid == 11111);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, "live-1");
     }
 }
