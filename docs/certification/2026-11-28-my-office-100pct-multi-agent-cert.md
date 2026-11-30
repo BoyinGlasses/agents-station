@@ -62,3 +62,19 @@ Captured strictly **1 scene per process invocation** via `agents-station.exe --c
 ## 4. Certification Verdict
 
 **CERTIFIED 100% PASS.** All 6 plans (`Plan 1` → `Plan 6`), pre-audit pass 1 & pass 2 fixes (`#1–#9`: idempotent `antigravity:` prefix, empty `UserPromptSubmit` guard, `run_interactive_rpc_turn` + `BgSessionWatcher` runtime wiring, Windows `sqlite3.exe` discovery, real `Private WS` telemetry, 1-point sparkline normalization, 4-agent CLI hook filter, dead-field cleanup), all `623 / 623` unit/bridge checks + `2 / 2` `capture_smoke` integration checks verified fresh across all 6 crates, all `587 / 587` parity ledger entries, and all `11 / 11` single-scene visual captures pass with zero warnings, zero regressions, zero PowerShell/wmic/ffmpeg spawns in production code, and zero GPU/CPU leaks across layout/backdrop/view-mode cycles.
+
+---
+
+## 5. Pre-Audit Remediation Gate (2026-12-01, Findings `#1–#18`)
+
+All 18 pre-audit findings (`Must Fix #1–#12`, `Should Fix #13–#17`, `Nice to Have #18`) fixed cleanly and verified across all 6 crates via sequential single-crate gates (`-j 1`, `--test-threads=1`):
+
+| # | Crate | Command | Result |
+|---|---|---|---|
+| 1 | `station-core` | `cargo test -j 1 -p station-core --lib -- --test-threads=1` | **247 / 247 PASS** |
+| 2 | `station-launcher` | `cargo test -j 1 -p station-launcher --lib -- --test-threads=1` | **13 / 13 PASS** |
+| 3 | `station-canvas2d` | `cargo test -j 1 -p station-canvas2d --lib -- --test-threads=1` | **25 / 25 PASS** |
+| 4 | `station-3d` | `cargo rustc -j 1 -p station-3d --lib --profile test -- -C codegen-units=64` + `station_3d.exe --test-threads=1` (+ `cargo check -j 1 -p station-3d --lib`) | **180 / 180 PASS** |
+| 5 | `station-ui` | `cargo test -j 1 -p station-ui --lib -- --test-threads=1` | **97 / 97 PASS** |
+| 6 | `station-app` (bin) | `cargo test -j 1 -p station-app --bin agents-station -- --test-threads=1` | **77 / 77 PASS** |
+| **Total** | **All 6 crates** | Sequential single-crate gates (`0` failed, `0` ignored) | **639 / 639 unit PASS** |
