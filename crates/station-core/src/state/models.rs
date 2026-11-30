@@ -1,7 +1,9 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 pub const MAIN_MODELS: [&str; 3] = ["opus", "sonnet", ""];
 pub const SUB_MODELS: [&str; 4] = ["", "sonnet", "haiku", "opus"];
@@ -177,10 +179,59 @@ pub fn parse_codex_model_list(result: &Value) -> Vec<Value> {
     out
 }
 
+pub fn is_unc_or_network_path(p: &str) -> bool {
+    let s = p.trim();
+    s.starts_with("\\\\") || s.starts_with("//") || s.starts_with("\\??\\")
+}
+
 /// Queries live model list for `codex` (`codex app-server` `model/list`) or `opencode` (`opencode models`).
 pub async fn fetch_live_agent_models(agent: &str, cwd: Option<&std::path::Path>) -> Vec<Value> {
-    match agent {
-        "claude" => default_claude_models(),
+    if let Some(p) = cwd
+        && is_unc_or_network_path(&p.to_string_lossy())
+    {
+        return Vec::new();
+    }
+    if agent == "claude" {
+        return default_claude_models();
+    }
+    if !matches!(agent, "codex" | "opencode") {
+        return Vec::new();
+    }
+
+    static PROBE_SEM: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    static PROBE_CACHE: OnceLock<Mutex<HashMap<(String, String), (Instant, Vec<Value>)>>> =
+        OnceLock::new();
+    const CACHE_TTL: Duration = Duration::from_secs(30);
+
+    let safe_cwd = cwd.filter(|p| {
+        let s = p.to_string_lossy();
+        !is_unc_or_network_path(&s) && p.is_dir()
+    });
+    let canonical_dir = safe_cwd
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let cache_key = (agent.to_owned(), canonical_dir);
+    let cache = PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some((at, vals)) = guard.get(&cache_key)
+        && at.elapsed() < CACHE_TTL
+    {
+        return vals.clone();
+    }
+
+    let sem = PROBE_SEM.get_or_init(|| tokio::sync::Semaphore::new(2));
+    let Ok(_permit) = sem.acquire().await else {
+        return Vec::new();
+    };
+    if let Ok(guard) = cache.lock()
+        && let Some((at, vals)) = guard.get(&cache_key)
+        && at.elapsed() < CACHE_TTL
+    {
+        return vals.clone();
+    }
+
+    let result = match agent {
         "codex" => {
             let Some(cli) = crate::state::tasks::resolve_agent_cli("codex") else {
                 return Vec::new();
@@ -188,8 +239,7 @@ pub async fn fetch_live_agent_models(agent: &str, cwd: Option<&std::path::Path>)
             let (tx, _rx) = tokio::sync::mpsc::channel(8);
             let mut args = cli.args.clone();
             args.push("app-server".to_owned());
-            let dir = cwd
-                .filter(|p| p.is_dir())
+            let dir = safe_cwd
                 .map(std::path::Path::to_path_buf)
                 .unwrap_or_else(crate::config::home_dir);
             let Ok(rpc) = crate::store::agent_rpc::AgentRpcClient::spawn(
@@ -202,7 +252,7 @@ pub async fn fetch_live_agent_models(agent: &str, cwd: Option<&std::path::Path>)
             ) else {
                 return Vec::new();
             };
-            let timeout = std::time::Duration::from_secs(4);
+            let timeout = Duration::from_secs(4);
             let _ = rpc
                 .request(
                     "initialize",
@@ -224,13 +274,14 @@ pub async fn fetch_live_agent_models(agent: &str, cwd: Option<&std::path::Path>)
             };
             let mut args = cli.args;
             args.push("models".to_owned());
+            let cwd_opt = safe_cwd.map(std::path::Path::to_path_buf);
             tokio::task::spawn_blocking(move || {
                 let (code, out, _) = crate::state::bg_sessions::run_claude_cmd(
                     &cli.file,
                     &args,
-                    None,
+                    cwd_opt.as_deref(),
                     &[],
-                    std::time::Duration::from_secs(5),
+                    Duration::from_secs(5),
                 );
                 if code == 0 {
                     parse_opencode_models_output(&out)
@@ -242,7 +293,13 @@ pub async fn fetch_live_agent_models(agent: &str, cwd: Option<&std::path::Path>)
             .unwrap_or_default()
         }
         _ => Vec::new(),
+    };
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
+        guard.insert(cache_key, (Instant::now(), result.clone()));
     }
+    result
 }
 
 #[cfg(test)]
@@ -267,5 +324,15 @@ mod tests {
         let removed = with_split(&md, false, "Use subagents.");
         assert!(!has_split(&removed));
         assert_eq!(removed, "# My notes\n");
+    }
+
+    #[tokio::test]
+    async fn unc_paths_detected_and_rejected_by_fetch_live_agent_models() {
+        assert!(is_unc_or_network_path(r"\\attacker\share"));
+        assert!(is_unc_or_network_path("//attacker/share"));
+        assert!(is_unc_or_network_path(r"\??\UNC\attacker\share"));
+        assert!(!is_unc_or_network_path(r"D:\mystation\agents-station"));
+        let out = fetch_live_agent_models("codex", Some(std::path::Path::new(r"\\attacker\share"))).await;
+        assert!(out.is_empty());
     }
 }

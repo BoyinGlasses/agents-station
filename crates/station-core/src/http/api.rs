@@ -2345,6 +2345,35 @@ fn models_out(claude_dir: &std::path::Path) -> Value {
     })
 }
 
+async fn probe_agent_models(
+    state: &AppState,
+    local: bool,
+    agent: &str,
+    dir_opt: Option<&str>,
+) -> Result<Json<Value>, StatusCode> {
+    require_task_permission(state, local)?;
+    if !matches!(agent, "claude" | "codex" | "opencode" | "antigravity") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let dir_buf = if let Some(dir) = dir_opt.filter(|s| !s.is_empty()) {
+        if crate::state::models::is_unc_or_network_path(dir) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if !local && !is_dir_allowed_for_remote(state, dir) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        Some(std::path::PathBuf::from(dir))
+    } else {
+        None
+    };
+    let models = crate::state::models::fetch_live_agent_models(agent, dir_buf.as_deref()).await;
+    Ok(Json(json!({
+        "ok": true,
+        "models": models,
+        "source": if agent == "claude" { "cli-aliases" } else { "cli" },
+    })))
+}
+
 pub async fn get_models(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2354,18 +2383,20 @@ pub async fn get_models(
 ) -> Result<Json<Value>, StatusCode> {
     let local = require_auth(&state, peer, via_tunnel, &headers, &q)?;
     if q.contains_key("agent") || q.contains_key("dir") || q.contains_key("sid") {
-        require_task_permission(&state, local)?;
-        let agent = q.get("agent").map(String::as_str).unwrap_or("claude");
-        if !matches!(agent, "claude" | "codex" | "opencode" | "antigravity" | "zcode") {
-            return Err(StatusCode::BAD_REQUEST);
+        if headers
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("cross-site"))
+        {
+            return Err(StatusCode::FORBIDDEN);
         }
-        let dir_opt = q.get("dir").map(std::path::PathBuf::from);
-        let models = crate::state::models::fetch_live_agent_models(agent, dir_opt.as_deref()).await;
-        return Ok(Json(json!({
-            "ok": true,
-            "models": models,
-            "source": if agent == "claude" { "cli-aliases" } else { "cli" },
-        })));
+        enforce_same_origin_post_with_transport(
+            &headers,
+            state.allowed_tunnel_host().as_deref(),
+            via_tunnel,
+        )?;
+        let agent = q.get("agent").map(String::as_str).unwrap_or("claude");
+        return probe_agent_models(&state, local, agent, q.get("dir").map(String::as_str)).await;
     }
     if !local {
         return Err(StatusCode::FORBIDDEN);
@@ -2380,6 +2411,17 @@ pub async fn post_models(
     ViaTunnel(via_tunnel): ViaTunnel,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
+    if body.get("op").and_then(Value::as_str) == Some("probe") {
+        enforce_same_origin_post_with_transport(
+            &headers,
+            state.allowed_tunnel_host().as_deref(),
+            via_tunnel,
+        )?;
+        let local = require_auth(&state, peer, via_tunnel, &headers, &HashMap::new())?;
+        let agent = body.get("agent").and_then(Value::as_str).unwrap_or("claude");
+        let dir = body.get("dir").and_then(Value::as_str);
+        return probe_agent_models(&state, local, agent, dir).await;
+    }
     require_local_post(peer, via_tunnel, &headers)?;
     let main = match body.get("main") {
         None => None,
@@ -6981,5 +7023,112 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn get_models_rejects_unc_dir_and_cross_site_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let app = build_router(state);
+
+        let unc_req = Request::builder()
+            .uri("/api/models?agent=codex&dir=%5C%5Cattacker.example%5Cshare")
+            .header("host", "127.0.0.1:4310")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(unc_req).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        let xsite_req = Request::builder()
+            .uri("/api/models?agent=codex")
+            .header("host", "127.0.0.1:4310")
+            .header("sec-fetch-site", "cross-site")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(xsite_req).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let bad_origin_req = Request::builder()
+            .uri("/api/models?agent=claude")
+            .header("host", "127.0.0.1:4310")
+            .header("origin", "https://evil.example")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(bad_origin_req).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn get_models_enforces_remote_dir_allowlist() {
+        use crate::auth::COOKIE_NAME;
+        use axum::extract::ConnectInfo;
+        use serde_json::Value;
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        let pct = |s: &str| -> String {
+            s.bytes()
+                .flat_map(|b| {
+                    if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') {
+                        vec![b as char]
+                    } else {
+                        format!("%{b:02X}").chars().collect()
+                    }
+                })
+                .collect()
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let allowed = dir.path().join("allowed");
+        let secret = dir.path().join("secret");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&secret).unwrap();
+
+        let state = Arc::new(AppState::new(dir.path().join("data"), None).unwrap());
+        state
+            .prefs
+            .lock()
+            .unwrap()
+            .set("phoneTasks", Some(Value::Bool(true)))
+            .unwrap();
+        state
+            .office
+            .lock()
+            .unwrap()
+            .note_dir(&allowed.to_string_lossy());
+        let cookie = format!("{COOKIE_NAME}={}", state.auth.sign_cookie(false));
+        let lan_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)), 52101);
+        let app = build_router(state);
+
+        let secret_q = pct(&secret.to_string_lossy());
+        let mut bad_req = Request::builder()
+            .uri(format!("/api/models?agent=claude&dir={secret_q}"))
+            .header("host", "192.168.1.20:4310")
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap();
+        bad_req.extensions_mut().insert(ConnectInfo(lan_peer));
+        assert_eq!(
+            app.clone().oneshot(bad_req).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let allowed_q = pct(&allowed.to_string_lossy());
+        let mut ok_req = Request::builder()
+            .uri(format!("/api/models?agent=claude&dir={allowed_q}"))
+            .header("host", "192.168.1.20:4310")
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap();
+        ok_req.extensions_mut().insert(ConnectInfo(lan_peer));
+        assert_eq!(
+            app.oneshot(ok_req).await.unwrap().status(),
+            StatusCode::OK
+        );
     }
 }
