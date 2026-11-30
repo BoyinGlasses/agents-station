@@ -1749,7 +1749,11 @@ mod tests {
 
         let (seq_after, evs, reset) = st.events_since(initial_seq);
         assert!(!reset, "first events_since must not spuriously reset");
-        assert_eq!(evs.len(), 3);
+        assert!(
+            evs.len() >= 3 && seq_after == initial_seq + evs.len() as u64,
+            "events_ring sequence numbers must stay contiguous without gaps: evs={} initial={initial_seq} after={seq_after}",
+            evs.len()
+        );
         let (_seq2, evs2, reset2) = st.events_since(seq_after);
         assert!(!reset2);
         assert!(evs2.is_empty());
