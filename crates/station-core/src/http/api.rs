@@ -1801,10 +1801,11 @@ pub(crate) fn spawn_work_with_card(
             }
         }
     } else {
-        // Spawn failed: remove the pre-created work card cleanly.
+        // Spawn failed: remove the pre-created work card and notify SSE subscribers.
         let mut office = state.office.lock().unwrap_or_else(|e| e.into_inner());
         office.chat.msgs.retain(|m| m.id != card_id);
         let _ = office.save_chat();
+        office.broadcast(json!({ "k": "chat", "op": "recall", "id": card_id }));
     }
     res
 }
@@ -6794,5 +6795,39 @@ mod tests {
         assert_eq!(body["ok"], false);
         assert_eq!(body["code"], "close_failed");
         assert!(!dir.path().join("phone-pins").join("sess-park-1").exists());
+    }
+
+    #[tokio::test]
+    async fn spawn_failure_broadcasts_chat_recall_for_work_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let initial_len = state.office.lock().unwrap().chat.msgs.len();
+        let mut rx = state.office.lock().unwrap().subscribe();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        {
+            let mut tm = state.tasks.lock().unwrap();
+            tm.set_command_override(Arc::new(|_, _| None));
+        }
+
+        let res = super::spawn_work_with_card(
+            &state,
+            crate::state::tasks::WorkRequest {
+                dir: repo.to_string_lossy().into_owned(),
+                text: "impossible agent".into(),
+                agent: "claude".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(res["ok"], false);
+        assert_eq!(state.office.lock().unwrap().chat.msgs.len(), initial_len);
+
+        let mut saw_recall = false;
+        while let Ok(ev) = rx.try_recv() {
+            if ev["k"] == "chat" && ev["op"] == "recall" {
+                saw_recall = true;
+            }
+        }
+        assert!(saw_recall, "failed spawn must broadcast chat recall over SSE");
     }
 }

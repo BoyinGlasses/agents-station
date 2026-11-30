@@ -798,13 +798,36 @@ impl TaskManager {
         let bg_job_id = self.bg_watcher.untrack(id);
         let bg_cb = self.bg_callbacks.remove(id).map(|(cb, _, _, _)| cb);
         self.binds.remove(id);
+        let mut stopped_rec = if let Some(mut rec) = self.running.remove(id) {
+            rec.status = "stopped".to_owned();
+            self.push_completed(rec.clone());
+            Some(rec)
+        } else {
+            None
+        };
+        let was_stopped = stopped_rec.is_some();
+        if stopped_rec.is_none() {
+            stopped_rec = self
+                .completed
+                .iter()
+                .rev()
+                .find(|r| r.id == id && r.status == "stopped")
+                .cloned();
+        }
+        (was_stopped, bg_job_id, stopped_rec, bg_cb)
+    }
+
+    pub fn take_recently_stopped(&mut self, id: &str) -> Option<TaskRecord> {
         if let Some(mut rec) = self.running.remove(id) {
             rec.status = "stopped".to_owned();
             self.push_completed(rec.clone());
-            (true, bg_job_id, Some(rec), bg_cb)
-        } else {
-            (false, bg_job_id, None, bg_cb)
+            return Some(rec);
         }
+        self.completed
+            .iter()
+            .rev()
+            .find(|r| r.id == id && r.status == "stopped")
+            .cloned()
     }
 
     fn push_completed(&mut self, rec: TaskRecord) {
@@ -979,31 +1002,27 @@ impl TaskManager {
                     _ = kill_rx => None,
                 };
                 drop(rpc);
-                match outcome {
+                let finished = match outcome {
                     Some(Ok(out_s)) => {
-                        let finished = {
+                        let rec = {
                             let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
                             guard.complete(&id_bg, true, &out_s, "")
                         };
-                        persist_finished_thread(&data_dir_opt, &thread_key, &finished, now_ms);
-                        if let (Some(rec), Some(cb)) = (finished, on_done) {
-                            cb(rec);
-                        }
+                        persist_finished_thread(&data_dir_opt, &thread_key, &rec, now_ms);
+                        rec
                     }
                     Some(Err(err)) => {
                         let err_s = err.to_string();
-                        let finished = {
-                            let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                            guard.complete(&id_bg, false, "", &err_s)
-                        };
-                        if let (Some(rec), Some(cb)) = (finished, on_done) {
-                            cb(rec);
-                        }
+                        let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.complete(&id_bg, false, "", &err_s)
                     }
                     None => {
                         let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.stop(&id_bg);
+                        guard.take_recently_stopped(&id_bg)
                     }
+                };
+                if let (Some(rec), Some(cb)) = (finished, on_done) {
+                    cb(rec);
                 }
             });
             return res;
@@ -1145,17 +1164,29 @@ impl TaskManager {
                 buf
             };
 
+            enum SubOutcome {
+                Finished(
+                    std::io::Result<std::process::ExitStatus>,
+                    (String, Option<String>, Option<String>),
+                    Vec<u8>,
+                ),
+                TimedOut,
+                Killed,
+            }
             let outcome = tokio::select! {
                 res = tokio::time::timeout(timeout, async {
                     let (status, (), out_res, err_buf) =
                         tokio::join!(child.wait(), write_stdin, drain_out, drain_err);
                     (status, out_res, err_buf)
-                }) => res.ok(),
-                _ = kill_rx => None,
+                }) => match res {
+                    Ok((status, out_res, err_buf)) => SubOutcome::Finished(status, out_res, err_buf),
+                    Err(_) => SubOutcome::TimedOut,
+                },
+                _ = kill_rx => SubOutcome::Killed,
             };
 
             match outcome {
-                Some((status, (out_raw, stream_result, stream_err), err_buf)) => {
+                SubOutcome::Finished(status, (out_raw, stream_result, stream_err), err_buf) => {
                     let ok = status.map(|s| s.success()).unwrap_or(false) && stream_err.is_none();
                     let err_s = stream_err.unwrap_or_else(|| String::from_utf8_lossy(&err_buf).into_owned());
                     let out_s = stream_result.unwrap_or(out_raw);
@@ -1185,11 +1216,27 @@ impl TaskManager {
                         cb(rec);
                     }
                 }
-                None => {
+                SubOutcome::TimedOut => {
                     let _ = child.kill().await;
                     let _ = child.wait().await;
-                    let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.stop(&id_bg);
+                    let finished = {
+                        let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.complete_with_status(&id_bg, "failed", "", "Task timed out")
+                    };
+                    if let (Some(rec), Some(cb)) = (finished, on_done) {
+                        cb(rec);
+                    }
+                }
+                SubOutcome::Killed => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    let finished = {
+                        let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.take_recently_stopped(&id_bg)
+                    };
+                    if let (Some(rec), Some(cb)) = (finished, on_done) {
+                        cb(rec);
+                    }
                 }
             }
         });
@@ -2087,5 +2134,94 @@ mod tests {
         }
         assert_eq!(done_hits.lock().unwrap().as_slice(), &[(tid.clone(), "done".to_owned())]);
         assert!(tm.lock().unwrap().get(&tid).is_none());
+    }
+
+    #[tokio::test]
+    async fn timeout_and_stop_finalize_work_cards_via_on_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let work_dir = dir.path().join("repo");
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        let sleep_cmd = || -> Option<TaskCommandSpec> {
+            Some(TaskCommandSpec {
+                program: PathBuf::from(if cfg!(windows) { "ping" } else { "sleep" }),
+                args: if cfg!(windows) {
+                    vec!["-n".into(), "6".into(), "127.0.0.1".into()]
+                } else {
+                    vec!["5".into()]
+                },
+                stdin_payload: None,
+            })
+        };
+
+        // 1. Timeout invokes on_done with status = "failed"
+        let tm_to = Arc::new(Mutex::new(TaskManager::new()));
+        {
+            let mut g = tm_to.lock().unwrap();
+            g.set_timeout(Duration::from_millis(80));
+            g.set_command_override(Arc::new(move |_, _| sleep_cmd()));
+        }
+        let hits_to: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let hits_to_cb = Arc::clone(&hits_to);
+        let res_to = TaskManager::dispatch_work_with_permissions(
+            Arc::clone(&tm_to),
+            WorkRequest {
+                dir: work_dir.to_string_lossy().into_owned(),
+                text: "slow job".into(),
+                agent: "claude".into(),
+                ..Default::default()
+            },
+            1_000,
+            None,
+            Some(Arc::new(move |rec| {
+                hits_to_cb.lock().unwrap().push((rec.id, rec.status, rec.error));
+            })),
+            None,
+        );
+        let tid_to = res_to["task"]["id"].as_str().unwrap().to_owned();
+        for _ in 0..60 {
+            if !hits_to.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            hits_to.lock().unwrap().as_slice(),
+            &[(tid_to, "failed".to_owned(), "Task timed out".to_owned())]
+        );
+
+        // 2. Stop invokes on_done with status = "stopped"
+        let tm_st = Arc::new(Mutex::new(TaskManager::new()));
+        {
+            let mut g = tm_st.lock().unwrap();
+            g.set_timeout(Duration::from_secs(10));
+            g.set_command_override(Arc::new(move |_, _| sleep_cmd()));
+        }
+        let hits_st: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let hits_st_cb = Arc::clone(&hits_st);
+        let res_st = TaskManager::dispatch_work_with_permissions(
+            Arc::clone(&tm_st),
+            WorkRequest {
+                dir: work_dir.to_string_lossy().into_owned(),
+                text: "stop job".into(),
+                agent: "claude".into(),
+                ..Default::default()
+            },
+            2_000,
+            None,
+            Some(Arc::new(move |rec| {
+                hits_st_cb.lock().unwrap().push((rec.id, rec.status));
+            })),
+            None,
+        );
+        let tid_st = res_st["task"]["id"].as_str().unwrap().to_owned();
+        assert!(tm_st.lock().unwrap().stop(&tid_st));
+        for _ in 0..60 {
+            if !hits_st.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(hits_st.lock().unwrap().as_slice(), &[(tid_st, "stopped".to_owned())]);
     }
 }
