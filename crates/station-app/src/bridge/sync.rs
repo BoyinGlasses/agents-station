@@ -1111,6 +1111,12 @@ pub(super) fn sync_live_state_to_ui(
     if !ui.demo_running && !ui.replay_active {
         for (kind, label, desk) in &new_live_events {
             forward_live_event_to_life(kind, label, *desk, &mut life_params);
+            if ui.show_tool_toasts
+                && matches!(kind.as_str(), "fail" | "stop" | "wait" | "ask" | "bash" | "edit")
+                && !label.trim().is_empty()
+            {
+                ui.push_toast(kind.to_ascii_uppercase(), label.clone());
+            }
         }
         sync_live_quota_and_your_turn(&ui, &mut bridge, unfocused_or_tray, &mut life_params);
     }
@@ -1119,7 +1125,7 @@ pub(super) fn sync_live_state_to_ui(
         let mut current_ids = HashSet::with_capacity(ui.pending_perms.len());
         for perm in &ui.pending_perms {
             current_ids.insert(perm.id.clone());
-            if bridge.seen_perm_ids.insert(perm.id.clone()) && unfocused_or_tray {
+            if bridge.seen_perm_ids.insert(perm.id.clone()) && unfocused_or_tray && ui.notify_perm {
                 let _ = notify_parent_hold_alert(&perm.kind);
                 if let Some(t) = tray.as_deref_mut() {
                     t.notifications_sent = t.notifications_sent.saturating_add(1);

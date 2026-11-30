@@ -51,6 +51,12 @@ pub(super) fn try_handle(
                 ui.layout = lay;
                 ui.view_mode = ViewMode::Mode3D;
                 *pending_op = PendingWorldOp::Rebuild3d;
+                let lay_str = match lay {
+                    station_3d::OfficeLayout::Cozy => "cozy",
+                    station_3d::OfficeLayout::Pro => "pro",
+                    station_3d::OfficeLayout::Hq => "hq",
+                };
+                persist_pref(&bridge, "layout", json!(lay_str));
             }
             UiAction::SetChibiLook(look) => {
                 ui.chibi_look = look;
@@ -61,9 +67,20 @@ pub(super) fn try_handle(
                 if ui.view_mode == ViewMode::Mode3D {
                     *pending_op = PendingWorldOp::Rebuild3d;
                 }
+                let look_str = match look {
+                    station_3d::ChibiLook::Toy => "toy",
+                    station_3d::ChibiLook::Pixar => "pixar",
+                };
+                persist_pref(&bridge, "chibiLook", json!(look_str));
             }
             UiAction::SwitchBackdrop(bk) => {
                 ui.backdrop = bk;
+                let bk_str = match bk {
+                    station_3d::BackdropKind::City => "city",
+                    station_3d::BackdropKind::Countryside => "countryside",
+                    station_3d::BackdropKind::Beach => "beach",
+                };
+                persist_pref(&bridge, "backdrop", json!(bk_str));
                 *pending_op = match *pending_op {
                     PendingWorldOp::UnloadToLite => PendingWorldOp::UnloadToLite,
                     PendingWorldOp::UnloadForTray => PendingWorldOp::UnloadForTray,
@@ -82,6 +99,7 @@ pub(super) fn try_handle(
                     l.photo_hour = None;
                     l.room_lights_off = false;
                 }
+                persist_pref(&bridge, "night", json!(night));
             }
             UiAction::SetLang(code) => {
                 i18n.set_lang(&code);
@@ -155,6 +173,14 @@ pub(super) fn try_handle(
                 }
                 persist_pref(&bridge, "soundOn", json!(enabled));
             }
+            UiAction::SetSfxVolume(vol) => {
+                let v = vol.clamp(0.0, 1.0);
+                ui.sfx_volume = v;
+                if let Some(sfx) = aux.sfx.as_deref_mut() {
+                    sfx.volume = v;
+                }
+                persist_pref(&bridge, "sfxVolume", json!(v));
+            }
             UiAction::SetGpuPref(pref) => {
                 ui.gpu_pref = pref;
                 persist_pref(&bridge, "gpuPref", json!(pref.as_pref_str()));
@@ -200,10 +226,23 @@ pub(super) fn try_handle(
             }
             UiAction::SetHolidayDecor(on) => {
                 ui.holiday_decor = on;
+                if let Some(life) = aux.life.as_deref_mut() {
+                    life.season = if on {
+                        station_3d::life::SeasonTheme::from_local_today()
+                    } else {
+                        station_3d::life::SeasonTheme::Normal
+                    };
+                }
+                if ui.view_mode == ViewMode::Mode3D && has_world {
+                    *pending_op = PendingWorldOp::Rebuild3d;
+                }
                 persist_pref(&bridge, "holidayDecor", json!(on));
             }
             UiAction::SetFollowAction(on) => {
                 ui.follow_action = on;
+                if let Some(rig) = aux.camera_rig.as_deref_mut() {
+                    rig.state.follow_action = on;
+                }
                 persist_pref(&bridge, "followAction", json!(on));
             }
             UiAction::SetZoneChips(on) => {
@@ -212,6 +251,9 @@ pub(super) fn try_handle(
             }
             UiAction::SetAutoCam(on) => {
                 ui.auto_cam = on;
+                if let Some(rig) = aux.camera_rig.as_deref_mut() {
+                    rig.state.auto_cam_enabled = on;
+                }
                 persist_pref(&bridge, "autoCam", json!(on));
             }
             UiAction::SetToolToasts(on) => {
@@ -254,6 +296,12 @@ pub(super) fn try_handle(
             }
             UiAction::SetQuarterlyDrill(on) => {
                 ui.quarterly_drill_on = on;
+                if let Some(drill) = aux.fire_drill.as_deref_mut() {
+                    drill.enabled = on;
+                    if !on && drill.phase != station_3d::DrillPhase::Idle {
+                        drill.abort();
+                    }
+                }
                 persist_pref(&bridge, "quarterlyDrill", json!(on));
             }
             UiAction::SaveModelPolicy {
