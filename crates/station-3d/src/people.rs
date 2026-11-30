@@ -422,7 +422,7 @@ pub fn spawn_office_cast(
         ("claude", "Claude", WorkerAnim::Work, HairStyle::Bob, OutfitKind::Hoodie),
         ("codex", "Codex", WorkerAnim::Work, HairStyle::Spiky, OutfitKind::Shirt),
         ("opencode", "OpenCode", WorkerAnim::Work, HairStyle::Plain, OutfitKind::Hoodie),
-        ("zcode", "ZCode", WorkerAnim::Wait, HairStyle::Ponytail, OutfitKind::Shirt),
+        ("codex", "Linh", WorkerAnim::Wait, HairStyle::Ponytail, OutfitKind::Shirt),
         ("antigravity", "Antigravity", WorkerAnim::Work, HairStyle::Curly, OutfitKind::Hoodie),
         ("claude", "Mai", WorkerAnim::Rest, HairStyle::Bun, OutfitKind::Shirt),
     ];
