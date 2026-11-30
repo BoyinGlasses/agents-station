@@ -264,6 +264,44 @@ fn sha256_prefix(bytes: &[u8], hex_chars: usize) -> String {
     out
 }
 
+fn sha256_file_prefix(path: &Path, hex_chars: usize) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let take = (hex_chars / 2).min(digest.len());
+    let mut out = String::with_capacity(take * 2);
+    for byte in &digest[..take] {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
+fn copy_file_atomic(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let name = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("state.vscdb");
+    let tmp = dst.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    std::fs::copy(src, &tmp)?;
+    if let Err(err) = std::fs::rename(&tmp, dst) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
 fn sql_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
@@ -561,14 +599,18 @@ impl AntigravityAccounts {
     /// otherwise raw snapshot digest), records/updates the signed-in seat account,
     /// and saves a clean copy under `data_dir/antigravity-accounts/<id>/state.vscdb`.
     pub fn sync_vscdb(&mut self) {
-        let Ok(bytes) = std::fs::read(&self.vscdb_path) else {
+        let Ok(meta) = std::fs::metadata(&self.vscdb_path) else {
             self.note = "noDb".to_owned();
             return;
         };
-        if bytes.is_empty() {
+        if meta.len() == 0 {
             self.note = "noDb".to_owned();
             return;
         }
+        let Ok(file_digest) = sha256_file_prefix(&self.vscdb_path, 16) else {
+            self.note = "noDb".to_owned();
+            return;
+        };
         self.note.clear();
 
         let mut token_raw = String::new();
@@ -578,7 +620,7 @@ impl AntigravityAccounts {
         let mut parsed_plan = String::new();
         let key: String;
 
-        if is_sqlite_header(&bytes) {
+        if has_sqlite_magic(&self.vscdb_path) {
             if let Some(vals) = sqlite_read_keys(&self.vscdb_path, &[KEY_TOKEN, KEY_STATUS]) {
                 token_raw = vals.get(KEY_TOKEN).cloned().unwrap_or_default();
                 status_raw = vals.get(KEY_STATUS).cloned().unwrap_or_default();
@@ -596,16 +638,16 @@ impl AntigravityAccounts {
                 {
                     key = sha256_prefix(tok.refresh.as_bytes(), 16);
                 } else {
-                    key = sha256_prefix(&bytes, 16);
+                    key = file_digest;
                 }
             } else {
                 if resolve_sqlite3_bin().is_none() {
                     self.note = "sqlite3Missing".to_owned();
                 }
-                key = sha256_prefix(&bytes, 16);
+                key = file_digest;
             }
         } else {
-            key = sha256_prefix(&bytes, 16);
+            key = file_digest;
         }
 
         let slug = if let Some(idx) = self.data.accounts.iter().position(|a| {
@@ -652,7 +694,7 @@ impl AntigravityAccounts {
             self.data.statuses.insert(slug.clone(), status_raw);
         }
         if let Some(snap_path) = self.snapshot_file(&slug) {
-            let _ = write_bytes_atomic(&snap_path, &bytes);
+            let _ = copy_file_atomic(&self.vscdb_path, &snap_path);
         }
 
         for a in &mut self.data.accounts {
@@ -704,7 +746,14 @@ impl AntigravityAccounts {
                 .chars()
                 .take(24)
                 .collect();
-                let slug = format!("ag-{}", self.data.accounts.len() + 1);
+                let mut n = self.data.accounts.len() + 1;
+                let slug = loop {
+                    let cand = format!("ag-{n}");
+                    if !self.data.accounts.iter().any(|a| a.slug == cand) {
+                        break cand;
+                    }
+                    n += 1;
+                };
                 self.data.accounts.push(AiAccountSlot {
                     slug: slug.clone(),
                     label,
@@ -764,16 +813,16 @@ impl AntigravityAccounts {
                 }
 
                 // Back up current state.vscdb (and save back into outgoing seat snapshot).
-                if let Ok(cur_bytes) = std::fs::read(&self.vscdb_path) {
-                    let _ = write_bytes_atomic(&self.backup_file(), &cur_bytes);
+                if self.vscdb_path.is_file() {
+                    let _ = copy_file_atomic(&self.vscdb_path, &self.backup_file());
                     if let Some(cur_id) = &self.seat_id
                         && let Some(cur_snap) = self.snapshot_file(cur_id)
                     {
-                        let _ = write_bytes_atomic(&cur_snap, &cur_bytes);
+                        let _ = copy_file_atomic(&self.vscdb_path, &cur_snap);
                     }
                 }
 
-                // Prefer SQLite key update when token/status + sqlite3 are available; else swap snapshot bytes atomically.
+                // Prefer SQLite key update when token/status + sqlite3 are available; else swap snapshot file atomically.
                 let mut wrote = false;
                 if has_sql_token
                     && let Some(tok) = self.data.tokens.get(&target)
@@ -788,10 +837,7 @@ impl AntigravityAccounts {
                     let Some(snap) = snap_path.filter(|p| p.is_file()) else {
                         return json!({ "ok": false, "code": "writeFailed" });
                     };
-                    let Ok(bytes) = std::fs::read(&snap) else {
-                        return json!({ "ok": false, "code": "writeFailed" });
-                    };
-                    if write_bytes_atomic(&self.vscdb_path, &bytes).is_err() {
+                    if copy_file_atomic(&snap, &self.vscdb_path).is_err() {
                         return json!({ "ok": false, "code": "writeFailed" });
                     }
                 }
@@ -1129,5 +1175,24 @@ mod tests {
             Some(pt_exe)
         );
         assert_eq!(resolve_sqlite3_bin_with(None, None, &[]), None);
+    }
+
+    #[test]
+    fn add_after_delete_generates_unique_slug_and_streams_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let vscdb = dir.path().join("User").join("globalStorage").join("state.vscdb");
+        std::fs::create_dir_all(vscdb.parent().unwrap()).unwrap();
+        std::fs::write(&vscdb, b"SEAT_STREAM_1").unwrap();
+
+        let mut mgr = AntigravityAccounts::load_with_vscdb(&data_dir, vscdb.clone());
+        let first = mgr.mutate("add", &json!({ "label": "Work" }));
+        let second = mgr.mutate("add", &json!({ "label": "Personal" }));
+        assert_ne!(first["id"], second["id"]);
+
+        assert_eq!(mgr.mutate("remove", &json!({ "id": first["id"] }))["ok"], true);
+        let third = mgr.mutate("add", &json!({ "label": "Extra" }));
+        assert_ne!(third["id"], second["id"]);
+        assert_ne!(third["id"], first["id"]);
     }
 }
