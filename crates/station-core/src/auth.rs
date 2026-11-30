@@ -145,8 +145,11 @@ impl AuthStore {
                 return trimmed.to_owned();
             }
         }
-        let n: u32 = rand::rng().random_range(0..1_000_000);
-        let pin = format!("{n:06}");
+        let mut rng = rand::rng();
+        let pin = (0..4096)
+            .map(|_| format!("{:06}", rng.random_range(0..1_000_000)))
+            .find(|p| !pin_weak(p))
+            .unwrap_or_else(|| "482917".to_owned());
         let _ = write_bytes_atomic(&self.pin_file, pin.as_bytes());
         pin
     }
@@ -330,5 +333,15 @@ mod tests {
             g_lim.check_and_record(ip6, t0 + 1000, false),
             Err(StatusCode::TOO_MANY_REQUESTS)
         );
+    }
+
+    #[test]
+    fn initial_generated_pin_is_never_weak() {
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let store = AuthStore::load_or_init(dir.path()).unwrap();
+            let pin = store.current_pin();
+            assert!(!pin_weak(&pin), "generated weak initial pin: {pin}");
+        }
     }
 }
