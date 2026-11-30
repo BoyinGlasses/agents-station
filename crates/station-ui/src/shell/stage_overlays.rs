@@ -303,6 +303,9 @@ fn handle_stage_perm_keyboard(ctx: &egui::Context, state: &mut UiState) {
             }
         }
         "always" => {
+            if is_danger {
+                return;
+            }
             if !try_arm_or_confirm_perm(&mut state.perm_danger_armed, &p.id, is_danger, now) {
                 return;
             }
@@ -2671,5 +2674,40 @@ mod tests {
                 .any(|a| matches!(a, UiAction::ToggleReplayRecord)),
             "clicking ● Rec must emit UiAction::ToggleReplayRecord"
         );
+    }
+
+    #[test]
+    fn danger_perm_blocks_key_a_always_shortcut() {
+        let ctx = egui::Context::default();
+        let mut state = UiState::default();
+        state.pending_perms.push(PendingPermCard {
+            id: "perm-danger-stage".to_owned(),
+            session_id: "s-1".to_owned(),
+            agent: "claude".to_owned(),
+            tool: "Bash".to_owned(),
+            summary: "rm -rf /tmp/x".to_owned(),
+            kind: "permission".to_owned(),
+            danger: Some("rm_rf".to_owned()),
+            ..Default::default()
+        });
+
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |c| {
+                handle_stage_perm_keyboard(c, &mut state);
+            });
+        }
+        assert!(state.drain_actions().is_empty());
+        assert_eq!(state.pending_perms.len(), 1);
     }
 }

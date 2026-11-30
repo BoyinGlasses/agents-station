@@ -179,6 +179,9 @@ pub fn handle_lite_keyboard(
         && let Some(perm) = pick_target_perm(state)
     {
         let is_danger = perm.danger.as_deref().is_some_and(|s| !s.is_empty());
+        if decision == "always" && is_danger {
+            return LiteShortcutOutcome::None;
+        }
         let now = std::time::Instant::now();
         if matches!(decision, "allow" | "always")
             && !try_arm_or_confirm_perm(&mut state.perm_danger_armed, &perm.id, is_danger, now)
@@ -1984,5 +1987,34 @@ mod tests {
             find_text_center(&out_shell.shapes, "Should stay hidden in Lite2D").is_none(),
             "Zalo chat peek toast must never paint in Lite2D"
         );
+    }
+
+    #[test]
+    fn danger_perm_blocks_key_a_always_shortcut() {
+        let ctx = egui::Context::default();
+        let mut state = UiState::default();
+        state.pending_perms.push(PendingPermCard {
+            id: "perm-danger-lite".to_owned(),
+            session_id: "s-1".to_owned(),
+            agent: "claude".to_owned(),
+            tool: "Bash".to_owned(),
+            summary: "rm -rf /tmp/x".to_owned(),
+            kind: "permission".to_owned(),
+            danger: Some("rm_rf".to_owned()),
+            ..Default::default()
+        });
+
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+                events: vec![key_event(Key::A)],
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |c| {
+                let _ = handle_lite_keyboard(c, &mut state, &[], false);
+            });
+        }
+        assert!(state.drain_actions().is_empty());
+        assert_eq!(state.pending_perms.len(), 1);
     }
 }
