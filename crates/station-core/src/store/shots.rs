@@ -26,22 +26,25 @@ impl Default for ShotOpts {
 }
 
 pub fn is_local_shot_url(raw: &str) -> bool {
-    let low = raw.trim().to_ascii_lowercase();
-    let rest = low
-        .strip_prefix("http://")
-        .or_else(|| low.strip_prefix("https://"));
-    let Some(r) = rest else {
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
         return false;
     };
-    r.starts_with("localhost:")
-        || r.starts_with("localhost/")
-        || r == "localhost"
-        || r.starts_with("127.0.0.1:")
-        || r.starts_with("127.0.0.1/")
-        || r == "127.0.0.1"
-        || r.starts_with("[::1]:")
-        || r.starts_with("[::1]/")
-        || r == "[::1]"
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    match url.host_str() {
+        Some(h) if h.eq_ignore_ascii_case("localhost") => true,
+        Some(h) => {
+            let trimmed = h.trim_start_matches('[').trim_end_matches(']');
+            trimmed
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+        }
+        None => false,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -393,5 +396,17 @@ mod tests {
             s.urls,
             vec!["http://localhost:3000/home", "http://127.0.0.1:4310/"]
         );
+    }
+
+    #[test]
+    fn is_local_shot_url_rejects_userinfo_and_domain_lookalikes() {
+        assert!(!is_local_shot_url("http://localhost:80@evil.com/steal"));
+        assert!(!is_local_shot_url("http://127.0.0.1:@169.254.169.254/"));
+        assert!(!is_local_shot_url("http://user:pass@localhost:3000/"));
+        assert!(!is_local_shot_url("http://localhost.evil.com/"));
+        assert!(!is_local_shot_url("file:///etc/passwd"));
+        assert!(is_local_shot_url("http://localhost:3000/page"));
+        assert!(is_local_shot_url("https://127.0.0.1:4310/"));
+        assert!(is_local_shot_url("http://[::1]:5173/"));
     }
 }
