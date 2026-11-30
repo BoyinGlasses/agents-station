@@ -1889,7 +1889,7 @@ impl UiState {
                 },
             ],
             toasts: Vec::new(),
-            whiteboard_text: "Sprint Goals:\n- Zero PowerShell Win32 tray\n- 2D Lite <= 110 MB\n- 5 Native GUI Harnesses".to_owned(),
+            whiteboard_text: "Sprint Goals:\n- Zero PowerShell Win32 tray\n- 2D Lite <= 110 MB\n- 4 Native GUI Harnesses".to_owned(),
             vault_query: String::new(),
             vault_results: vec![
                 ("agents-station".to_owned(), "Native Rust rebuild with 100% parity".to_owned()),
