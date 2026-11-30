@@ -817,24 +817,29 @@ pub async fn post_undo(
             _ => String::new(),
         };
         let note = format!("Heads up: reverted files from your last turn: {files_str}");
-        let (sess_busy, sess_cwd) = {
+        let (sess_busy, sess_cwd, sess_agent) = {
             let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
             office
                 .sessions
                 .get(sid)
-                .map(|s| (s.status != "rest", s.cwd.clone()))
-                .unwrap_or((false, String::new()))
+                .map(|s| (s.status != "rest", s.cwd.clone(), s.agent.clone()))
+                .unwrap_or((false, String::new(), String::new()))
         };
         if sess_busy {
             let (st, val) = steer_inner(&state, &json!({ "sid": sid, "text": note })).await;
             return Ok((st, Json(val)));
         }
+        let agent = if sess_agent.is_empty() {
+            "claude".to_owned()
+        } else {
+            sess_agent
+        };
         let res = spawn_task_with_card(
             &state,
             crate::state::tasks::TaskStartRequest {
                 dir: sess_cwd,
                 text: note,
-                agent: "claude".to_owned(),
+                agent,
                 model: String::new(),
                 fork: false,
             },
@@ -2246,10 +2251,21 @@ pub async fn post_ci(
     let dir = c.get("dir").and_then(Value::as_str).unwrap_or("");
     let prompt = format!("Fix failing {wf} on branch {branch} ({url})");
 
-    let sess_busy = {
+    let (sess_busy, sess_agent) = {
         let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
-        !sid.is_empty() && office.sessions.get(sid).is_some_and(|s| s.status != "rest")
+        let sess = (!sid.is_empty()).then(|| office.sessions.get(sid)).flatten();
+        (
+            sess.is_some_and(|s| s.status != "rest"),
+            sess.map(|s| s.agent.clone()).unwrap_or_default(),
+        )
     };
+    let ci_agent = c
+        .get("agent")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| (!sess_agent.is_empty()).then_some(sess_agent))
+        .unwrap_or_else(|| "claude".to_owned());
     if sess_busy {
         let (st, out) = steer_inner(&state, &json!({ "sid": sid, "text": prompt })).await;
         if st == StatusCode::OK {
@@ -2265,7 +2281,7 @@ pub async fn post_ci(
         crate::state::tasks::TaskStartRequest {
             dir: dir.to_owned(),
             text: prompt,
-            agent: "claude".to_owned(),
+            agent: ci_agent,
             model: String::new(),
             fork: false,
         },

@@ -238,17 +238,31 @@ pub async fn post_event(
                                 }));
                         }
                     }
+                    let resume_agent = if !ev.agent.is_empty() {
+                        ev.agent.clone()
+                    } else {
+                        state
+                            .office
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .sessions
+                            .get(&ev.session_id)
+                            .map(|s| s.agent.clone())
+                            .filter(|a| !a.is_empty())
+                            .unwrap_or_else(|| "claude".to_owned())
+                    };
                     if enabled {
                         let has_override = state
                             .tasks
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .has_command_override();
+                        let agent_check = resume_agent.clone();
                         let has_bin = if has_override {
                             true
                         } else {
-                            tokio::task::spawn_blocking(|| {
-                                crate::state::tasks::resolve_agent_cli("claude").is_some()
+                            tokio::task::spawn_blocking(move || {
+                                crate::state::tasks::resolve_agent_cli(&agent_check).is_some()
                             })
                             .await
                             .unwrap_or(false)
@@ -286,7 +300,7 @@ pub async fn post_event(
                                     crate::state::tasks::WorkRequest {
                                         dir: cwd.to_owned(),
                                         text: "Continue where you left off.".to_owned(),
-                                        agent: "claude".to_owned(),
+                                        agent: resume_agent,
                                         resume_sid: Some(ev.session_id.clone()),
                                         data_dir: Some(state.data_dir.clone()),
                                         port: Some(
