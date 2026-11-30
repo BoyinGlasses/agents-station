@@ -13,6 +13,95 @@ pub(super) fn parse_ui_perm_decision(decision: &str) -> Option<PermDecision> {
     }
 }
 
+pub(super) fn summarize_structured_chat_card(
+    kind: &str,
+    work: Option<&serde_json::Value>,
+    lp: Option<&serde_json::Value>,
+    deny: Option<&serde_json::Value>,
+    ci: Option<&serde_json::Value>,
+) -> String {
+    match kind {
+        "work" => {
+            let st = work
+                .and_then(|v| v.get("state"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("work");
+            let detail = work
+                .and_then(|v| {
+                    v.get("result")
+                        .or_else(|| v.get("error"))
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .map(|s| s.trim().to_owned())
+                .or_else(|| {
+                    work.and_then(|v| v.get("steps"))
+                        .and_then(serde_json::Value::as_array)
+                        .and_then(|arr| arr.last())
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.trim().to_owned())
+                });
+            match detail {
+                Some(d) => format!("[{st}] {d}"),
+                None => format!("[{st}]"),
+            }
+        }
+        "loop" => {
+            let tool = lp
+                .and_then(|v| v.get("tool"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("loop");
+            let tries = lp
+                .and_then(|v| v.get("tries").or_else(|| v.get("n")))
+                .and_then(serde_json::Value::as_u64);
+            let mins = lp
+                .and_then(|v| v.get("mins").or_else(|| v.get("min")))
+                .and_then(serde_json::Value::as_u64);
+            match (tries, mins) {
+                (Some(n), Some(m)) => format!("{tool} · {n}x / {m}m"),
+                _ => tool.to_owned(),
+            }
+        }
+        "deny" => {
+            let tool = deny
+                .and_then(|v| v.get("tool").or_else(|| v.get("toolType")))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("tool");
+            let detail = deny
+                .and_then(|v| v.get("detail").or_else(|| v.get("label")))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if detail.is_empty() {
+                tool.to_owned()
+            } else {
+                format!("{tool}: {detail}")
+            }
+        }
+        "ci" => {
+            let wf = ci
+                .and_then(|v| v.get("workflow").or_else(|| v.get("wf")))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("CI");
+            let branch = ci
+                .and_then(|v| v.get("branch"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let conc = ci
+                .and_then(|v| v.get("conclusion"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("failure");
+            if branch.is_empty() {
+                format!("{wf}: {conc}")
+            } else {
+                format!("{wf} ({branch}): {conc}")
+            }
+        }
+        _ => String::new(),
+    }
+}
+
 pub(super) fn sync_office_chat_to_ui(office: &station_core::state::sessions::OfficeState, ui: &mut UiState) {
     ui.chat_pinned_id = office.chat.pinned.clone();
     ui.chat_typing = office.chat.typing.clone();
@@ -32,48 +121,64 @@ pub(super) fn sync_office_chat_to_ui(office: &station_core::state::sessions::Off
                 || m.photo.is_some()
                 || m.poll.is_some()
                 || m.remind.is_some()
+                || matches!(m.kind.as_str(), "work" | "loop" | "deny" | "ci")
         })
-        .map(|m| ChatMessage {
-            id: m.id.clone(),
-            from: m.from.clone().unwrap_or_else(|| "office".to_owned()),
-            sender: m
-                .name
-                .clone()
-                .or_else(|| m.from.clone())
-                .unwrap_or_else(|| "Office".to_owned()),
-            role: m.kind.clone(),
-            text: m.text.clone(),
-            ts: format_hhmm_ms(m.at),
-            at_ms: m.at,
-            tag: m.tag.clone(),
-            recalled: m.recalled,
-            sticker: m.sticker,
-            photo: m.photo.clone(),
-            reply: m.reply.as_ref().map(|r| ChatReplyRefUi {
-                id: r.id.clone(),
-                name: r.name.clone(),
-                text: r.text.clone(),
-            }),
-            reacts: m.reacts.clone(),
-            poll: m.poll.as_ref().map(|p| ChatPollUi {
-                q: p.q.clone(),
-                opts: p
-                    .opts
-                    .iter()
-                    .map(|o| ChatPollOptUi {
-                        t: o.t.clone(),
-                        by: o.by.clone(),
-                    })
-                    .collect(),
-            }),
-            remind: m.remind.as_ref().map(|r| ChatRemindUi {
-                title: r.title.clone(),
-                at_ms: r.at,
-                repeat: r.repeat.clone(),
-                yes: r.yes.clone(),
-                no: r.no.clone(),
-                done: r.done,
-            }),
+        .map(|m| {
+            let text = if m.text.is_empty()
+                && matches!(m.kind.as_str(), "work" | "loop" | "deny" | "ci")
+            {
+                summarize_structured_chat_card(
+                    &m.kind,
+                    m.work.as_ref(),
+                    m.r#loop.as_ref(),
+                    m.deny.as_ref(),
+                    m.ci.as_ref(),
+                )
+            } else {
+                m.text.clone()
+            };
+            ChatMessage {
+                id: m.id.clone(),
+                from: m.from.clone().unwrap_or_else(|| "office".to_owned()),
+                sender: m
+                    .name
+                    .clone()
+                    .or_else(|| m.from.clone())
+                    .unwrap_or_else(|| "Office".to_owned()),
+                role: m.kind.clone(),
+                text,
+                ts: format_hhmm_ms(m.at),
+                at_ms: m.at,
+                tag: m.tag.clone(),
+                recalled: m.recalled,
+                sticker: m.sticker,
+                photo: m.photo.clone(),
+                reply: m.reply.as_ref().map(|r| ChatReplyRefUi {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                    text: r.text.clone(),
+                }),
+                reacts: m.reacts.clone(),
+                poll: m.poll.as_ref().map(|p| ChatPollUi {
+                    q: p.q.clone(),
+                    opts: p
+                        .opts
+                        .iter()
+                        .map(|o| ChatPollOptUi {
+                            t: o.t.clone(),
+                            by: o.by.clone(),
+                        })
+                        .collect(),
+                }),
+                remind: m.remind.as_ref().map(|r| ChatRemindUi {
+                    title: r.title.clone(),
+                    at_ms: r.at,
+                    repeat: r.repeat.clone(),
+                    yes: r.yes.clone(),
+                    no: r.no.clone(),
+                    done: r.done,
+                }),
+            }
         })
         .collect();
 }

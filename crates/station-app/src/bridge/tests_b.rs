@@ -2037,3 +2037,62 @@ fn quality_tier_timeline_fetch_and_replay_seek_wire_cleanly() {
     assert!(csv.starts_with('\u{FEFF}'));
     assert!(csv.contains("proj"));
 }
+
+#[test]
+fn structured_chat_cards_work_loop_deny_ci_survive_both_in_process_and_attached_http() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut office = station_core::state::sessions::OfficeState::new(dir.path().to_path_buf());
+    office.chat.work_card(
+        "codex",
+        "proj",
+        serde_json::json!({ "state": "done", "result": "Shipped feature" }),
+        10_000,
+    );
+    office.chat.loop_card(
+        "claude",
+        "proj",
+        serde_json::json!({ "tool": "bash", "tries": 4, "mins": 10 }),
+        10_100,
+    );
+    office.chat.deny_card(
+        "opencode",
+        "proj",
+        serde_json::json!({ "tool": "bash", "detail": "rm -rf /tmp/x" }),
+        10_200,
+    );
+    office.chat.ci_card(
+        "claude",
+        "proj",
+        serde_json::json!({ "workflow": "CI", "branch": "main", "conclusion": "failure" }),
+        10_300,
+    );
+
+    let mut ui = UiState::default();
+    sync_office_chat_to_ui(&office, &mut ui);
+    for role in ["work", "loop", "deny", "ci"] {
+        let msg = ui
+            .chat
+            .iter()
+            .find(|m| m.role == role)
+            .unwrap_or_else(|| panic!("InProcess sync dropped {role} card"));
+        assert!(!msg.text.is_empty(), "{role} summary text must not be empty");
+    }
+
+    let raw_json = serde_json::json!({
+        "msgs": [
+            { "id": "m1", "kind": "work", "from": "codex", "name": "proj", "text": "", "at": 10000, "work": { "state": "done", "result": "OK" } },
+            { "id": "m2", "kind": "loop", "from": "claude", "name": "proj", "text": "", "at": 10100, "loop": { "tool": "edit", "tries": 3, "mins": 5 } },
+            { "id": "m3", "kind": "deny", "from": "opencode", "name": "proj", "text": "", "at": 10200, "deny": { "tool": "bash", "detail": "git push" } },
+            { "id": "m4", "kind": "ci", "from": "claude", "name": "proj", "text": "", "at": 10300, "ci": { "workflow": "Test", "branch": "feat", "conclusion": "failure" } }
+        ]
+    });
+    let (parsed, _, _) = parse_chat_from_json(&raw_json);
+    assert_eq!(parsed.len(), 4);
+    for role in ["work", "loop", "deny", "ci"] {
+        let msg = parsed
+            .iter()
+            .find(|m| m.role == role)
+            .unwrap_or_else(|| panic!("AttachedHttp parse dropped {role} card"));
+        assert!(!msg.text.is_empty(), "{role} parsed summary must not be empty");
+    }
+}

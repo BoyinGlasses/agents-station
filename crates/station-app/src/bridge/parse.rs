@@ -914,7 +914,17 @@ pub(super) fn parse_chat_from_json(val: &Value) -> (Vec<ChatMessage>, Option<Str
                 .and_then(Value::as_str)
                 .unwrap_or("text")
                 .to_owned();
-            let text = m.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
+            let mut text = m.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
+            let is_structured_card = matches!(role.as_str(), "work" | "loop" | "deny" | "ci");
+            if text.is_empty() && is_structured_card {
+                text = super::sync::summarize_structured_chat_card(
+                    &role,
+                    m.get("work"),
+                    m.get("loop"),
+                    m.get("deny"),
+                    m.get("ci"),
+                );
+            }
             let recalled = m.get("recalled").and_then(Value::as_bool).unwrap_or(false);
             let sticker = m.get("sticker").and_then(Value::as_u64).map(|v| v as u32);
             let photo = m
@@ -988,6 +998,7 @@ pub(super) fn parse_chat_from_json(val: &Value) -> (Vec<ChatMessage>, Option<Str
             }
             if text.is_empty()
                 && !recalled
+                && !is_structured_card
                 && sticker.is_none()
                 && photo.is_none()
                 && poll.is_none()
