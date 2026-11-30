@@ -49,8 +49,25 @@ impl AntigravityWatcher {
         dirs
     }
 
+    pub fn peek_runs(&self) -> Vec<AntigravityRun> {
+        self.collect_runs_inner()
+            .into_iter()
+            .map(|(_, run)| run)
+            .collect()
+    }
+
     pub fn scan_changed(&mut self) -> Vec<AntigravityRun> {
-        let mut changed = Vec::new();
+        let items = self.collect_runs_inner();
+        let mut changed = Vec::with_capacity(items.len());
+        for (key, run) in items {
+            self.seen.insert(key, run.modified_ms);
+            changed.push(run);
+        }
+        changed
+    }
+
+    fn collect_runs_inner(&self) -> Vec<(String, AntigravityRun)> {
+        let mut items = Vec::new();
         for conv_dir in self.conversation_dirs() {
             let Ok(entries) = std::fs::read_dir(&conv_dir) else {
                 continue;
@@ -82,13 +99,15 @@ impl AntigravityWatcher {
                     .unwrap_or(0);
                 let key = format!("db:{stem}");
                 if self.seen.get(&key).copied() != Some(modified_ms) {
-                    self.seen.insert(key, modified_ms);
-                    changed.push(AntigravityRun {
-                        id: stem.to_owned(),
-                        path: p,
-                        modified_ms,
-                        from_conversations_db: true,
-                    });
+                    items.push((
+                        key,
+                        AntigravityRun {
+                            id: stem.to_owned(),
+                            path: p,
+                            modified_ms,
+                            from_conversations_db: true,
+                        },
+                    ));
                 }
             }
         }
@@ -111,17 +130,19 @@ impl AntigravityWatcher {
                     .unwrap_or(0);
                 let key = format!("brain:{id}");
                 if self.seen.get(&key).copied() != Some(modified_ms) {
-                    self.seen.insert(key, modified_ms);
-                    changed.push(AntigravityRun {
-                        id,
-                        path: p,
-                        modified_ms,
-                        from_conversations_db: false,
-                    });
+                    items.push((
+                        key,
+                        AntigravityRun {
+                            id,
+                            path: p,
+                            modified_ms,
+                            from_conversations_db: false,
+                        },
+                    ));
                 }
             }
         }
-        changed
+        items
     }
 
     pub fn brain_dir(&self) -> &Path {
@@ -224,5 +245,24 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].role, "user");
         assert_eq!(items[1].text, "Done building scene");
+    }
+
+    #[test]
+    fn peek_runs_does_not_consume_scan_changed_deltas() {
+        let dir = tempfile::tempdir().unwrap();
+        let ag_root = dir.path().join("antigravity");
+        let conv_dir = ag_root.join("conversations");
+        let brain_dir = ag_root.join("brain");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        std::fs::create_dir_all(&brain_dir).unwrap();
+        std::fs::write(conv_dir.join("conv-99.db"), b"sqlite-stub").unwrap();
+
+        let mut watcher = AntigravityWatcher::new(brain_dir);
+        let peeked = watcher.peek_runs();
+        assert_eq!(peeked.len(), 1);
+        let delta = watcher.scan_changed();
+        assert_eq!(delta.len(), 1);
+        assert_eq!(delta[0].id, "conv-99");
+        assert!(watcher.scan_changed().is_empty());
     }
 }

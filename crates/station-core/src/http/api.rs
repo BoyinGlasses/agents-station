@@ -187,7 +187,7 @@ pub async fn get_doctor(
             let ag = ag_watcher
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .scan_changed()
+                .peek_runs()
                 .len();
             let hist = {
                 let mut h = agent_hist.lock().unwrap_or_else(|e| e.into_inner());
