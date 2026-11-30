@@ -821,6 +821,10 @@ impl PolyphonicMixer {
     }
 
     pub fn trigger_sfx(&mut self, kind: SfxKind) {
+        self.trigger_sfx_with_gain(kind, 1.0);
+    }
+
+    pub fn trigger_sfx_with_gain(&mut self, kind: SfxKind, gain: f32) {
         let source = if matches!(kind, SfxKind::Clap | SfxKind::Key | SfxKind::Rustle) {
             synthesize_sfx_samples(kind.as_str())
                 .map(VoiceSource::OwnedMono)
@@ -832,7 +836,7 @@ impl PolyphonicMixer {
             guard.push_voice(ActiveVoice {
                 source,
                 cursor: 0,
-                gain: 1.0,
+                gain: gain.clamp(0.0, 2.0),
             });
         }
     }
@@ -990,6 +994,7 @@ pub struct SfxEngine {
     pub enabled: bool,
     pub replay_muted: bool,
     pub reduce_motion: bool,
+    pub volume: f32,
     last_played: HashMap<String, f64>,
     epoch: Instant,
     mixer: PolyphonicMixer,
@@ -1007,6 +1012,7 @@ impl SfxEngine {
             enabled,
             replay_muted: false,
             reduce_motion: false,
+            volume: 0.7,
             last_played: HashMap::new(),
             epoch: Instant::now(),
             mixer: PolyphonicMixer::new_headless(SAMPLE_RATE),
@@ -1049,7 +1055,8 @@ impl SfxEngine {
             return false;
         }
         self.mixer.ensure_win32_stream();
-        self.mixer.trigger_sfx(kind);
+        self.mixer
+            .trigger_sfx_with_gain(kind, self.volume.clamp(0.0, 1.0));
         true
     }
 
@@ -1069,7 +1076,7 @@ impl SfxEngine {
             return false;
         }
         self.last_played.insert("karaoke_phrase".to_owned(), now_secs);
-        let gain = if loud { 0.45 } else { 0.16 };
+        let gain = (if loud { 0.45 } else { 0.16 }) * self.volume.clamp(0.0, 1.0);
         let phrase = synth_karaoke_phrase(song, elapsed_secs);
         self.mixer.ensure_win32_stream();
         self.mixer.trigger_stereo(phrase, gain);
@@ -1207,5 +1214,29 @@ mod tests {
         eng.reduce_motion = true;
         assert!(!eng.should_play("key", 7.0), "reduce_motion must mute typing key clicks");
         assert!(eng.should_play("clink", 8.0), "reduce_motion must allow non-key SFX");
+    }
+
+    #[test]
+    fn sfx_engine_volume_scales_and_mutes_mixer_output() {
+        let mut muted = SfxEngine::new(true);
+        muted.volume = 0.0;
+        assert!(muted.play_sfx_at(SfxKind::Perm, 1.0));
+        let silent_pcm = muted.mixer.render_block(2_000);
+        assert!(
+            silent_pcm.iter().all(|&s| s == 0),
+            "volume=0.0 must render silent audio"
+        );
+
+        let mut half = SfxEngine::new(true);
+        half.volume = 0.25;
+        assert!(half.play_sfx_at(SfxKind::Perm, 1.0));
+        let peak_quarter = half.mixer.render_block(4_000).iter().map(|s| s.abs()).max().unwrap_or(0);
+
+        let mut full = SfxEngine::new(true);
+        full.volume = 1.0;
+        assert!(full.play_sfx_at(SfxKind::Perm, 1.0));
+        let peak_full = full.mixer.render_block(4_000).iter().map(|s| s.abs()).max().unwrap_or(0);
+
+        assert!(peak_quarter > 0 && peak_full > peak_quarter * 2);
     }
 }
