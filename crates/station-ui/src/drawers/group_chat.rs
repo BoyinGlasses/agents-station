@@ -1994,7 +1994,9 @@ pub fn draw_group_chat_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I
                                         }
                                     });
 
-                                    if let Some(tip) = prompt_coach_tip(&state.chat_draft) {
+                                    if state.prompt_coach_on
+                                        && let Some(tip) = prompt_coach_tip(&state.chat_draft)
+                                    {
                                         ui.label(
                                             RichText::new(format!("💡 {tip}"))
                                                 .size(10.0)

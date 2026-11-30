@@ -1328,7 +1328,12 @@ fn draw_settings_display_tab(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18n
     }
     ui.horizontal(|ui| {
         ui.label(RichText::new("🔊").size(11.0).color(MUTED));
-        ui.add(egui::Slider::new(&mut state.sfx_volume, 0.0..=1.0).show_value(false));
+        if ui
+            .add(egui::Slider::new(&mut state.sfx_volume, 0.0..=1.0).show_value(false))
+            .changed()
+        {
+            state.push_action(UiAction::SetSfxVolume(state.sfx_volume));
+        }
     });
 
     // 2-column Language grid

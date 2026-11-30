@@ -1022,6 +1022,7 @@ pub enum UiAction {
     SetLang(String),
     SetWeatherCity(String),
     SetSound(bool),
+    SetSfxVolume(f32),
     SetGpuPref(GpuPrefUi),
     SetQualityTier(QualityTier),
     SetTimeMode(Option<bool>),

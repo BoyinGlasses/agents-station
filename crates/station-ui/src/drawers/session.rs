@@ -1165,7 +1165,11 @@ fn draw_compose_box(
     ui.add_space(5.0);
 
     // Live real-time PromptCoach hint bar powered by `station_core::shared::prompt_coach::coach`
-    let hints = station_core::shared::prompt_coach::coach(&state.compose_draft, 0, false);
+    let hints = if state.prompt_coach_on {
+        station_core::shared::prompt_coach::coach(&state.compose_draft, 0, false)
+    } else {
+        Vec::new()
+    };
     if let Some(hint) = hints.first() {
         let msg = match hint.id {
             "vague" => i18n.tr_vars(
@@ -1571,6 +1575,16 @@ mod tests {
             )),
             "expected RewritePrompt, got {actions:?}"
         );
+
+        // Disabling prompt_coach_on hides the PromptCoach hint banner cleanly.
+        state.prompt_coach_on = false;
+        let out_off = ctx.run(base.clone(), |c| draw_session_drawer(c, &mut state, &i18n));
+        assert!(
+            find_text_center(&out_off.shapes, &i18n.tr("chat.coach.label")).is_none(),
+            "prompt_coach_on=false must hide PromptCoach hint"
+        );
+        state.prompt_coach_on = true;
+        let out = ctx.run(base.clone(), |c| draw_session_drawer(c, &mut state, &i18n));
 
         // Working session shows Steer + Stop -> click Steer -> emits SteerSession
         let steer_pos = find_text_center(&out.shapes, &i18n.tr("chat.steer.btn"))
