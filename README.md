@@ -7,8 +7,8 @@ Native Rust 3D multi-agent office & GUI harness launcher — a zero-cut, low-RAM
   - System Tray background daemon: **≤ 45 MB Private** (0 PowerShell spawns)
   - 2D Lite / Machine Panel: **≤ 110 MB Private**
   - Full 3D Pro / HQ Office: **≤ 300–380 MB Private**
-- **100% Feature Parity:** full drop-in compatibility with `my-station` port `4310`, `data/` schemas, hooks (`claude`, `codex`, `opencode`, `zcode`, `antigravity`), OTLP telemetry, `/phone` PWA + Web Push, 3 layouts (`cozy`, `pro`, `hq`), 3 disposable backdrops (`city`, `countryside`, `beach`), chibi rig, street life, 42 UI screens, and 3 i18n locales (en, vi, th) across 105 module files.
-- **Native GUI Harness Launcher:** auto-detects installed desktop harness apps (`Claude`, `Codex`, `OpenCode`, `ZCode`, `Antigravity`, plus user-defined custom apps), ensures hooks are wired, and focuses or launches the GUI app directly without spawning a terminal.
+- **100% Feature Parity:** full drop-in compatibility with `my-station` port `4310`, `data/` schemas, hooks (`claude`, `codex`, `opencode`, `antigravity`), OTLP telemetry, `/phone` PWA + Web Push, 3 layouts (`cozy`, `pro`, `hq`), 3 disposable backdrops (`city`, `countryside`, `beach`), chibi rig, street life, 42 UI screens, and 3 i18n locales (en, vi, th) across 105 module files.
+- **Native GUI Harness Launcher:** auto-detects installed desktop harness apps (`Claude`, `Codex`, `OpenCode`, `Antigravity`, plus user-defined custom apps), ensures hooks are wired, and focuses or launches the GUI app directly without spawning a terminal.
 
 ## Planning & Architecture Documents
 - [Design Spec & 100% Parity Ledger](docs/superpowers/specs/2026-11-25-agents-station-design.md)
@@ -16,4 +16,4 @@ Native Rust 3D multi-agent office & GUI harness launcher — a zero-cut, low-RAM
 - [Plan 1 — Full Backend Parity (`station-core`) & Native GUI Harness Launcher (`station-launcher`)](docs/superpowers/plans/2026-11-25-agents-station-p1-core-and-launcher.md)
 
 ## Build Guardrails (8 GB RAM / Windows Host)
-`.cargo/config.toml` pins `target-dir = "D:/mystation/cargo-target"` and `jobs = 2` to prevent OOM and avoid filling `C:`. Never invoke two concurrent `cargo` builds on an 8 GB host.
+`.cargo/config.toml` pins `target-dir = "D:/mystation/cargo-target"` and `jobs = 1` to prevent OOM and avoid filling `C:`. Never invoke two concurrent `cargo` builds on an 8 GB host.

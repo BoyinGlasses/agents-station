@@ -117,7 +117,7 @@ Status: 587 verified `[x]` | 0 partial/stubbed `[~]` | 0 unported `[ ]` | 587 to
 
 - [x] src/office/core/env.js -> `crates/station-3d/src/layout.rs::OfficeLayout` (tested + visual)
 - [x] src/office/core/loop.js -> `crates/station-3d/src/lib.rs::OfficeWorldPlugin` + `station-3d/src/camera.rs` + `station-app/src/fps.rs` (60/30/20/8/2/0 motion governor, 1-exp(-dt*4) glide, 0.95^(dt*60) inertia, keepNear, holdAboveGround, autoCam verified)
-- [x] src/office/core/optimize.js -> `crates/station-3d/src/{quality,palette,backdrops,chibi_meshes,street/mod}.rs` (`QualityTier` Default=Medium + Auto/High/Low, >42ms EMA stepdown, CPU mipmaps & 8x anisotropy, 0-leak purge verified)
+- [x] src/office/core/optimize.js -> `crates/station-3d/src/{quality,palette,backdrops,chibi_meshes,street/mod}.rs` (`QualityTier` Default=High + Auto/Medium/Low, >42ms EMA stepdown, CPU mipmaps & 8x anisotropy, 0-leak purge verified)
 - [x] src/office/core/state.js -> `crates/station-3d/src/{lights,interact,life,cast/mod}.rs` (full runtime state & 0-leak unload reset verified)
 - [x] src/office/core/world-boot.js -> `crates/station-3d/src/lib.rs::OfficeWorldPlugin` + `spawn_full_office_world_with_life` (verified Cozy/Pro/HQ + all 10 Web↔Native PNG pairs)
 - [x] src/office/interact/first-person.js -> `crates/station-3d/src/camera.rs::FirstPersonController` (10cm outer/railing/booth `ObstacleGrid`, 2.0 m/s, 1.529m/1.288m eyes, view-cone `KeyE` dispatch, `"Bạn"` avatar, live `TvGames` input & Billiards 3D aim verified)
@@ -129,7 +129,7 @@ Status: 587 verified `[x]` | 0 partial/stubbed `[~]` | 0 unported `[ ]` | 587 to
 - [x] src/office/net/live.js -> `crates/station-core/src/http/sse.rs` + `crates/station-app/src/bridge.rs` (live SSE/HTTP + InProcess dual-server Oracle certified)
 - [x] src/office/scene/blocks.js -> `crates/station-3d/src/palette.rs` + `crates/station-3d/src/shaders/` (`rounded_box_mesh`, `rug_mesh`, `cup_steam`, `shop_interior`, `hover_outline` WGSL shaders & mipmaps verified)
 - [x] src/office/scene/lights.js -> `crates/station-3d/src/lights.rs` + `crates/station-3d/src/ibl.rs` (7-mip GGX + diffuse cubemap IBL, 0.25s `ROOM_LAMPS`, `#FFE6C7` day sun shadow bias `0.45`, lightning+thunder, 16% nap dimming, day-off bollards/booths, `CityShadowCaster` verified)
-- [x] src/office/scene/quality.js -> `crates/station-3d/src/quality.rs` + `station-app/src/{gpu,fps,main}.rs` (`QualityTier` Default=Medium + Auto/High/Low, Win32 RAM/SPI_GETCLIENTAREAANIMATION, `60/30/20/8/2/0` FPS governor verified)
+- [x] src/office/scene/quality.js -> `crates/station-3d/src/quality.rs` + `station-app/src/{gpu,fps,main}.rs` (`QualityTier` Default=High + Auto/Medium/Low, Win32 RAM/SPI_GETCLIENTAREAANIMATION, `60/30/20/8/2/0` FPS governor verified)
 - [x] src/office/scene/renderer.js -> `crates/station-3d/src/{camera,sky}.rs` + `crates/station-app/src/main.rs` (3-stop sky dome, dynamic `DistanceFog`, `ortho_frustum_height`, HQ `[19,23,19]`, `zoomToCursor`, `far=320`, Photo 360° unlock verified)
 - [x] src/office/world/cozy-room.js -> `crates/station-3d/src/rooms.rs::spawn_office_shell` (parquet floor, wainscot slats, posters, rugs verified `v2-gate-cozy.png`)
 - [x] src/office/world/desks.js -> `crates/station-3d/src/desks.rs::spawn_desks` (9/12/44 desks, tilted laptops, coats/backpacks, nap bedding, 4-stage git mess verified)
