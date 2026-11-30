@@ -90,6 +90,7 @@ struct UndoTurn {
     end: u64,
     files: Vec<UndoFileRec>,
     undone: u64,
+    next_file_seq: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,6 +172,7 @@ impl UndoManager {
             end: 0,
             files: Vec::new(),
             undone: 0,
+            next_file_seq: 0,
         });
         while list.len() > self.keep {
             let old = list.remove(0);
@@ -199,12 +201,15 @@ impl UndoManager {
         let Some((resolved, canon_cwd)) = resolve_target(file, cwd) else {
             return;
         };
-        let Some(turn_id) = self
+        let Some((turn_id, file_seq)) = self
             .turns
-            .get(sid)
-            .and_then(|l| l.last())
+            .get_mut(sid)
+            .and_then(|l| l.last_mut())
             .filter(|t| t.undone == 0 && !t.files.iter().any(|x| x.file == resolved))
-            .map(|t| (t.id.clone(), t.files.len()))
+            .map(|t| {
+                t.next_file_seq += 1;
+                (t.id.clone(), t.next_file_seq)
+            })
         else {
             return;
         };
@@ -230,9 +235,9 @@ impl UndoManager {
             if m.len() > self.max_bytes {
                 rec.big = true;
             } else {
-                let td = self.turn_dir(sid, &turn_id.0);
+                let td = self.turn_dir(sid, &turn_id);
                 if std::fs::create_dir_all(&td).is_ok() {
-                    let dst = td.join((turn_id.1 + 1).to_string());
+                    let dst = td.join(file_seq.to_string());
                     if std::fs::copy(&resolved, &dst).is_ok() {
                         rec.kept = Some(dst);
                     } else {
@@ -798,5 +803,35 @@ mod tests {
         let plan = u.plan("s-rej").expect("f1 remains in plan");
         assert_eq!(plan.files.len(), 1);
         assert!(plan.files[0].file.ends_with("a.rs"));
+    }
+
+    #[test]
+    fn reject_does_not_cause_backup_filename_collision_on_next_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let undo_root = dir.path().join("undo");
+        let file_a = dir.path().join("a.txt");
+        let file_b = dir.path().join("b.txt");
+        let file_c = dir.path().join("c.txt");
+        std::fs::write(&file_a, "AAA").unwrap();
+        std::fs::write(&file_b, "BBB").unwrap();
+        std::fs::write(&file_c, "CCC").unwrap();
+
+        let mut u = UndoManager::new(undo_root);
+        u.prompt("s-col", "edit three", 1000);
+        u.before("s-col", &file_a, Some(dir.path()));
+        u.before("s-col", &file_b, Some(dir.path()));
+        u.confirm("s-col", &file_b, Some(dir.path()));
+        u.reject("s-col", &file_a, Some(dir.path()));
+
+        u.before("s-col", &file_c, Some(dir.path()));
+        u.confirm("s-col", &file_c, Some(dir.path()));
+
+        std::fs::write(&file_b, "BBB2").unwrap();
+        std::fs::write(&file_c, "CCC2").unwrap();
+
+        let res = u.apply("s-col", 2000);
+        assert_eq!(res.done.len(), 2);
+        assert_eq!(std::fs::read_to_string(&file_b).unwrap(), "BBB");
+        assert_eq!(std::fs::read_to_string(&file_c).unwrap(), "CCC");
     }
 }
