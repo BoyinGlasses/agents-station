@@ -702,7 +702,11 @@ pub(super) fn try_handle(
                             toast_err: err_msg,
                         });
                     }
-                    BridgeBackend::InProcess { app_state, .. } => {
+                    BridgeBackend::InProcess {
+                        app_state,
+                        runtime_handle,
+                        ..
+                    } => {
                         {
                             let mut prefs = app_state.prefs.lock().unwrap_or_else(|e| e.into_inner());
                             let _ = prefs.set("lan", if on { Some(Value::Bool(true)) } else { None });
@@ -710,10 +714,16 @@ pub(super) fn try_handle(
                         ui.phone_modal.lan_on = on;
                         let state = Arc::clone(app_state);
                         let async_tx = bridge.async_tx.clone();
-                        std::thread::spawn(move || {
-                            let _ = async_tx.try_send(build_in_process_phone_status(&state));
-                        });
-                        ui.push_toast(title, ok_msg);
+                        let toast_tx = bridge.toast_tx.clone();
+                        if let Some(rt) = runtime_handle.clone() {
+                            rt.spawn(async move {
+                                let _ = state.sync_lan(on).await;
+                                let _ = async_tx.try_send(build_in_process_phone_status(&state));
+                                let _ = toast_tx.try_send((title, ok_msg));
+                            });
+                        } else {
+                            ui.push_toast(title, ok_msg);
+                        }
                     }
                     BridgeBackend::BindError { .. } => {
                         ui.push_toast(title, err_msg);
