@@ -341,12 +341,31 @@ pub fn shoot_local_page(url: &str, opts: ShotOpts, fallback_hwnd: Option<isize>)
                 use std::os::windows::process::CommandExt;
                 cmd.creation_flags(CREATE_NO_WINDOW);
             }
-            if cmd.status().is_ok_and(|s| s.success())
-                && let Ok(bytes) = std::fs::read(&png)
-                && (bytes.len() * 4).div_ceil(3) < MAX_SHOT_DATA_URL_BYTES
-            {
-                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                return Some(format!("data:image/png;base64,{b64}"));
+            if let Ok(mut child) = cmd.spawn() {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+                let ok = loop {
+                    match child.try_wait() {
+                        Ok(Some(st)) => break st.success(),
+                        Ok(None) if std::time::Instant::now() >= deadline => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break false;
+                        }
+                        Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                        Err(_) => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break false;
+                        }
+                    }
+                };
+                if ok
+                    && let Ok(bytes) = std::fs::read(&png)
+                    && (bytes.len() * 4).div_ceil(3) < MAX_SHOT_DATA_URL_BYTES
+                {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    return Some(format!("data:image/png;base64,{b64}"));
+                }
             }
         }
         if let Some(hwnd) = fallback_hwnd

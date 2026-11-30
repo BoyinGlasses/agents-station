@@ -1553,109 +1553,125 @@ pub(crate) fn spawn_work_with_card(
                 let g = step_acc_done.lock().unwrap_or_else(|e| e.into_inner());
                 (g.0.clone(), g.1)
             };
-            let captured_shots = if rec.shots.is_empty() {
-                Vec::new()
-            } else {
-                crate::state::tasks::capture_task_shots(&rec.shots)
-            };
-            let shot_payload = if captured_shots.is_empty() {
-                rec.shots.clone()
-            } else {
-                captured_shots
-            };
-            let mut updated_card = None;
-            {
-                let mut office = state_done.office.lock().unwrap_or_else(|e| e.into_inner());
-                let st = if rec.status == "done" { "done" } else { &rec.status };
-                if let Some(m) = office.chat.set_work(
-                    &cid_done,
-                    json!({
-                        "state": st,
-                        "task": rec.id,
-                        "steps": steps,
-                        "n": n,
-                        "result": rec.result,
-                        "error": rec.error,
-                        "shots": shot_payload,
-                        "choices": rec.choices,
-                    }),
-                ) {
-                    updated_card = Some(m.clone());
-                }
-                let reply_text = if !rec.result.trim().is_empty() {
-                    rec.result.trim().to_owned()
-                } else if !rec.error.trim().is_empty() {
-                    format!("⚠️ {}", rec.error.trim())
-                } else {
-                    String::new()
-                };
-                if !reply_text.is_empty() {
-                    let reply_msg = office.chat.say(
-                        &agent_done,
-                        &dir_name_done,
-                        &reply_text,
-                        now_ms(),
-                        false,
-                        None,
-                    );
-                    office.broadcast(json!({ "k": "chat", "op": "send", "m": reply_msg }));
-                }
-                let _ = office.save_chat();
-                if let Some(m) = &updated_card {
-                    office.broadcast(json!({ "k": "chat", "op": "work", "id": cid_done, "m": m }));
-                }
-            }
-            // Send Web Push notification on task completion if subscribers exist.
-            let push_msg = crate::store::push::PushMessage {
-                title: format!("{dir_name_done} ({})", rec.status),
-                body: if !rec.result.is_empty() {
-                    rec.result.chars().take(140).collect()
-                } else {
-                    rec.error.chars().take(140).collect()
-                },
-                tag: Some(format!("task-{}", rec.id)),
-                url: "/phone".to_owned(),
-                urgent: false,
-            };
-            let push_targets = state_done
-                .push
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .prepare_deliveries(&push_msg, now_ms() / 1000);
-            if !push_targets.is_empty() {
-                let st_push = Arc::clone(&state_done);
-                tokio::spawn(async move {
-                    let gone = crate::store::push::deliver_prepared(push_targets).await;
-                    if !gone.is_empty() {
-                        let mut p = st_push.push.lock().unwrap_or_else(|e| e.into_inner());
-                        for ep in gone {
-                            p.remove(&ep);
+            let finish_card = {
+                let state_done = Arc::clone(&state_done);
+                let cid_done = cid_done.clone();
+                let dir_name_done = dir_name_done.clone();
+                let agent_done = agent_done.clone();
+                move |rec: crate::state::tasks::TaskRecord, shot_payload: Vec<String>| {
+                    let mut updated_card = None;
+                    {
+                        let mut office = state_done.office.lock().unwrap_or_else(|e| e.into_inner());
+                        let st = if rec.status == "done" { "done" } else { &rec.status };
+                        if let Some(m) = office.chat.set_work(
+                            &cid_done,
+                            json!({
+                                "state": st,
+                                "task": rec.id,
+                                "steps": steps,
+                                "n": n,
+                                "result": rec.result,
+                                "error": rec.error,
+                                "shots": shot_payload,
+                                "choices": rec.choices,
+                            }),
+                        ) {
+                            updated_card = Some(m.clone());
+                        }
+                        let reply_text = if !rec.result.trim().is_empty() {
+                            rec.result.trim().to_owned()
+                        } else if !rec.error.trim().is_empty() {
+                            format!("⚠️ {}", rec.error.trim())
+                        } else {
+                            String::new()
+                        };
+                        if !reply_text.is_empty() {
+                            let reply_msg = office.chat.say(
+                                &agent_done,
+                                &dir_name_done,
+                                &reply_text,
+                                now_ms(),
+                                false,
+                                None,
+                            );
+                            office.broadcast(json!({ "k": "chat", "op": "send", "m": reply_msg }));
+                        }
+                        let _ = office.save_chat();
+                        if let Some(m) = &updated_card {
+                            office.broadcast(json!({ "k": "chat", "op": "work", "id": cid_done, "m": m }));
                         }
                     }
-                });
-            }
-            let queued = {
-                let mut sq = state_done
-                    .steer_queue
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                sq.take(&rec.id)
-                    .or_else(|| rec.sid.as_deref().and_then(|sid| sq.take(sid)))
-                    .or_else(|| sq.take(&format!("dir:{}", rec.dir)))
+                    // Send Web Push notification on task completion if subscribers exist.
+                    let push_msg = crate::store::push::PushMessage {
+                        title: format!("{dir_name_done} ({})", rec.status),
+                        body: if !rec.result.is_empty() {
+                            rec.result.chars().take(140).collect()
+                        } else {
+                            rec.error.chars().take(140).collect()
+                        },
+                        tag: Some(format!("task-{}", rec.id)),
+                        url: "/phone".to_owned(),
+                        urgent: false,
+                    };
+                    let push_targets = state_done
+                        .push
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .prepare_deliveries(&push_msg, now_ms() / 1000);
+                    if !push_targets.is_empty() {
+                        let st_push = Arc::clone(&state_done);
+                        tokio::spawn(async move {
+                            let gone = crate::store::push::deliver_prepared(push_targets).await;
+                            if !gone.is_empty() {
+                                let mut p = st_push.push.lock().unwrap_or_else(|e| e.into_inner());
+                                for ep in gone {
+                                    p.remove(&ep);
+                                }
+                            }
+                        });
+                    }
+                    let queued = {
+                        let mut sq = state_done
+                            .steer_queue
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        sq.take(&rec.id)
+                            .or_else(|| rec.sid.as_deref().and_then(|sid| sq.take(sid)))
+                            .or_else(|| sq.take(&format!("dir:{}", rec.dir)))
+                    };
+                    if let Some(q) = queued
+                        && let Some(q_dir) = q.dir.filter(|d| std::path::Path::new(d).is_dir())
+                    {
+                        let _ = spawn_task_with_card(
+                            &state_done,
+                            crate::state::tasks::TaskStartRequest {
+                                dir: q_dir,
+                                text: q.text,
+                                agent: q.agent,
+                                model: String::new(),
+                                fork: false,
+                            },
+                        );
+                    }
+                }
             };
-            if let Some(q) = queued
-                && let Some(q_dir) = q.dir.filter(|d| std::path::Path::new(d).is_dir())
-            {
-                let _ = spawn_task_with_card(
-                    &state_done,
-                    crate::state::tasks::TaskStartRequest {
-                        dir: q_dir,
-                        text: q.text,
-                        agent: q.agent,
-                        model: String::new(),
-                        fork: false,
-                    },
-                );
+            if rec.shots.is_empty() {
+                finish_card(rec, Vec::new());
+            } else {
+                let raw_shots = rec.shots.clone();
+                tokio::spawn(async move {
+                    let captured_shots = tokio::task::spawn_blocking(move || {
+                        crate::state::tasks::capture_task_shots(&raw_shots)
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let shot_payload = if captured_shots.is_empty() {
+                        rec.shots.clone()
+                    } else {
+                        captured_shots
+                    };
+                    finish_card(rec, shot_payload);
+                });
             }
         });
 
