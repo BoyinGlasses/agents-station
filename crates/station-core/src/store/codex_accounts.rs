@@ -774,6 +774,11 @@ impl CodexAccounts {
         }
     }
 
+    /// True when automatic 98% rate-limit account switching is enabled.
+    pub fn is_auto_enabled(&self) -> bool {
+        self.data.auto
+    }
+
     /// Auto-switches Codex seat to the next eligible copy when rate limits hit >= 98%.
     pub fn auto_switch_at_98pct(&mut self, used_pct: f64) -> Option<String> {
         if !self.data.auto || !used_pct.is_finite() || used_pct < 98.0 {

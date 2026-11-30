@@ -555,12 +555,85 @@ fn spawn_maintenance_loop_with_intervals(
         let mut owners_tick =
             tokio::time::interval_at(start + Duration::from_secs(15), Duration::from_secs(15));
         owners_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut quota_tick =
+            tokio::time::interval_at(start + Duration::from_secs(300), Duration::from_secs(300));
+        quota_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut bg_probed = false;
 
         loop {
             tokio::select! {
                 _ = otel_tick.tick() => {
                     let _ = state.flush_dirty_otel(now_ms());
+                }
+                _ = quota_tick.tick() => {
+                    let st_q = Arc::clone(&state);
+                    tokio::spawn(async move {
+                        let claude_tok = {
+                            let g = st_q.claude_accounts.lock().unwrap_or_else(|e| e.into_inner());
+                            g.is_auto_enabled().then(|| g.active_oauth_access_token()).flatten()
+                        };
+                        if let Some(tok) = claude_tok
+                            && let Some(usage) = crate::store::claude_accounts::fetch_oauth_usage(&tok).await
+                        {
+                            let max_pct = [
+                                usage.pointer("/five_hour/utilization").and_then(Value::as_f64),
+                                usage.pointer("/seven_day/utilization").and_then(Value::as_f64),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .fold(0.0_f64, f64::max);
+                            if max_pct >= 98.0 {
+                                let switched = st_q
+                                    .claude_accounts
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .auto_switch_at_98pct(max_pct);
+                                if let Some(next_seat) = switched {
+                                    st_q.office
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .broadcast(serde_json::json!({
+                                            "k": "accountSwitch",
+                                            "agent": "claude",
+                                            "to": next_seat,
+                                        }));
+                                }
+                            }
+                        }
+                        let codex_auto = st_q
+                            .codex_accounts
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .is_auto_enabled();
+                        if codex_auto
+                            && let Some(rl) = crate::store::codex_accounts::poll_codex_rate_limits(&st_q.data_dir).await
+                        {
+                            let max_pct = [
+                                rl.pointer("/rateLimits/primary/usedPercent").and_then(Value::as_f64),
+                                rl.pointer("/rateLimits/secondary/usedPercent").and_then(Value::as_f64),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .fold(0.0_f64, f64::max);
+                            if max_pct >= 98.0 {
+                                let switched = st_q
+                                    .codex_accounts
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .auto_switch_at_98pct(max_pct);
+                                if let Some(next_seat) = switched {
+                                    st_q.office
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .broadcast(serde_json::json!({
+                                            "k": "accountSwitch",
+                                            "agent": "codex",
+                                            "to": next_seat,
+                                        }));
+                                }
+                            }
+                        }
+                    });
                 }
                 _ = owners_tick.tick() => {
                     let st = Arc::clone(&state);

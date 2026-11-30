@@ -197,19 +197,47 @@ pub async fn post_event(
                         .get("autoResume")
                         .and_then(Value::as_bool)
                         .unwrap_or(crate::state::auto_resume::DEFAULT_AUTO_RESUME_ENABLED);
-                    let seat_switched = ev
+                    let rate_limited = ev
+                        .raw
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .is_some_and(|e| {
+                            let l = e.to_ascii_lowercase();
+                            l.contains("rate_limit") || l.contains("rate limit") || l.contains("429")
+                        });
+                    let mut seat_switched = ev
                         .raw
                         .get("seat_switched")
                         .and_then(Value::as_bool)
                         .unwrap_or(false)
-                        || ev
-                            .raw
-                            .get("error")
-                            .and_then(Value::as_str)
-                            .is_some_and(|e| {
-                                let l = e.to_ascii_lowercase();
-                                l.contains("rate_limit") || l.contains("rate limit") || l.contains("429")
-                            });
+                        || rate_limited;
+                    if rate_limited {
+                        let switched = match ev.agent.as_str() {
+                            "claude" => state
+                                .claude_accounts
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .auto_switch_at_98pct(100.0),
+                            "codex" => state
+                                .codex_accounts
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .auto_switch_at_98pct(100.0),
+                            _ => None,
+                        };
+                        if let Some(next_seat) = switched {
+                            seat_switched = true;
+                            state
+                                .office
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .broadcast(json!({
+                                    "k": "accountSwitch",
+                                    "agent": ev.agent,
+                                    "to": next_seat,
+                                }));
+                        }
+                    }
                     if enabled {
                         let has_override = state
                             .tasks

@@ -851,6 +851,33 @@ impl ClaudeAccounts {
         json!({ "ok": true, "name": slug, "state": "renewing" })
     }
 
+    /// True when automatic 98% quota account switching is enabled.
+    pub fn is_auto_enabled(&self) -> bool {
+        self.data.auto
+    }
+
+    /// Reads the active account's OAuth access token from its snapshot or config dir.
+    pub fn active_oauth_access_token(&self) -> Option<String> {
+        let active = &self.data.active;
+        let cand_paths = [
+            self.snapshot_cred_path(active),
+            self.dir_for(active).join(CREDENTIALS_FILE),
+        ];
+        for p in cand_paths {
+            if let Ok(raw) = std::fs::read_to_string(p)
+                && let Ok(val) = serde_json::from_str::<Value>(&raw)
+                && let Some(tok) = val
+                    .pointer("/claudeAiOauth/accessToken")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                return Some(tok.to_owned());
+            }
+        }
+        None
+    }
+
     /// Auto-switches to the next snapshotted account in `order` when quota reaches >= 98%.
     pub fn auto_switch_at_98pct(&mut self, used_pct: f64) -> Option<String> {
         if !self.data.auto || !used_pct.is_finite() || used_pct < 98.0 {
