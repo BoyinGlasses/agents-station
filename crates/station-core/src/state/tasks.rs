@@ -93,12 +93,11 @@ pub fn resolve_agent_cli(agent: &str) -> Option<ResolvedCli> {
 }
 
 pub fn available_agents() -> Vec<Value> {
-    const ALL: [(&str, &str); 5] = [
+    const ALL: [(&str, &str); 4] = [
         ("claude", "Claude Code"),
         ("codex", "Codex"),
         ("opencode", "OpenCode"),
         ("antigravity", "Antigravity"),
-        ("zcode", "ZCode"),
     ];
     ALL.iter()
         .filter(|(id, _)| resolve_agent_cli(id).is_some())

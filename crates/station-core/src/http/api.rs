@@ -195,7 +195,7 @@ pub async fn get_doctor(
                 h.list(None, 50).len()
             };
             let mut hooks = serde_json::Map::new();
-            for agent in ["claude", "codex", "opencode", "zcode", "antigravity"] {
+            for agent in ["claude", "codex", "opencode", "antigravity"] {
                 hooks.insert(
                     agent.to_owned(),
                     Value::Bool(crate::hooks_cli::is_agent_hooked(agent, None, port)),
