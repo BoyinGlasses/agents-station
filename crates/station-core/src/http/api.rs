@@ -1325,7 +1325,13 @@ pub async fn post_loop(
         min: body.get("min").and_then(Value::as_u64).map(|v| v as u32).unwrap_or(cur.min),
     };
     office.loops.set_config(next);
-    Ok(Json(json!({ "ok": true, "config": office.loops.config() })))
+    let saved_cfg = office.loops.config();
+    drop(office);
+    {
+        let mut prefs = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = prefs.set("loopPolicy", Some(json!(saved_cfg)));
+    }
+    Ok(Json(json!({ "ok": true, "config": saved_cfg })))
 }
 
 pub async fn get_tenure(
@@ -2454,21 +2460,44 @@ pub async fn post_prefs(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
     require_local_post(peer, via_tunnel, &headers)?;
-    let mut prefs = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(l) = body.get("lang").and_then(Value::as_str) {
-        let _ = prefs.set_lang(l);
-    }
-    if let Some(h) = body.get("autoCloseHours").and_then(Value::as_u64) {
-        let _ = prefs.set_auto_close(h as u8);
-    }
-    if let Some(obj) = body.as_object() {
-        for (k, v) in obj {
-            if k != "lang" && k != "autoCloseHours" {
-                let _ = prefs.set(k, Some(v.clone()));
+    let (lang, snap) = {
+        let mut prefs = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = body.get("lang").and_then(Value::as_str) {
+            let _ = prefs.set_lang(l);
+        }
+        if let Some(h) = body.get("autoCloseHours").and_then(Value::as_u64) {
+            let _ = prefs.set_auto_close(h as u8);
+        }
+        if let Some(obj) = body.as_object() {
+            for (k, v) in obj {
+                if k != "lang" && k != "autoCloseHours" {
+                    let _ = prefs.set(k, Some(v.clone()));
+                }
             }
         }
+        (prefs.lang().to_owned(), prefs.snapshot())
+    };
+    if let Some(lp) = body.get("loopPolicy").and_then(Value::as_object) {
+        let mut office = state.office.lock().unwrap_or_else(|e| e.into_inner());
+        let cur = office.loops.config();
+        let cfg = LoopConfig {
+            on: lp.get("on").and_then(Value::as_bool).unwrap_or(cur.on),
+            n: lp
+                .get("n")
+                .or_else(|| lp.get("tries"))
+                .and_then(Value::as_u64)
+                .map(|v| v as u32)
+                .unwrap_or(cur.n),
+            min: lp
+                .get("min")
+                .or_else(|| lp.get("mins"))
+                .and_then(Value::as_u64)
+                .map(|v| v as u32)
+                .unwrap_or(cur.min),
+        };
+        office.loops.set_config(cfg);
     }
-    Ok(Json(json!({ "ok": true, "lang": prefs.lang(), "prefs": prefs.snapshot() })))
+    Ok(Json(json!({ "ok": true, "lang": lang, "prefs": snap })))
 }
 
 pub async fn post_pin_update(
@@ -6861,5 +6890,65 @@ mod tests {
             }
         }
         assert!(saw_recall, "failed spawn must broadcast chat recall over SSE");
+    }
+
+    #[tokio::test]
+    async fn loop_policy_syncs_between_post_loop_and_post_prefs() {
+        use axum::body::to_bytes;
+        use serde_json::{Value, json};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let app = build_router(state.clone());
+
+        let r1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/loop")
+                    .header("host", "127.0.0.1:4310")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "on": true, "n": 4, "min": 20 }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        assert_eq!(
+            state.prefs.lock().unwrap().get("loopPolicy").cloned(),
+            Some(json!({ "on": true, "n": 4, "min": 20 }))
+        );
+
+        let r2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/prefs")
+                    .header("host", "127.0.0.1:4310")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "loopPolicy": { "on": false, "n": 5, "min": 30 } }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+
+        let r3 = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/loop")
+                    .header("host", "127.0.0.1:4310")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body: Value =
+            serde_json::from_slice(&to_bytes(r3.into_body(), 16 * 1024).await.unwrap()).unwrap();
+        assert_eq!(body["config"], json!({ "on": false, "n": 5, "min": 30 }));
     }
 }
