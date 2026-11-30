@@ -733,6 +733,7 @@ pub fn update_drill_and_lift_system(
         d.sim_secs += dt;
         // Automatic 15:00 quarterly first-workday schedule trigger (`drill.js`)
         if !in_replay
+            && d.enabled
             && d.phase == DrillPhase::Idle
             && let (Some(clk), Some(alt)) = (clock.as_deref(), altar.as_deref())
         {
