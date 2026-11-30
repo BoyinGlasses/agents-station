@@ -362,6 +362,7 @@ pub struct OfficeState {
     presence_clients: HashMap<String, (bool, u64)>,
     pub bar_last_seen_ms: u64,
     seq: AtomicU64,
+    item_seq: AtomicU64,
     tx: broadcast::Sender<Value>,
     events_ring: Mutex<VecDeque<(u64, Value)>>,
     event_notify: Arc<Notify>,
@@ -452,6 +453,7 @@ impl OfficeState {
             presence_clients: HashMap::new(),
             bar_last_seen_ms: 0,
             seq: AtomicU64::new(1),
+            item_seq: AtomicU64::new(1),
             tx,
             events_ring: Mutex::new(VecDeque::with_capacity(LIVE_EVENTS_RING_MAX)),
             event_notify: Arc::new(Notify::new()),
@@ -501,7 +503,7 @@ impl OfficeState {
     }
 
     pub fn next_seq(&self) -> u64 {
-        self.seq.fetch_add(1, Ordering::Relaxed)
+        self.item_seq.fetch_add(1, Ordering::Relaxed)
     }
 
     pub fn broadcast(&self, msg: Value) {
@@ -881,7 +883,7 @@ impl OfficeState {
         let msg = if feed_kind.is_empty() {
             json!({ "k": "ev", "s": sess_json })
         } else {
-            let id = self.seq.fetch_add(1, Ordering::Relaxed);
+            let id = self.item_seq.fetch_add(1, Ordering::Relaxed);
             let item = FeedItem {
                 id,
                 ts,
@@ -1699,5 +1701,48 @@ mod tests {
         assert_eq!(st.stats.prompts, prompts_before);
         assert_eq!(st.feed.len(), feed_before);
         assert!(st.undo.plan("opencode:oc:s1").is_some());
+    }
+
+    #[test]
+    fn events_since_does_not_spuriously_reset_after_feed_and_perm_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = OfficeState::new(dir.path().to_path_buf());
+        let initial_seq = st.seq();
+        st.ingest_raw_event(json!({
+            "session_id": "s-seq",
+            "agent": "claude",
+            "hook_event_name": "SessionStart",
+            "cwd": dir.path().to_string_lossy(),
+        }));
+        let (tx, _rx) = oneshot::channel();
+        let perm_id = format!("p_{}", st.next_seq());
+        st.register_hold(
+            PendingPerm {
+                id: perm_id,
+                sess: "s-seq".into(),
+                name: "s-seq".into(),
+                kind: "perm".into(),
+                tool_type: "bash".into(),
+                label: "bash".into(),
+                detail: "echo hi".into(),
+                danger: None,
+                created_at: 1000,
+            },
+            tx,
+        );
+        st.ingest_raw_event(json!({
+            "session_id": "s-seq",
+            "agent": "claude",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Read",
+            "tool_input": { "file_path": "a.txt" }
+        }));
+
+        let (seq_after, evs, reset) = st.events_since(initial_seq);
+        assert!(!reset, "first events_since must not spuriously reset");
+        assert_eq!(evs.len(), 3);
+        let (_seq2, evs2, reset2) = st.events_since(seq_after);
+        assert!(!reset2);
+        assert!(evs2.is_empty());
     }
 }
