@@ -1706,10 +1706,12 @@ pub(crate) fn spawn_work_with_card(
 
     let state_perm = Arc::clone(state);
     let dir_name_perm = dir_name.clone();
+    let agent_perm = work_agent.clone();
     let on_permission: crate::state::tasks::RpcPermissionHandler =
         Arc::new(move |task_id, _method, tool, input, _options| {
             let st = Arc::clone(&state_perm);
             let proj_name = dir_name_perm.clone();
+            let ag_name = agent_perm.clone();
             Box::pin(async move {
                 let ts = now_ms();
                 let summary = crate::state::sessions::classify_tool(&tool, &input);
@@ -1727,6 +1729,16 @@ pub(crate) fn spawn_work_with_card(
                 )
                 .map(str::to_owned);
                 let detail: String = crate::redact::redact(&raw_detail).chars().take(400).collect();
+                let hold = crate::http::hooks::compute_hold_plan(
+                    &st,
+                    &HeaderMap::new(),
+                    crate::http::hooks::DEFAULT_HOLD_SECS * 1000,
+                );
+                let hold_ms = if hold.ms > 0 {
+                    hold.ms
+                } else {
+                    crate::http::hooks::DEFAULT_HOLD_SECS * 1000
+                };
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let perm_id = {
                     let mut office = st.office.lock().unwrap_or_else(|e| e.into_inner());
@@ -1734,12 +1746,12 @@ pub(crate) fn spawn_work_with_card(
                     office.register_hold_full(
                         crate::state::sessions::PendingPerm {
                             id: id.clone(),
-                            sess: format!("antigravity:{task_id}"),
-                            name: proj_name,
+                            sess: format!("{ag_name}:{task_id}"),
+                            name: proj_name.clone(),
                             kind: "perm".to_owned(),
                             tool_type: summary.kind,
-                            label: summary.label,
-                            detail,
+                            label: summary.label.clone(),
+                            detail: detail.clone(),
                             danger,
                             created_at: ts,
                         },
@@ -1749,11 +1761,15 @@ pub(crate) fn spawn_work_with_card(
                     );
                     id
                 };
-                match tokio::time::timeout(
-                    std::time::Duration::from_secs(crate::http::hooks::DEFAULT_HOLD_SECS),
-                    rx,
-                )
-                .await
+                if hold.by == Some("phone") {
+                    crate::http::hooks::spawn_phone_push(
+                        &st,
+                        format!("{proj_name} wants {}", summary.label),
+                        detail,
+                        format!("perm-{perm_id}"),
+                    );
+                }
+                match tokio::time::timeout(std::time::Duration::from_millis(hold_ms), rx).await
                 {
                     Ok(Ok(val)) => {
                         let allowed = val

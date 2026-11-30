@@ -922,15 +922,22 @@ impl TaskManager {
             model: req.model.clone(),
             fork: req.fork,
         };
-        let (has_override, use_interactive_acp) = {
+        let (has_override, interactive_proto) = {
             let guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
             let has_ov = guard.command_override.is_some();
-            (
-                has_ov,
-                !has_ov && req.agent == "antigravity" && on_permission.is_some(),
-            )
+            let proto = if !has_ov && on_permission.is_some() {
+                match req.agent.as_str() {
+                    "antigravity" => Some((RpcProtocolKind::Acp, "--acp")),
+                    "opencode" => Some((RpcProtocolKind::Acp, "acp")),
+                    "codex" => Some((RpcProtocolKind::CodexAppServer, "app-server")),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            (has_ov, proto)
         };
-        if use_interactive_acp {
+        if let Some((proto_kind, rpc_subcmd)) = interactive_proto {
             let (res, task_id, cli, dir, timeout, prompt, data_dir_opt, thread_key) = {
                 let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
                 let reg = guard.validate_and_register(simple.clone(), now_ms);
@@ -938,7 +945,7 @@ impl TaskManager {
                     return reg;
                 }
                 let id = reg["task"]["id"].as_str().unwrap_or("").to_owned();
-                let Some(cli) = resolve_agent_cli("antigravity") else {
+                let Some(cli) = resolve_agent_cli(&req.agent) else {
                     guard.running.remove(&id);
                     guard.recent.pop_back();
                     return json!({ "ok": false, "code": "noAgent" });
@@ -956,9 +963,9 @@ impl TaskManager {
             };
             let (events_tx, mut events_rx) = tokio::sync::mpsc::channel::<RpcSessionEvent>(64);
             let mut rpc_args = cli.args.clone();
-            rpc_args.push("--acp".into());
+            rpc_args.push(rpc_subcmd.into());
             let rpc = match AgentRpcClient::spawn(
-                RpcProtocolKind::Acp,
+                proto_kind,
                 &cli.file,
                 &rpc_args,
                 Path::new(&dir),
@@ -990,7 +997,7 @@ impl TaskManager {
                 let outcome = tokio::select! {
                     r = run_interactive_rpc_turn(
                         &rpc,
-                        RpcProtocolKind::Acp,
+                        proto_kind,
                         &dir,
                         &prompt,
                         &mut events_rx,

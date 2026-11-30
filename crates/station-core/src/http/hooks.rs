@@ -505,7 +505,7 @@ pub async fn post_hook_start(
     Ok(Json(json!({})))
 }
 
-fn compute_hold_plan(state: &AppState, headers: &HeaderMap, normal_ms: u64) -> HoldDecision {
+pub(crate) fn compute_hold_plan(state: &AppState, headers: &HeaderMap, normal_ms: u64) -> HoldDecision {
     let now = now_ms();
     let (focused, bar_last_seen_ms) = {
         let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
@@ -552,7 +552,7 @@ fn compute_hold_plan(state: &AppState, headers: &HeaderMap, normal_ms: u64) -> H
     HoldDecision { ms, by: plan.by }
 }
 
-fn spawn_phone_push(state: &Arc<AppState>, title: String, body: String, tag: String) {
+pub(crate) fn spawn_phone_push(state: &Arc<AppState>, title: String, body: String, tag: String) {
     let msg = PushMessage {
         title,
         body: clip(&body, 180),
