@@ -306,6 +306,17 @@ pub async fn get_log(
         let sid_owned = sid.clone();
         let resp = tokio::task::spawn_blocking(move || {
             if let Some(sub_id) = sub_agent.as_deref() {
+                if !crate::store::transcripts::is_valid_id(sub_id)
+                    || !crate::store::transcripts::is_valid_id(&sid_owned)
+                {
+                    return Ok(crate::store::transcripts::StructuredLogResponse {
+                        ok: true,
+                        total_items: 0,
+                        truncated: false,
+                        subagent_id: Some(sub_id.to_owned()),
+                        items: Vec::new(),
+                    });
+                }
                 if let Some(ref main_tp) = tp {
                     let sub_path = main_tp
                         .parent()
@@ -6602,5 +6613,49 @@ mod tests {
             "expected test_delta event in long-poll response, got: {body}"
         );
         assert!(body["seq"].as_u64().unwrap_or(0) > base_seq);
+    }
+
+    #[tokio::test]
+    async fn get_log_subagent_rejects_path_traversal_on_fast_path() {
+        use axum::body::to_bytes;
+        use serde_json::{Value, json};
+
+        let dir = tempfile::tempdir().unwrap();
+        let main_dir = dir.path().join("proj");
+        std::fs::create_dir_all(&main_dir).unwrap();
+        let main_tp = main_dir.join("s-log.jsonl");
+        std::fs::write(&main_tp, "").unwrap();
+        std::fs::write(
+            dir.path().join("agent-secret.jsonl"),
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"TOP_SECRET\"}]}}\n",
+        )
+        .unwrap();
+
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        {
+            let mut office = state.office.lock().unwrap();
+            office.ingest_raw_event(json!({
+                "agent": "claude",
+                "session_id": "s-log",
+                "hook_event_name": "SessionStart",
+                "cwd": dir.path().to_string_lossy(),
+                "transcript_path": main_tp.to_string_lossy(),
+            }));
+        }
+        let app = build_router(state);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/log?id=s-log&agent=../../../secret")
+                    .header("host", "127.0.0.1:4310")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert_eq!(body["items"].as_array().unwrap().len(), 0);
     }
 }

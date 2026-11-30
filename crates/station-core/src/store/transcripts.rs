@@ -220,7 +220,7 @@ fn parse_record_ts(v: &Value) -> u64 {
         .unwrap_or(0)
 }
 
-fn is_valid_id(id: &str) -> bool {
+pub(crate) fn is_valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 120
         && id
