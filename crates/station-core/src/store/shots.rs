@@ -220,6 +220,10 @@ pub fn capture_window_bgra(hwnd: isize) -> Option<(u32, u32, Vec<u8>)> {
         && !hbmp.is_null()
         && unsafe { PrintWindow(target, hdc_mem as isize, 2) } != 0;
 
+    if !old.is_null() && !hdc_mem.is_null() {
+        unsafe { SelectObject(hdc_mem, old) };
+    }
+
     let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
     let mut bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -258,9 +262,6 @@ pub fn capture_window_bgra(hwnd: isize) -> Option<(u32, u32, Vec<u8>)> {
         0
     };
 
-    if !old.is_null() && !hdc_mem.is_null() {
-        unsafe { SelectObject(hdc_mem, old) };
-    }
     if !hbmp.is_null() {
         unsafe { DeleteObject(hbmp) };
     }
