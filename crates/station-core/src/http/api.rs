@@ -1006,19 +1006,27 @@ pub async fn get_panel(
     ViaTunnel(via_tunnel): ViaTunnel,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_auth(&state, peer, via_tunnel, &headers, &q)?;
+    let local = require_auth(&state, peer, via_tunnel, &headers, &q)?;
     let now = now_ms();
     let (sessions, perms, claude_accts, mac_snap, otel_today, tasks_list, bg_probe, phone_bg) = {
         let mut office = state.office.lock().unwrap_or_else(|e| e.into_inner());
-        office.bar_last_seen_ms = now;
+        if local {
+            office.bar_last_seen_ms = now;
+        }
         let sessions = office.sessions.values().cloned().collect::<Vec<_>>();
         let perms = office.pending_perms.values().cloned().collect::<Vec<_>>();
         drop(office);
-        let accts = state
-            .claude_accounts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .view();
+        let accts = if local {
+            Some(
+                state
+                    .claude_accounts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .view(),
+            )
+        } else {
+            None
+        };
         let otel_today = state
             .otel
             .lock()
@@ -1041,20 +1049,30 @@ pub async fn get_panel(
             .unwrap_or(false);
         (sessions, perms, accts, mac_snap, otel_today, tasks_list, bg_probe, phone_bg)
     };
-    let codex = state
-        .codex_accounts
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .view();
-    let ag = state
-        .ag_accounts
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .view();
+    let (plan, accounts, codex, ag) = if let Some(accts) = claude_accts {
+        let codex = state
+            .codex_accounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .view();
+        let ag = state
+            .ag_accounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .view();
+        (
+            accts.get("plan").cloned().unwrap_or(Value::Null),
+            accts,
+            codex,
+            ag,
+        )
+    } else {
+        (Value::Null, Value::Null, Value::Null, Value::Null)
+    };
     Ok(Json(json!({
         "ok": true,
-        "plan": claude_accts.get("plan").cloned().unwrap_or(Value::Null),
-        "accounts": claude_accts,
+        "plan": plan,
+        "accounts": accounts,
         "codex": codex,
         "antigravity": ag,
         "sessions": sessions,
@@ -6613,6 +6631,55 @@ mod tests {
             "expected test_delta event in long-poll response, got: {body}"
         );
         assert!(body["seq"].as_u64().unwrap_or(0) > base_seq);
+    }
+
+    #[tokio::test]
+    async fn get_panel_gates_accounts_and_bar_heartbeat_to_local_clients() {
+        use crate::auth::COOKIE_NAME;
+        use axum::body::to_bytes;
+        use serde_json::Value;
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let app = build_router(state.clone());
+        let cookie = format!("{COOKIE_NAME}={}", state.auth.sign_cookie(false));
+
+        let lan_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 88)), 51002);
+        let mut remote_req = Request::builder()
+            .uri("/api/panel")
+            .header("host", "192.168.1.10:4310")
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap();
+        remote_req
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(lan_peer));
+        let remote_resp = app.clone().oneshot(remote_req).await.unwrap();
+        assert_eq!(remote_resp.status(), StatusCode::OK);
+        let remote_json: Value =
+            serde_json::from_slice(&to_bytes(remote_resp.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert!(remote_json["accounts"].is_null());
+        assert!(remote_json["codex"].is_null());
+        assert!(remote_json["antigravity"].is_null());
+        assert!(remote_json["plan"].is_null());
+        assert_eq!(state.office.lock().unwrap().bar_last_seen_ms, 0);
+
+        let local_req = Request::builder()
+            .uri("/api/panel")
+            .header("host", "127.0.0.1:4310")
+            .body(Body::empty())
+            .unwrap();
+        let local_resp = app.oneshot(local_req).await.unwrap();
+        assert_eq!(local_resp.status(), StatusCode::OK);
+        let local_json: Value =
+            serde_json::from_slice(&to_bytes(local_resp.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert!(local_json["accounts"].is_object());
+        assert!(local_json["codex"].is_object());
+        assert!(local_json["antigravity"].is_object());
+        assert!(state.office.lock().unwrap().bar_last_seen_ms > 0);
     }
 
     #[tokio::test]
