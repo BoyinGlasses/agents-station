@@ -569,6 +569,8 @@ fn persist_finished_thread(
     }
 }
 
+pub type OnTaskDone = Arc<dyn Fn(TaskRecord) + Send + Sync>;
+
 pub struct TaskManager {
     running: HashMap<String, TaskRecord>,
     completed: VecDeque<TaskRecord>,
@@ -577,6 +579,7 @@ pub struct TaskManager {
     binds: HashMap<String, (String, String)>,
     bg_probe: BgProbeResult,
     bg_watcher: BgSessionWatcher,
+    bg_callbacks: HashMap<String, (OnTaskDone, Option<PathBuf>, Option<String>, u64)>,
     command_override: Option<CommandOverride>,
     timeout: Duration,
     seq: u64,
@@ -598,6 +601,7 @@ impl TaskManager {
             binds: HashMap::new(),
             bg_probe: BgProbeResult::default(),
             bg_watcher: BgSessionWatcher::default(),
+            bg_callbacks: HashMap::new(),
             command_override: None,
             timeout: DEFAULT_TASK_TIMEOUT,
             seq: 0,
@@ -608,12 +612,41 @@ impl TaskManager {
         self.bg_watcher.track(task_id, job_id, started_at);
     }
 
+    pub fn mark_backgrounded(
+        &mut self,
+        task_id: &str,
+        job_id: String,
+        started_at: u64,
+        on_done: Option<OnTaskDone>,
+        data_dir: Option<PathBuf>,
+        thread_key: Option<String>,
+    ) {
+        self.kill_handles.remove(task_id);
+        if let Some(rec) = self.running.get_mut(task_id) {
+            rec.mode = "bg".to_owned();
+        }
+        self.bg_watcher.track(task_id.to_owned(), job_id, started_at);
+        if let Some(cb) = on_done {
+            self.bg_callbacks
+                .insert(task_id.to_owned(), (cb, data_dir, thread_key, started_at));
+        }
+    }
+
     pub fn has_tracked_bg_jobs(&self) -> bool {
         !self.bg_watcher.is_empty()
     }
 
     pub fn poll_bg_rows(&mut self, rows: &[Value], now_ms: u64) -> Vec<BgWatcherEvent> {
+        self.poll_bg_rows_with_completions(rows, now_ms).0
+    }
+
+    pub fn poll_bg_rows_with_completions(
+        &mut self,
+        rows: &[Value],
+        now_ms: u64,
+    ) -> (Vec<BgWatcherEvent>, Vec<(TaskRecord, OnTaskDone)>) {
         let evs = self.bg_watcher.poll_rows(rows, now_ms);
+        let mut completions = Vec::new();
         for ev in &evs {
             match ev {
                 BgWatcherEvent::SidBound { task_id, sid } => {
@@ -623,12 +656,18 @@ impl TaskManager {
                 }
                 BgWatcherEvent::Ended { task_id, status, error } => {
                     let err = error.as_deref().unwrap_or("");
-                    let _ = self.complete_with_status(task_id, status, "", err);
+                    let finished = self.complete_with_status(task_id, status, "", err);
+                    if let Some((cb, dd, tk, _)) = self.bg_callbacks.remove(task_id) {
+                        persist_finished_thread(&dd, &tk, &finished, now_ms);
+                        if let Some(rec) = finished {
+                            completions.push((rec, cb));
+                        }
+                    }
                 }
                 BgWatcherEvent::Phase { .. } => {}
             }
         }
-        evs
+        (evs, completions)
     }
 
     pub fn set_command_override(&mut self, f: CommandOverride) {
@@ -746,16 +785,25 @@ impl TaskManager {
     }
 
     pub fn stop(&mut self, id: &str) -> bool {
+        self.stop_with_meta(id).0
+    }
+
+    pub fn stop_with_meta(
+        &mut self,
+        id: &str,
+    ) -> (bool, Option<String>, Option<TaskRecord>, Option<OnTaskDone>) {
         if let Some(tx) = self.kill_handles.remove(id) {
             let _ = tx.send(());
         }
+        let bg_job_id = self.bg_watcher.untrack(id);
+        let bg_cb = self.bg_callbacks.remove(id).map(|(cb, _, _, _)| cb);
         self.binds.remove(id);
         if let Some(mut rec) = self.running.remove(id) {
             rec.status = "stopped".to_owned();
-            self.push_completed(rec);
-            true
+            self.push_completed(rec.clone());
+            (true, bg_job_id, Some(rec), bg_cb)
         } else {
-            false
+            (false, bg_job_id, None, bg_cb)
         }
     }
 
@@ -1111,13 +1159,22 @@ impl TaskManager {
                     let ok = status.map(|s| s.success()).unwrap_or(false) && stream_err.is_none();
                     let err_s = stream_err.unwrap_or_else(|| String::from_utf8_lossy(&err_buf).into_owned());
                     let out_s = stream_result.unwrap_or(out_raw);
-                    if req.use_bg
+                    if ok
+                        && req.use_bg
                         && let Some(bg_info) = crate::state::bg_sessions::parse_backgrounded(&out_s)
                     {
                         tasks_bg
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .track_bg_job(id_bg.clone(), bg_info.id, now_ms);
+                            .mark_backgrounded(
+                                &id_bg,
+                                bg_info.id,
+                                now_ms,
+                                on_done,
+                                data_dir_opt,
+                                thread_key,
+                            );
+                        return;
                     }
                     let finished = {
                         let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
@@ -1955,5 +2012,80 @@ mod tests {
         peer.await.unwrap();
         assert_eq!(perm_tools, vec!["bash"]);
         assert_eq!(text, "All passed");
+    }
+
+    #[tokio::test]
+    async fn backgrounded_task_stays_running_until_watcher_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let work_dir = dir.path().join("repo");
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        let out_file = dir.path().join("bg_out.txt");
+        std::fs::write(&out_file, "Session backgrounded · ab12cd34\n").unwrap();
+        let tm = Arc::new(Mutex::new(TaskManager::new()));
+        {
+            let mut guard = tm.lock().unwrap();
+            let out_str = out_file.to_string_lossy().into_owned();
+            guard.set_command_override(Arc::new(move |_, _| {
+                Some(TaskCommandSpec {
+                    program: PathBuf::from(if cfg!(windows) { "cmd" } else { "cat" }),
+                    args: if cfg!(windows) {
+                        vec!["/c".into(), "type".into(), out_str.clone()]
+                    } else {
+                        vec![out_str.clone()]
+                    },
+                    stdin_payload: None,
+                })
+            }));
+        }
+
+        let done_hits: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let hits_cb = Arc::clone(&done_hits);
+        let on_done: OnTaskDone = Arc::new(move |rec| {
+            hits_cb.lock().unwrap().push((rec.id, rec.status));
+        });
+        let res = TaskManager::dispatch_work_with_permissions(
+            Arc::clone(&tm),
+            WorkRequest {
+                dir: work_dir.to_string_lossy().into_owned(),
+                text: "run bg job".into(),
+                agent: "claude".into(),
+                use_bg: true,
+                ..Default::default()
+            },
+            1_000,
+            None,
+            Some(on_done),
+            None,
+        );
+        assert_eq!(res["ok"], true);
+        let tid = res["task"]["id"].as_str().unwrap().to_owned();
+
+        let mut parked_bg = false;
+        for _ in 0..80 {
+            {
+                let g = tm.lock().unwrap();
+                if g.has_tracked_bg_jobs() {
+                    let rec = g.get(&tid).expect("bg task must remain in running");
+                    assert_eq!(rec.mode, "bg");
+                    assert_eq!(rec.status, "running");
+                    parked_bg = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(parked_bg, "backgrounded task must register in bg_watcher without completing early");
+        assert!(done_hits.lock().unwrap().is_empty(), "on_done must not fire when bg process hands off");
+
+        let (_evs, completions) = tm.lock().unwrap().poll_bg_rows_with_completions(
+            &[json!({ "id": "ab12cd34", "sessionId": "sid-bg-77", "state": "done" })],
+            25_000,
+        );
+        for (rec, cb) in completions {
+            cb(rec);
+        }
+        assert_eq!(done_hits.lock().unwrap().as_slice(), &[(tid.clone(), "done".to_owned())]);
+        assert!(tm.lock().unwrap().get(&tid).is_none());
     }
 }

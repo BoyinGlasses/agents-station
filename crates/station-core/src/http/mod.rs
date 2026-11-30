@@ -597,11 +597,14 @@ fn spawn_maintenance_loop_with_intervals(
                             && let Some(cli) = crate::state::tasks::resolve_agent_cli("claude")
                         {
                             let rows = crate::state::bg_sessions::list_claude_bg(&cli.file, &[]);
-                            let _ = st_bg
+                            let (_, completions) = st_bg
                                 .tasks
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .poll_bg_rows(&rows, now);
+                                .poll_bg_rows_with_completions(&rows, now);
+                            for (rec, cb) in completions {
+                                cb(rec);
+                            }
                         }
                         let ag_runs = ag.lock().unwrap_or_else(|e| e.into_inner()).scan_changed();
                         let platform = st_bg.sys.platform();

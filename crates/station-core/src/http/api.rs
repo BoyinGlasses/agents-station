@@ -2081,6 +2081,34 @@ pub async fn post_tasks_bg(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
     require_local_post(peer, via_tunnel, &headers)?;
+    if body.get("op").and_then(Value::as_str) == Some("park") {
+        let sid = body
+            .get("sid")
+            .or_else(|| body.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let pid = body
+            .get("pid")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok());
+        let claude_dir = state.claude_dir.clone();
+        let pin_dir = state.data_dir.join("phone-pins");
+        let res = tokio::task::spawn_blocking(move || {
+            crate::state::bg_sessions::park_for_phone(
+                &sid,
+                Some(&claude_dir),
+                &pin_dir,
+                || pid.is_some_and(crate::state::bg_sessions::post_wm_close_pid),
+            )
+        })
+        .await
+        .unwrap_or(Err("io_failed"));
+        return match res {
+            Ok(()) => Ok(Json(json!({ "ok": true }))),
+            Err(code) => Ok(Json(json!({ "ok": false, "code": code }))),
+        };
+    }
     let on = body.get("on").and_then(Value::as_bool).unwrap_or(false);
     {
         let mut prefs = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
@@ -2119,14 +2147,25 @@ pub async fn post_tasks_stop(
     let local = require_auth(&state, peer, via_tunnel, &headers, &q)?;
     require_task_permission(&state, local)?;
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
-    let ok = {
+    let (ok, bg_job_id, stopped_rec, bg_cb) = {
         let mut tasks = state.tasks.lock().unwrap_or_else(|e| e.into_inner());
         let target = tasks
             .of_sid(id)
             .map(|r| r.id.clone())
             .unwrap_or_else(|| id.to_owned());
-        tasks.stop(&target)
+        tasks.stop_with_meta(&target)
     };
+    if let Some(jid) = bg_job_id {
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(cli) = crate::state::tasks::resolve_agent_cli("claude") {
+                crate::state::bg_sessions::stop_claude_bg(&cli.file, &jid, &[]);
+            }
+        })
+        .await;
+    }
+    if let (Some(rec), Some(cb)) = (stopped_rec, bg_cb) {
+        cb(rec);
+    }
     Ok(Json(json!({ "ok": ok })))
 }
 
@@ -6724,5 +6763,36 @@ mod tests {
         let body: Value =
             serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap()).unwrap();
         assert_eq!(body["items"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn post_tasks_bg_park_calls_park_for_phone_and_writes_pin_file() {
+        use axum::body::to_bytes;
+        use serde_json::{Value, json};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let app = build_router(state);
+        // Without a live window PID, park returns ok=false code="close_failed" after exercising park_for_phone rollback.
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/tasks/bg")
+                    .header("host", "127.0.0.1:4310")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "op": "park", "sid": "sess-park-1" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 16 * 1024).await.unwrap()).unwrap();
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["code"], "close_failed");
+        assert!(!dir.path().join("phone-pins").join("sess-park-1").exists());
     }
 }

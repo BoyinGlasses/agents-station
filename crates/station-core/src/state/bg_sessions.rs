@@ -396,6 +396,14 @@ impl BgSessionWatcher {
         self.jobs.remove(task_id);
     }
 
+    pub fn job_id_of(&self, task_id: &str) -> Option<String> {
+        self.jobs.get(task_id).map(|j| j.job_id.clone())
+    }
+
+    pub fn untrack(&mut self, task_id: &str) -> Option<String> {
+        self.jobs.remove(task_id).map(|j| j.job_id)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.jobs.is_empty()
     }
