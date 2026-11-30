@@ -965,13 +965,14 @@ fn run_win32_waveout_loop(inner: Arc<Mutex<MixerInner>>, stop: Arc<AtomicBool>) 
                 slot.hdr.lpData = slot.pcm.as_mut_ptr() as *mut u8;
                 slot.hdr.dwBufferLength = (SLOT_FRAMES * 4) as u32;
                 slot.hdr.dwFlags = 0;
-                if waveOutPrepareHeader(hwo, &mut *slot.hdr, std::mem::size_of::<WAVEHDR>() as u32)
-                    == 0
-                    && waveOutWrite(hwo, &mut *slot.hdr, std::mem::size_of::<WAVEHDR>() as u32)
-                        == 0
-                {
-                    slot.submitted = true;
-                    submitted_any = true;
+                let hdr_len = std::mem::size_of::<WAVEHDR>() as u32;
+                if waveOutPrepareHeader(hwo, &mut *slot.hdr, hdr_len) == 0 {
+                    if waveOutWrite(hwo, &mut *slot.hdr, hdr_len) == 0 {
+                        slot.submitted = true;
+                        submitted_any = true;
+                    } else {
+                        waveOutUnprepareHeader(hwo, &mut *slot.hdr, hdr_len);
+                    }
                 }
             }
         }
