@@ -41,6 +41,21 @@ fn resolve_assets_dir() -> PathBuf {
 }
 
 /// Bare camera for ultra-low RAM 2D Lite mode (zero 3D meshes, lights, or textures).
+fn sync_camera_rig_prefs_system(
+    ui: Option<Res<station_ui::UiState>>,
+    mut rig: Option<ResMut<station_3d::camera::CameraRig>>,
+) {
+    let (Some(ui), Some(rig)) = (ui.as_deref(), rig.as_deref_mut()) else {
+        return;
+    };
+    if rig.state.follow_action != ui.follow_action {
+        rig.state.follow_action = ui.follow_action;
+    }
+    if rig.state.auto_cam_enabled != ui.auto_cam {
+        rig.state.auto_cam_enabled = ui.auto_cam;
+    }
+}
+
 fn spawn_lite_2d_camera(mut commands: Commands) {
     station_3d::camera::spawn_lite_2d_camera(&mut commands);
 }
@@ -485,8 +500,14 @@ fn build_gui_app(cli: &cli::Cli) -> App {
             let initial_city_code =
                 hydrate_ui_state_from_disk(&mut ui_state, &prefs, &data_dir, &claude_dir);
             let initial_sound = ui_state.sound_on;
+            let initial_sfx_volume = ui_state.sfx_volume;
+            let initial_holiday_decor = ui_state.holiday_decor;
+            let initial_quarterly_drill = ui_state.quarterly_drill_on;
             let initial_city = initial_city_code;
             let initial_quality = ui_state.quality_tier;
+            let initial_layout = ui_state.layout;
+            let initial_backdrop = ui_state.backdrop;
+            let initial_night = ui_state.night;
             if is_lite_2d {
                 ui_state.view_mode = if cli.panel {
                     station_ui::ViewMode::PanelCompact
@@ -503,21 +524,35 @@ fn build_gui_app(cli: &cli::Cli) -> App {
                     .add_systems(Startup, spawn_lite_2d_camera);
             } else {
                 app.add_plugins(station_3d::OfficeWorldPlugin {
-                    layout: station_3d::OfficeLayout::Pro,
-                    backdrop: station_3d::BackdropKind::City,
+                    layout: initial_layout,
+                    backdrop: initial_backdrop,
                     assets_dir: assets_dir.clone(),
-                    night: false,
+                    night: initial_night,
                 });
                 app.world_mut()
                     .resource_mut::<station_3d::OfficeQualityState>()
                     .set_tier(initial_quality);
+                app.world_mut()
+                    .resource_mut::<station_3d::FireDrillState>()
+                    .enabled = initial_quarterly_drill;
+                app.add_systems(Update, sync_camera_rig_prefs_system);
             }
-            app.world_mut()
-                .resource_mut::<station_3d::audio::SfxEngine>()
-                .enabled = initial_sound;
-            app.world_mut()
-                .resource_mut::<station_3d::life::OfficeLifeState>()
-                .weather_city = initial_city;
+            {
+                let mut sfx = app
+                    .world_mut()
+                    .resource_mut::<station_3d::audio::SfxEngine>();
+                sfx.enabled = initial_sound;
+                sfx.volume = initial_sfx_volume;
+            }
+            {
+                let mut life = app
+                    .world_mut()
+                    .resource_mut::<station_3d::life::OfficeLifeState>();
+                life.weather_city = initial_city;
+                if !initial_holiday_decor {
+                    life.season = station_3d::life::SeasonTheme::Normal;
+                }
+            }
             app.add_plugins(station_ui::StationUiPlugin {
                 assets_dir: assets_dir.clone(),
                 initial_state: ui_state,
@@ -557,8 +592,66 @@ fn hydrate_ui_state_from_disk(
     if let Some(g) = prefs.get("gpuPref").and_then(|v| v.as_str()) {
         ui_state.gpu_pref = station_ui::state::GpuPrefUi::from_pref_str(g);
     }
+    if let Some(l) = prefs.get("layout").and_then(|v| v.as_str()) {
+        ui_state.layout = match l {
+            "cozy" => station_3d::OfficeLayout::Cozy,
+            "hq" => station_3d::OfficeLayout::Hq,
+            _ => station_3d::OfficeLayout::Pro,
+        };
+    }
+    if let Some(b) = prefs.get("backdrop").and_then(|v| v.as_str()) {
+        ui_state.backdrop = match b {
+            "countryside" => station_3d::BackdropKind::Countryside,
+            "beach" => station_3d::BackdropKind::Beach,
+            _ => station_3d::BackdropKind::City,
+        };
+    }
+    if let Some(look) = prefs.get("chibiLook").and_then(|v| v.as_str()) {
+        ui_state.chibi_look = match look {
+            "toy" => station_3d::ChibiLook::Toy,
+            _ => station_3d::ChibiLook::Pixar,
+        };
+    }
+    if let Some(tm) = prefs.get("timeMode").and_then(|v| v.as_str()) {
+        match tm {
+            "day" => {
+                ui_state.time_mode_override = Some(false);
+                ui_state.night = false;
+            }
+            "night" => {
+                ui_state.time_mode_override = Some(true);
+                ui_state.night = true;
+            }
+            _ => {
+                use chrono::Timelike;
+                ui_state.time_mode_override = None;
+                let h = chrono::Local::now().hour();
+                ui_state.night = !(6..18).contains(&h);
+            }
+        }
+    } else if let Some(n) = prefs.get("night").and_then(|v| v.as_bool()) {
+        ui_state.night = n;
+    }
     if let Some(s) = prefs.get("soundOn").and_then(|v| v.as_bool()) {
         ui_state.sound_on = s;
+    }
+    if let Some(vol) = prefs.get("sfxVolume").and_then(|v| v.as_f64()) {
+        ui_state.sfx_volume = (vol as f32).clamp(0.0, 1.0);
+    }
+    if let Some(v) = prefs.get("holidayDecor").and_then(|v| v.as_bool()) {
+        ui_state.holiday_decor = v;
+    }
+    if let Some(v) = prefs.get("followAction").and_then(|v| v.as_bool()) {
+        ui_state.follow_action = v;
+    }
+    if let Some(v) = prefs.get("zoneChips").and_then(|v| v.as_bool()) {
+        ui_state.show_zone_chips = v;
+    }
+    if let Some(v) = prefs.get("autoCam").and_then(|v| v.as_bool()) {
+        ui_state.auto_cam = v;
+    }
+    if let Some(v) = prefs.get("toolToasts").and_then(|v| v.as_bool()) {
+        ui_state.show_tool_toasts = v;
     }
     if let Some(v) = prefs.get("streamerMode").and_then(|v| v.as_bool()) {
         ui_state.streamer_mode = v;
@@ -1033,6 +1126,16 @@ mod tests {
                 "cacheNudge": true,
                 "farewellDays": 90,
                 "quality": "low",
+                "layout": "hq",
+                "backdrop": "beach",
+                "chibiLook": "toy",
+                "timeMode": "night",
+                "holidayDecor": false,
+                "followAction": true,
+                "zoneChips": false,
+                "autoCam": true,
+                "toolToasts": true,
+                "sfxVolume": 0.35,
                 "loopPolicy": { "on": true, "n": 5, "min": 30 }
             }"#,
         )
@@ -1071,6 +1174,17 @@ mod tests {
         assert!(ui.cache_alert_on);
         assert_eq!(ui.farewell_days, 90);
         assert_eq!(ui.quality_tier, station_3d::QualityTier::Low);
+        assert_eq!(ui.layout, station_3d::OfficeLayout::Hq);
+        assert_eq!(ui.backdrop, station_3d::BackdropKind::Beach);
+        assert_eq!(ui.chibi_look, station_3d::ChibiLook::Toy);
+        assert_eq!(ui.time_mode_override, Some(true));
+        assert!(ui.night);
+        assert!(!ui.holiday_decor);
+        assert!(ui.follow_action);
+        assert!(!ui.show_zone_chips);
+        assert!(ui.auto_cam);
+        assert!(ui.show_tool_toasts);
+        assert!((ui.sfx_volume - 0.35).abs() < 1e-4);
         assert_eq!(ui.loop_max_tries, 5);
         assert_eq!(ui.loop_max_mins, 30);
         assert_eq!(ui.chat_quick_cmds.len(), 1);
