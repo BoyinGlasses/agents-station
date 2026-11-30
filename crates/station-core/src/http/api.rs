@@ -2001,6 +2001,12 @@ pub async fn post_tasks(
     let local = require_auth(&state, peer, via_tunnel, &headers, &q)?;
     require_task_permission(&state, local)?;
     let sid = body.get("sid").and_then(Value::as_str);
+    if let Some(s) = sid
+        && !s.is_empty()
+        && !crate::state::tasks::is_valid_resume_sid(s)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let mut dir = body
         .get("dir")
         .and_then(Value::as_str)
@@ -6950,5 +6956,30 @@ mod tests {
         let body: Value =
             serde_json::from_slice(&to_bytes(r3.into_body(), 16 * 1024).await.unwrap()).unwrap();
         assert_eq!(body["config"], json!({ "on": false, "n": 5, "min": 30 }));
+    }
+
+    #[tokio::test]
+    async fn post_tasks_rejects_flag_like_sid() {
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let app = build_router(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/tasks")
+                    .header("host", "127.0.0.1:4310")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "dir": ".", "text": "hi", "sid": "--settings=evil" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 }

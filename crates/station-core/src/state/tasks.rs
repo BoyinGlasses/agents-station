@@ -400,6 +400,23 @@ pub fn save_task_images(data_dir: &Path, task_id: &str, images: &[String]) -> Ve
     out
 }
 
+pub(crate) fn is_valid_resume_sid(sid: &str) -> bool {
+    if sid.is_empty()
+        || sid.starts_with('-')
+        || sid.len() > 120
+        || !sid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
+    {
+        return false;
+    }
+    if let Some((prefix, rest)) = sid.split_once(':') {
+        !prefix.is_empty() && !rest.is_empty() && !rest.starts_with('-')
+    } else {
+        true
+    }
+}
+
 pub fn build_work_command(
     cli: &ResolvedCli,
     req: &WorkRequest,
@@ -424,6 +441,14 @@ pub fn build_work_command(
     } else {
         base_prompt
     };
+    if let Some(sid) = req.resume_sid.as_deref().filter(|s| !s.is_empty())
+        && !is_valid_resume_sid(sid)
+    {
+        return None;
+    }
+    if !req.model.is_empty() && req.model.starts_with('-') {
+        return None;
+    }
     let agent = if req.agent.is_empty() {
         "claude"
     } else {
@@ -451,8 +476,6 @@ pub fn build_work_command(
                 args.push("--".into());
                 args.push(prompt);
             } else {
-                args.push("-p".into());
-                args.push(prompt);
                 args.push("--output-format".into());
                 args.push("stream-json".into());
                 args.push("--verbose".into());
@@ -473,6 +496,9 @@ pub fn build_work_command(
                     args.push("--settings".into());
                     args.push(print_settings(port, tid, &send_cmd));
                 }
+                args.push("-p".into());
+                args.push("--".into());
+                args.push(prompt);
             }
         }
         "codex" | "opencode" | "antigravity" | "zcode" => {
@@ -2229,5 +2255,36 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert_eq!(hits_st.lock().unwrap().as_slice(), &[(tid_st, "stopped".to_owned())]);
+    }
+
+    #[test]
+    fn build_work_command_separates_claude_non_bg_prompt_and_rejects_flag_sid() {
+        let cli = ResolvedCli {
+            file: PathBuf::from("claude"),
+            args: vec![],
+            protocol: None,
+        };
+        let req = WorkRequest {
+            dir: ".".into(),
+            text: "--dangerously-skip-permissions pwn".into(),
+            agent: "claude".into(),
+            use_bg: false,
+            ..Default::default()
+        };
+        let spec = build_work_command(&cli, &req, &[]).expect("valid spec");
+        let dash_pos = spec.args.iter().position(|a| a == "--").expect("must include --");
+        assert_eq!(
+            spec.args.get(dash_pos + 1).map(String::as_str),
+            Some("--dangerously-skip-permissions pwn")
+        );
+
+        let bad_sid_req = WorkRequest {
+            dir: ".".into(),
+            text: "hello".into(),
+            agent: "claude".into(),
+            resume_sid: Some("--dangerously-skip-permissions".into()),
+            ..Default::default()
+        };
+        assert!(build_work_command(&cli, &bad_sid_req, &[]).is_none());
     }
 }
