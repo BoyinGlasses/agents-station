@@ -205,8 +205,8 @@ fn copy_wide(dst: &mut [u16], src: &str) {
 fn focus_pid_window(target_pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
-        ShowWindow,
+        EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
+        SetForegroundWindow, ShowWindow,
     };
 
     struct FindState {
@@ -235,7 +235,9 @@ fn focus_pid_window(target_pid: u32) -> bool {
     unsafe {
         EnumWindows(Some(enum_cb), (&mut state as *mut FindState) as LPARAM);
         if !state.hwnd.is_null() {
-            ShowWindow(state.hwnd, SW_RESTORE);
+            if IsIconic(state.hwnd) != 0 {
+                ShowWindow(state.hwnd, SW_RESTORE);
+            }
             SetForegroundWindow(state.hwnd);
             return true;
         }
