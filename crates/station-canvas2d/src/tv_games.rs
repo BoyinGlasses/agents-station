@@ -2905,7 +2905,7 @@ impl TvGamesSim {
             football: FootballState::new(seed.wrapping_add(1)),
             racing: RacingState::new(seed.wrapping_add(2)),
             fighting: FightingState::new(seed.wrapping_add(3)),
-            title_sky: build_skyline(13, 300, 10, 26),
+            title_sky: build_skyline(13, TV_W as i32 + 36, 14, 38),
         };
         sim.render();
         sim
@@ -3025,81 +3025,93 @@ impl TvGamesSim {
 }
 
 fn draw_title(fb: &mut PixBuf<'_>, t: f32, sky: &[Building]) {
+    let w = TV_W as i32;
+    let h = TV_H as i32;
+    let cx = w / 2;
+    let cxf = cx as f32;
+    let hor = 112;
     let idx = ((t / 5.0).floor() as usize) % 3;
     match idx {
         0 => {
-            fb.fill_vgrad(0, TV_H as i32, [15, 59, 34], [34, 96, 48], [47, 122, 58], 0.5);
+            fb.fill_vgrad(0, h, [15, 59, 34], [34, 96, 48], [47, 122, 58], 0.5);
             for i in 0..8 {
                 let col = if i % 2 == 1 { [61, 151, 70] } else { [70, 166, 80] };
-                fb.fill_rect(0, 80 + i * 8, TV_W as i32, 8, col);
+                fb.fill_rect(0, hor + i * 13, w, 13, col);
             }
-            fb.fill_rect(0, 80, TV_W as i32, 1, [232, 242, 228]);
-            let bx = (128.0 + (t * 0.9).sin() * 84.0).round() as i32;
-            let bz = ((t * 3.2).sin().abs() * 30.0).round() as i32;
-            fb.fill_rect_alpha(bx - 4, 114, 9, 2, [0, 0, 0], 0.3);
-            fb.fill_circle(bx, 108 - bz, 5, [255, 255, 255]);
-            fb.fill_rect(bx - 1, 106 - bz, 3, 3, [26, 26, 26]);
-            fb.draw_banner("GOAL STARS", 28, [255, 255, 255], 3);
+            fb.fill_rect(0, hor, w, 1, [232, 242, 228]);
+            let bx = (cxf + (t * 0.9).sin() * 126.0).round() as i32;
+            let bz = ((t * 3.2).sin().abs() * 44.0).round() as i32;
+            fb.fill_rect_alpha(bx - 5, 174, 11, 3, [0, 0, 0], 0.3);
+            fb.fill_circle(bx, 166 - bz, 7, [255, 255, 255]);
+            fb.fill_rect(bx - 2, 164 - bz, 4, 4, [26, 26, 26]);
+            fb.draw_banner("GOAL STARS", 38, [255, 255, 255], 4);
         }
         1 => {
-            fb.fill_vgrad(0, 80, [43, 34, 87], [210, 102, 94], [245, 181, 108], 0.65);
+            fb.fill_vgrad(0, hor, [43, 34, 87], [210, 102, 94], [245, 181, 108], 0.65);
             for b in sky {
-                if b.x < TV_W as i32 + 20 {
-                    fb.fill_rect(b.x, 81 - b.h, b.w, b.h, [58, 43, 87]);
+                if b.x < w + 20 {
+                    fb.fill_rect(b.x, hor + 1 - b.h, b.w, b.h, [58, 43, 87]);
                 }
             }
-            fb.fill_rect(0, 80, TV_W as i32, 64, [84, 142, 64]);
-            fb.fill_trapezoid(0.0, TV_W as f32, TV_H as i32, 112.0, 144.0, 80, [108, 107, 114]);
+            fb.fill_rect(0, hor, w, h - hor, [84, 142, 64]);
+            fb.fill_trapezoid(0.0, TV_W as f32, h, cxf - 24.0, cxf + 24.0, hor, [108, 107, 114]);
             for i in 0..7 {
                 let p = ((i as f32 + t * 2.2) % 7.0) / 7.0;
-                let lw = 1.0 + p * 3.5;
-                fb.fill_rect_f(128.0 - lw * 0.5, 80.0 + p * p * 64.0, lw, 1.5 + p * 5.0, [237, 231, 218]);
+                let lw = 1.5 + p * 5.0;
+                fb.fill_rect_f(
+                    cxf - lw * 0.5,
+                    hor as f32 + p * p * (h - hor) as f32,
+                    lw,
+                    2.0 + p * 7.0,
+                    [237, 231, 218],
+                );
             }
             draw_car_back(
                 fb,
-                128.0 + (t * 1.5).sin() * 14.0,
-                126.0,
-                46.0 / 620.0,
+                cxf + (t * 1.5).sin() * 20.0,
+                182.0,
+                56.0 / 620.0,
                 TEAM_KIT[0],
                 ((t * 2.0) as i32 & 1) == 0,
                 t,
                 0.0,
             );
-            fb.draw_banner("SAIGON RUSH", 28, [255, 255, 255], 3);
+            fb.draw_banner("SAIGON RUSH", 38, [255, 255, 255], 4);
         }
         _ => {
-            fb.fill_vgrad(0, TV_H as i32, [35, 25, 66], [160, 82, 92], [224, 122, 95], 0.55);
+            let roof_y = 172;
+            fb.fill_vgrad(0, h, [35, 25, 66], [160, 82, 92], [224, 122, 95], 0.55);
             for b in sky {
-                if b.x < TV_W as i32 + 20 {
-                    fb.fill_rect(b.x + 12, 118 - b.h, b.w, b.h, [42, 30, 63]);
+                if b.x < w + 20 {
+                    fb.fill_rect(b.x + 12, roof_y - b.h, b.w, b.h, [42, 30, 63]);
                 }
             }
-            fb.fill_rect(0, 118, TV_W as i32, 26, [94, 88, 100]);
+            fb.fill_rect(0, roof_y, w, h - roof_y, [94, 88, 100]);
             for s in [-1_i32, 1] {
-                let x = 128 + s * 30;
+                let x = cx + s * 44;
                 let bob = (t * 6.0 + s as f32).sin().round() as i32;
-                fb.fill_rect(x - 5, 96 + bob, 10, 12, [21, 16, 30]);
-                fb.fill_circle(x, 89 + bob, 6, [21, 16, 30]);
-                fb.fill_rect(x - 5, 108, 4, 10, [21, 16, 30]);
-                fb.fill_rect(x + 1, 108, 4, 10, [21, 16, 30]);
+                fb.fill_rect(x - 7, 142 + bob, 14, 16, [21, 16, 30]);
+                fb.fill_circle(x, 132 + bob, 8, [21, 16, 30]);
+                fb.fill_rect(x - 7, 158, 5, 14, [21, 16, 30]);
+                fb.fill_rect(x + 2, 158, 5, 14, [21, 16, 30]);
             }
-            fb.draw_text("VS", 128, 92, [247, 211, 84], 2, Align::Center, Some([0, 0, 0]));
-            fb.draw_banner("ROOFTOP FIGHT", 28, [255, 255, 255], 2);
+            fb.draw_text("VS", cx, 134, [247, 211, 84], 3, Align::Center, Some([0, 0, 0]));
+            fb.draw_banner("ROOFTOP FIGHT", 38, [255, 255, 255], 3);
         }
     }
     if ((t * 1.6) as i32 & 1) == 0 {
-        fb.draw_text("PRESS START", 128, 56, [247, 211, 84], 1, Align::Center, Some([0, 0, 0]));
+        fb.draw_text("PRESS START", cx, 82, [247, 211, 84], 2, Align::Center, Some([0, 0, 0]));
     }
-    fb.fill_rect_alpha(0, 0, TV_W as i32, 9, [0, 0, 0], 0.4);
-    fb.draw_text("MY OFFICE ARCADE", 4, 2, [255, 255, 255], 1, Align::Left, None);
+    fb.fill_rect_alpha(0, 0, w, 12, [0, 0, 0], 0.4);
+    fb.draw_text("MY OFFICE ARCADE", 6, 3, [255, 255, 255], 1, Align::Left, None);
     let tabs = [("GOAL", [70, 166, 80]), ("RUSH", [210, 102, 94]), ("FIGHT", [107, 79, 160])];
     for (i, (lbl, col)) in tabs.iter().enumerate() {
         let sel = i == idx;
-        let x = 128 - 46 + (i as i32) * 32;
-        let y = if sel { 130 } else { 132 };
-        fb.fill_rect(x - 1, y - 1, 30, 11, if sel { [255, 255, 255] } else { [20, 20, 28] });
-        fb.fill_rect(x, y, 28, 9, *col);
-        fb.draw_text(lbl, x + 14, y + 2, [255, 255, 255], 1, Align::Center, None);
+        let x = cx - 64 + (i as i32) * 44;
+        let y = if sel { h - 22 } else { h - 19 };
+        fb.fill_rect(x - 1, y - 1, 40, 14, if sel { [255, 255, 255] } else { [20, 20, 28] });
+        fb.fill_rect(x, y, 38, 12, *col);
+        fb.draw_text(lbl, x + 19, y + 3, [255, 255, 255], 1, Align::Center, None);
     }
 }
 
@@ -3341,5 +3353,35 @@ mod tests {
         f.step_fixed(0.05, None, None);
         assert_eq!(f.f[0].wins, 1, "timeout must award round to higher-HP fighter");
         assert_eq!(f.f[1].wins, 0);
+    }
+
+    #[test]
+    fn tv_title_fills_full_384x216_canvas() {
+        let px_at = |rgba: &[u8], x: usize, y: usize| -> [u8; 3] {
+            let i = (y * TV_W + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2]]
+        };
+        let mut sim = TvGamesSim::new(TvGameKind::Title, 7);
+        // Step through all 3 title attract scenes (5.0s each; step() clamps dt to 0.1s)
+        for scene in 0..3 {
+            let rgba = sim.rgba();
+            for &(x, y) in &[(300, 180), (360, 180), (24, 180)] {
+                assert_ne!(
+                    px_at(rgba, x, y),
+                    [0, 0, 0],
+                    "title attract scene {scene} left uncovered black pixel at ({x}, {y})"
+                );
+            }
+            for _ in 0..51 {
+                sim.step(0.1);
+            }
+        }
+        // Football title pitch stripes should cover lower half y >= 112 with flat banded greens
+        let sim0 = TvGamesSim::new(TvGameKind::Title, 7);
+        let c180 = px_at(sim0.rgba(), 300, 180);
+        assert!(
+            c180 == [61, 151, 70] || c180 == [70, 166, 80],
+            "expected football pitch stripe color at (300, 180), got {c180:?}"
+        );
     }
 }
