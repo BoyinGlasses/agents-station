@@ -1116,17 +1116,25 @@ pub fn spawn_workflow_life_with_chibi(
                     ..default()
                 },
             );
-            let fig_entity = commands
+            let mut fig_entity = Entity::PLACEHOLDER;
+            let slot_root = commands
                 .spawn((
                     WorldEntity,
-                    Mesh3d(pal.trophy_meshes[slot % 5].clone()),
-                    MeshMaterial3d(tm.clone()),
-                    Transform::from_xyz(sx - 0.7 + slot as f32 * 0.34, 2.31, sz)
-                        .with_scale(Vec3::splat(1.45)),
+                    Transform::from_xyz(sx - 0.7 + slot as f32 * 0.34, 2.31, sz),
                     Visibility::Hidden,
                 ))
+                .with_children(|p| {
+                    fig_entity = p
+                        .spawn((
+                            WorldEntity,
+                            Mesh3d(pal.trophy_meshes[slot % 5].clone()),
+                            MeshMaterial3d(tm.clone()),
+                            Transform::from_scale(Vec3::splat(1.45)),
+                        ))
+                        .id();
+                })
                 .id();
-            commands.entity(fig_entity).insert(TrophyCabinetSlot {
+            commands.entity(slot_root).insert(TrophyCabinetSlot {
                 index: slot,
                 figurine: fig_entity,
                 mat: tm,
@@ -1209,10 +1217,6 @@ pub fn sync_photostrips_from_shots_dir(
         }
     }
 
-    if loaded == 0 {
-        return 0;
-    }
-
     for (slot, mut vis) in slots.iter_mut() {
         if let Some(tex) = state.slot_images.get(slot.index).and_then(|h| h.as_ref()) {
             if let Some(mat) = materials.get_mut(&slot.mat) {
@@ -1223,6 +1227,9 @@ pub fn sync_photostrips_from_shots_dir(
             }
             *vis = Visibility::Visible;
         } else {
+            if let Some(mat) = materials.get_mut(&slot.mat) {
+                mat.base_color_texture = None;
+            }
             *vis = Visibility::Hidden;
         }
     }
@@ -2076,5 +2083,135 @@ mod tests {
             .single(app.world())
             .unwrap();
         assert_ne!(scr.last_hash, 0, "TestsBoard must redraw for seated idle sessions");
+    }
+
+    #[test]
+    fn cozy_trophy_unlock_updates_figurine_mesh() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .insert_resource(SharedFontEngine::new(std::path::PathBuf::new()))
+            .insert_resource(TrophiesShelfState::default())
+            .add_systems(Update, update_workflow_life_system);
+
+        {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            let pal = WorldPalette::new(&mut meshes);
+            app.world_mut().insert_resource(pal);
+        }
+        let spec = crate::layout::LayoutSpec::for_layout(crate::layout::OfficeLayout::Cozy);
+        app.world_mut().resource_scope(|world, mut pal: Mut<WorldPalette>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut sf: Mut<SharedFontEngine>| {
+                        let mut cmds = world.commands();
+                        spawn_workflow_life(
+                            &mut cmds,
+                            &mut pal,
+                            &mut mats,
+                            &mut imgs,
+                            sf.get_or_init(),
+                            &spec,
+                        );
+                    });
+                });
+            });
+        });
+
+        app.update();
+        {
+            let mut tr = app.world_mut().resource_mut::<TrophiesShelfState>();
+            tr.entries.push(TrophyEntry {
+                kind: "rocket",
+                tier: 3,
+            });
+            tr.dirty = true;
+        }
+        app.update();
+
+        let rocket_mesh = app
+            .world()
+            .resource::<WorldPalette>()
+            .trophy_meshes[TrophyShape::Rocket as usize]
+            .clone();
+        let slot0 = app
+            .world_mut()
+            .query::<&TrophyCabinetSlot>()
+            .iter(app.world())
+            .find(|s| s.index == 0)
+            .expect("cozy slot 0 must exist")
+            .clone();
+        let fig_mesh = app
+            .world()
+            .entity(slot0.figurine)
+            .get::<Mesh3d>()
+            .expect("cozy figurine must hold Mesh3d");
+        assert_eq!(
+            fig_mesh.0, rocket_mesh,
+            "cozy trophy unlock must mutate figurine Mesh3d via q_fig_mesh"
+        );
+    }
+
+    #[test]
+    fn sync_photostrips_clears_slots_when_directory_empties() {
+        use bevy::ecs::system::SystemState;
+
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut fonts = FontEngine::from_assets_dir(&assets_dir);
+        let tmp = tempfile::tempdir().unwrap();
+        let shots_dir = tmp.path().join("shots");
+        std::fs::create_dir_all(&shots_dir).unwrap();
+        image::RgbaImage::from_pixel(160, 240, image::Rgba([200, 90, 90, 255]))
+            .save(shots_dir.join("shot-00.png"))
+            .unwrap();
+
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(PhotostripsState::default());
+
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    let mut pal = WorldPalette::new(&mut meshes);
+                    let mut cmds = world.commands();
+                    spawn_workflow_life(&mut cmds, &mut pal, &mut mats, &mut imgs, &mut fonts, &spec);
+                    world.insert_resource(pal);
+                });
+            });
+        });
+        world.flush();
+
+        let mut ss: SystemState<(
+            ResMut<PhotostripsState>,
+            ResMut<WorldPalette>,
+            ResMut<Assets<Image>>,
+            ResMut<Assets<StandardMaterial>>,
+            Query<(&PhotostripSlot, &mut Visibility)>,
+        )> = SystemState::new(&mut world);
+        {
+            let (mut st, mut pal, mut imgs, mut mats, mut q) = ss.get_mut(&mut world);
+            assert_eq!(sync_photostrips_from_shots_dir(&shots_dir, &mut st, &mut pal, &mut imgs, &mut mats, &mut q), 1);
+        }
+        std::fs::remove_file(shots_dir.join("shot-00.png")).unwrap();
+        {
+            let (mut st, mut pal, mut imgs, mut mats, mut q) = ss.get_mut(&mut world);
+            assert_eq!(sync_photostrips_from_shots_dir(&shots_dir, &mut st, &mut pal, &mut imgs, &mut mats, &mut q), 0);
+        }
+        let states: Vec<_> = world
+            .query::<(&PhotostripSlot, &Visibility)>()
+            .iter(&world)
+            .map(|(slot, vis)| (slot.index, slot.mat.clone(), *vis))
+            .collect();
+        let mats = world.resource::<Assets<StandardMaterial>>();
+        for (idx, mat, vis) in states {
+            assert_eq!(vis, Visibility::Hidden, "slot {idx} must hide when shots_dir becomes empty");
+            let m = mats.get(&mat).unwrap();
+            assert!(m.base_color_texture.is_none(), "slot {idx} must clear base_color_texture when empty");
+        }
     }
 }

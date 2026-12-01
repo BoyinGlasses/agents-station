@@ -769,7 +769,7 @@ pub fn animate_street_scenes_a_system(
         .is_some_and(|e| e.battery_present && e.battery_pct < 20);
 
     let mut play_pock = false;
-    if pickle_active {
+    if pickle_active && !p.tf_set.p0().is_empty() {
         let u = (t * 0.95).sin();
         let sign = if u >= 0.0 { 1 } else { -1 };
         if *prev_pock_sign != 0 && sign != *prev_pock_sign {
@@ -825,8 +825,9 @@ pub fn animate_street_scenes_a_system(
             Visibility::Hidden
         };
     }
+    let atm_present = !p.vis_set.p1().is_empty();
     let atm_bucket = (t / 12.0).floor() as u32;
-    let play_beep = is_payday && !raining && atm_bucket != *last_atm_bucket;
+    let play_beep = atm_present && is_payday && !raining && atm_bucket != *last_atm_bucket;
     if play_beep {
         *last_atm_bucket = atm_bucket;
     }

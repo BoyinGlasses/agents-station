@@ -1469,14 +1469,15 @@ pub fn animate_street_scenes_b_system(
         };
     }
 
-    let csgt_active = VignetteSchedule::is_active_with_weather(
-        VignetteKind::CsgtCheckpoint,
-        hour,
-        weekday,
-        is_lunar,
-        &city,
-        raining,
-    );
+    let csgt_active = !p.tf_set_a.p5().is_empty()
+        && VignetteSchedule::is_active_with_weather(
+            VignetteKind::CsgtCheckpoint,
+            hour,
+            weekday,
+            is_lunar,
+            &city,
+            raining,
+        );
     if csgt.step_with_shift(dt, csgt_active) {
         if let Some(sfx) = p.sfx.as_deref_mut() {
             sfx.play_sfx(SfxKind::Whistle);

@@ -1547,7 +1547,13 @@ pub fn first_person_update_system(
     let lift_serviced = ctx
         .lift_service
         .as_deref()
-        .is_some_and(|ls| ls.phase != crate::life_systems::LiftServicePhase::Idle);
+        .is_some_and(|ls| {
+            matches!(
+                ls.phase,
+                crate::life_systems::LiftServicePhase::Work
+                    | crate::life_systems::LiftServicePhase::Wrap
+            )
+        });
 
     // If city backdrop is unloaded while walking on street, snap cleanly back inside the office
     if fp.on_street && !city_active {
@@ -1716,13 +1722,11 @@ pub fn first_person_update_system(
                         vars: Vec::new(),
                     });
                 } else {
-                    if keys.just_pressed(KeyCode::ArrowLeft) {
+                    if keys.just_pressed(KeyCode::BracketLeft) {
                         *game_index = (*game_index + 2) % 3;
                         fp.pending_tv_game_index = Some(*game_index);
                         fp.pending_sfx.push(crate::audio::SfxKind::Click);
-                    } else if keys.just_pressed(KeyCode::ArrowRight)
-                        || keys.just_pressed(KeyCode::Space)
-                    {
+                    } else if keys.just_pressed(KeyCode::BracketRight) {
                         *game_index = (*game_index + 1) % 3;
                         fp.pending_tv_game_index = Some(*game_index);
                         fp.pending_sfx.push(crate::audio::SfxKind::Beep);
@@ -2590,6 +2594,21 @@ mod tests {
             FirstPersonActivity::PlayingTvGames { game_index: 0, .. }
         ));
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ArrowRight);
+        app.update();
+        let stayed_football = app
+            .world_mut()
+            .query::<&GameTv>()
+            .single(app.world())
+            .unwrap()
+            .sim
+            .kind();
+        assert_eq!(
+            stayed_football,
+            station_canvas2d::TvGameKind::Football,
+            "ArrowRight must steer only and not switch TV games"
+        );
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ArrowRight);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::BracketRight);
         app.update();
         let kind_after = app
             .world_mut()
