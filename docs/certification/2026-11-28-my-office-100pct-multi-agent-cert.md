@@ -95,3 +95,20 @@ Waves 1–3 (**Tasks 1–19** + post-review fixes, commit range `0be5dae..9184e5
 | 6 | `station-app` (bin) | `cargo test -j 1 -p station-app --bin agents-station -- --test-threads=1` | **87 / 87 PASS** |
 | 7 | `station-app` (integration) | `cargo test -j 1 -p station-app --test capture_smoke -- --test-threads=1` | **2 / 2 PASS** (`capture_scene_smoke` + `587/587` ledger gate) |
 | **Total** | **All 6 crates** | Sequential single-crate gates (`0` failed, `0` ignored) | **700 / 700 unit + 2 / 2 smoke PASS** |
+
+---
+
+## 7. Final Pre-Audit Closure Gate (2026-12-01)
+
+Final pre-audit closure plan (**Tasks 1–8**, 14 re-review findings closed across commits `68ca47b..3ea3bb4`, on top of plan `99e848d`, range `e6e887a..3ea3bb4`) implemented via strict TDD and verified across all 6 workspace crates + `capture_smoke` (`-j 1`, `--test-threads=1`, `FreeSwap_MB = 20,113–20,199 MB`):
+
+| # | Crate | Command | Result |
+|---|---|---|---|
+| 1 | `station-core` | `cargo test -j 1 -p station-core --lib -- --test-threads=1` | **291 / 291 PASS** |
+| 2 | `station-launcher` | `cargo test -j 1 -p station-launcher --lib -- --test-threads=1` | **15 / 15 PASS** |
+| 3 | `station-canvas2d` | `cargo test -j 1 -p station-canvas2d --lib -- --test-threads=1` | **28 / 28 PASS** |
+| 4 | `station-3d` | `cargo check -j 1 -p station-3d --lib` + `cargo rustc -j 1 -p station-3d --lib --profile test -- -C codegen-units=64` + `station_3d-d37c27f08a91eb60.exe --test-threads=1` | **191 / 191 PASS** |
+| 5 | `station-ui` | `cargo test -j 1 -p station-ui --lib -- --test-threads=1` | **103 / 103 PASS** |
+| 6 | `station-app` (bin) | `cargo test -j 1 -p station-app --bin agents-station -- --test-threads=1` | **91 / 91 PASS** |
+| 7 | `station-app` (integration) | `cargo test -j 1 -p station-app --test capture_smoke -- --test-threads=1` | **2 / 2 PASS** (`capture_scene_smoke` + `587/587` ledger gate) |
+| **Total** | **All 6 crates** | Sequential single-crate gates (`0` failed, `0` ignored) | **719 / 719 unit + 2 / 2 smoke PASS** |
