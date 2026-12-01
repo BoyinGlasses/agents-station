@@ -1044,6 +1044,8 @@ mod tests {
         for route in ["permission", "denied"] {
             for (agent, tool, input, expected) in [
                 ("codex", "exec_command", json!({ "command": null, "cmd": ["rm", "-rf", "./cache"] }), "rmRf"),
+                ("codex", "shell_command", json!({ "command": null, "CommandLine": "rm -rf ./cache" }), "rmRf"),
+                ("codex", "apply_patch", json!({ "filePath": null, "TargetFile": "/app/.env" }), "sensitiveFile"),
                 ("antigravity", "write_to_file", json!({ "AbsolutePath": null, "TargetFile": ".env" }), "sensitiveFile"),
                 ("claude", "Write", json!({ "command": null, "file_path": null, "path": ".env" }), "sensitiveFile"),
                 ("claude", "Write", json!({ "command": "echo safe", "file_path": ".env" }), "sensitiveFile"),
