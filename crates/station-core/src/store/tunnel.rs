@@ -465,7 +465,12 @@ impl TunnelManager {
                     guard.url = None;
                     guard.host = None;
                     guard.port = None;
-                    guard.error = Some(format!("failed to spawn cloudflared: {err}"));
+                    let msg = if err.kind() == std::io::ErrorKind::NotFound {
+                        "cloudflared not found — install with 'winget install Cloudflare.cloudflared' or place cloudflared.exe in data/bin/".to_owned()
+                    } else {
+                        format!("failed to spawn cloudflared: {err}")
+                    };
+                    guard.error = Some(msg);
                 }
                 return guard.snapshot();
             }
@@ -553,16 +558,12 @@ impl TunnelManager {
                 if revoked {
                     let restart_delay = if auto_restart_on_revoke {
                         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-                        if should_reset_revoke_counter(registered_at, std::time::Instant::now()) {
-                            guard.revoke_restarts = 0;
-                        }
-                        if guard.generation == my_gen && guard.revoke_restarts < 3 {
-                            let delay = std::time::Duration::from_secs(2u64 << guard.revoke_restarts);
-                            guard.revoke_restarts += 1;
-                            Some(delay)
-                        } else {
-                            None
-                        }
+                        apply_revoke_backoff(
+                            &mut guard,
+                            my_gen,
+                            registered_at,
+                            std::time::Instant::now(),
+                        )
                     } else {
                         None
                     };
@@ -661,6 +662,27 @@ fn should_reset_revoke_counter(
 ) -> bool {
     registered_at
         .is_some_and(|t| now.saturating_duration_since(t) >= std::time::Duration::from_secs(60))
+}
+
+fn apply_revoke_backoff(
+    guard: &mut TunnelInner,
+    my_gen: u64,
+    registered_at: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> Option<std::time::Duration> {
+    if guard.generation != my_gen {
+        return None;
+    }
+    if should_reset_revoke_counter(registered_at, now) {
+        guard.revoke_restarts = 0;
+    }
+    if guard.revoke_restarts < 3 {
+        let delay = std::time::Duration::from_secs(2u64 << guard.revoke_restarts);
+        guard.revoke_restarts += 1;
+        Some(delay)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -1108,5 +1130,45 @@ mod tests {
         let fresh = now - std::time::Duration::from_secs(10);
         assert!(!should_reset_revoke_counter(Some(fresh), now));
         assert!(!should_reset_revoke_counter(None, now));
+    }
+
+    #[tokio::test]
+    async fn cloudflared_not_found_returns_actionable_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let missing = (
+            dir.path().join("definitely-missing-cloudflared-bin"),
+            Vec::new(),
+        );
+        let snap = state
+            .tunnel
+            .start_with_command(Arc::clone(&state), Some(missing))
+            .await;
+        assert_eq!(snap.state, "error");
+        let err = snap.error.expect("must report error");
+        assert!(
+            err.contains("winget install Cloudflare.cloudflared") && err.contains("data/bin/"),
+            "expected actionable install hint, got: {err}"
+        );
+    }
+
+    #[test]
+    fn stale_generation_does_not_reset_revoke_counter() {
+        let mut guard = TunnelInner::new();
+        guard.generation = 7;
+        guard.revoke_restarts = 2;
+        let now = std::time::Instant::now();
+        let old_reg = now - std::time::Duration::from_secs(120);
+
+        let delay = apply_revoke_backoff(&mut guard, 6, Some(old_reg), now);
+        assert!(delay.is_none());
+        assert_eq!(
+            guard.revoke_restarts, 2,
+            "stale generation must not reset active generation's revoke_restarts counter"
+        );
+
+        let active_delay = apply_revoke_backoff(&mut guard, 7, Some(old_reg), now);
+        assert_eq!(active_delay, Some(Duration::from_secs(2)));
+        assert_eq!(guard.revoke_restarts, 1);
     }
 }

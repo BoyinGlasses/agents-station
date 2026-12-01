@@ -2345,6 +2345,15 @@ pub async fn post_ci(
     let local = require_auth(&state, peer, via_tunnel, &headers, &q)?;
     require_task_permission(&state, local)?;
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
+    if body.get("op").and_then(Value::as_str) == Some("dismiss") {
+        let mut office = state.office.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(updated) = office.chat.set_ci(id, json!({ "state": "over" })).cloned() else {
+            return Ok((StatusCode::NOT_FOUND, Json(json!({ "ok": false, "code": "gone" }))));
+        };
+        let _ = office.save_chat();
+        office.broadcast(json!({ "k": "chat", "op": "ci", "id": id, "m": updated }));
+        return Ok((StatusCode::OK, Json(json!({ "ok": true, "dismissed": true }))));
+    }
     let ci_data = {
         let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
         office
@@ -7656,5 +7665,67 @@ mod tests {
             app.oneshot(tunnel_mutate).await.unwrap().status(),
             StatusCode::FORBIDDEN
         );
+    }
+
+    #[tokio::test]
+    async fn post_ci_dismiss_marks_over_persists_and_broadcasts() {
+        use axum::body::to_bytes;
+        use serde_json::{Value, json};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let card_id = {
+            let mut office = state.office.lock().unwrap();
+            let card = office.chat.ci_card(
+                "claude",
+                "proj",
+                json!({ "state": "red", "wf": "CI", "branch": "main", "url": "https://ci.example/1" }),
+                1_000,
+            );
+            let _ = office.save_chat();
+            card.id
+        };
+        let mut rx = state.office.lock().unwrap().subscribe();
+        let app = build_router(state.clone());
+
+        // Missing card -> 404
+        let missing_req = Request::builder()
+            .method("POST")
+            .uri("/api/ci")
+            .header("host", "127.0.0.1:4310")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "id": "missing-ci", "op": "dismiss" }).to_string()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(missing_req).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+
+        // Existing card -> 200 { ok: true, dismissed: true }, state becomes "over", persisted & broadcast
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/ci")
+            .header("host", "127.0.0.1:4310")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "id": card_id, "op": "dismiss" }).to_string()))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 16 * 1024).await.unwrap()).unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["dismissed"], true);
+
+        {
+            let office = state.office.lock().unwrap();
+            let msg = office.chat.by_id(&card_id).expect("ci card remains");
+            assert_eq!(msg.ci.as_ref().unwrap()["state"], "over");
+        }
+        let disk = std::fs::read_to_string(dir.path().join("chat.json")).unwrap();
+        assert!(disk.contains("\"over\""), "dismissed state must persist to chat.json");
+
+        let ev = rx.try_recv().expect("dismiss must broadcast chat update");
+        assert_eq!(ev["k"], "chat");
+        assert_eq!(ev["id"], card_id);
     }
 }

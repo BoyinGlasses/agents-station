@@ -424,11 +424,12 @@ impl ClaudeAccounts {
             };
             // Preserve current seat credentials back to the outgoing slot before swapping.
             let prev = self.data.active.clone();
-            let _ = self.copy_seat_to_snapshot(&prev);
-
-            if write_bytes_atomic(&self.main_dir.join(CREDENTIALS_FILE), &bytes).is_err() {
+            if !self.live_cred_paths_newest_first(&prev).is_empty()
+                && !self.copy_seat_to_snapshot(&prev)
+            {
                 return json!({ "ok": false, "code": "seatFailed" });
             }
+
             if !target.is_empty() {
                 let target_dir = self.dir_for(&target);
                 if std::fs::create_dir_all(&target_dir).is_err()
@@ -436,6 +437,9 @@ impl ClaudeAccounts {
                 {
                     return json!({ "ok": false, "code": "seatFailed" });
                 }
+            }
+            if write_bytes_atomic(&self.main_dir.join(CREDENTIALS_FILE), &bytes).is_err() {
+                return json!({ "ok": false, "code": "seatFailed" });
             }
         } else if !target.is_empty() {
             let target_dir = self.dir_for(&target);
@@ -1494,5 +1498,67 @@ exit 1\n",
             snap.contains("tok-work-b"),
             "switching away from secondary seat must snapshot refreshed dir_for token, got: {snap}"
         );
+    }
+
+    #[test]
+    fn switch_writes_target_dir_before_main_dir_and_aborts_when_live_backup_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let main_dir = dir.path().join(".claude");
+        std::fs::create_dir_all(&main_dir).unwrap();
+        std::fs::write(
+            main_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"tok-main"}}"#,
+        )
+        .unwrap();
+
+        let mut mgr = ClaudeAccounts::load(&data_dir, &main_dir);
+        assert_eq!(mgr.mutate("save", &json!({ "name": "" }))["ok"], true);
+        assert_eq!(mgr.mutate("prepare", &json!({ "name": "work" }))["ok"], true);
+        std::fs::write(
+            main_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"tok-work"}}"#,
+        )
+        .unwrap();
+        assert_eq!(mgr.mutate("save", &json!({ "name": "work" }))["ok"], true);
+        assert_eq!(mgr.mutate("switch", &json!({ "name": "" }))["ok"], true);
+
+        // 1. Block target_dir/.credentials.json write by replacing it with a non-empty directory.
+        let work_cred = mgr.dir_for("work").join(CREDENTIALS_FILE);
+        let _ = std::fs::remove_file(&work_cred);
+        std::fs::create_dir_all(work_cred.join("nested")).unwrap();
+
+        let res = mgr.mutate("switch", &json!({ "name": "work" }));
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["code"], "seatFailed");
+        assert_eq!(mgr.view()["active"], "");
+        let main_after = std::fs::read_to_string(main_dir.join(CREDENTIALS_FILE)).unwrap();
+        assert!(
+            main_after.contains("tok-main"),
+            "failed target_dir write must NOT overwrite main_dir credentials, got: {main_after}"
+        );
+
+        // Restore work_cred cleanly.
+        std::fs::remove_dir_all(&work_cred).unwrap();
+
+        // 2. If live prev credentials exist and backup fails, return seatFailed without overwriting.
+        let main_snap = mgr.snapshot_cred_path("");
+        std::fs::remove_file(&main_snap).unwrap();
+        std::fs::create_dir_all(main_snap.join("blocker")).unwrap();
+        let res2 = mgr.mutate("switch", &json!({ "name": "work" }));
+        assert_eq!(res2["ok"], false);
+        assert_eq!(res2["code"], "seatFailed");
+        assert!(!work_cred.is_file(), "target_dir must not be written when live backup fails");
+        assert!(
+            std::fs::read_to_string(main_dir.join(CREDENTIALS_FILE))
+                .unwrap()
+                .contains("tok-main")
+        );
+
+        // 3. When prev has NO live credentials file, switch still succeeds.
+        std::fs::remove_file(main_dir.join(CREDENTIALS_FILE)).unwrap();
+        let res3 = mgr.mutate("switch", &json!({ "name": "work" }));
+        assert_eq!(res3["ok"], true);
+        assert_eq!(res3["active"], "work");
     }
 }

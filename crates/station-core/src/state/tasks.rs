@@ -1679,18 +1679,20 @@ async fn request_while_draining_events(
 ) -> anyhow::Result<Value> {
     let req_fut = rpc.request(method, params, Some(timeout));
     tokio::pin!(req_fut);
-    loop {
+    let res = loop {
         tokio::select! {
             biased;
-            res = &mut req_fut => return res,
+            res = &mut req_fut => break res,
             ev = events_rx.recv() => {
                 if ev.is_none() {
-                    return req_fut.await;
+                    break req_fut.await;
                 }
                 // Discard historical replay notifications emitted during session/load or thread/resume.
             }
         }
-    }
+    };
+    while events_rx.try_recv().is_ok() {}
+    res
 }
 
 /// Runs an interactive Codex (`app-server`) or ACP (`agy --acp`, `opencode acp`) turn
@@ -1739,10 +1741,7 @@ where
                 )
                 .await
                 {
-                    Ok(v) => {
-                        while events_rx.try_recv().is_ok() {}
-                        v
-                    }
+                    Ok(v) => v,
                     Err(_) => {
                         rpc.request(
                             "thread/start",
@@ -1804,10 +1803,7 @@ where
                 )
                 .await
                 {
-                    Ok(v) => {
-                        while events_rx.try_recv().is_ok() {}
-                        v
-                    }
+                    Ok(v) => v,
                     Err(_) => {
                         rpc.request(
                             "session/new",
