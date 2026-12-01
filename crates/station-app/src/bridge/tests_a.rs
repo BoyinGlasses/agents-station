@@ -2200,7 +2200,14 @@ pub(super) fn attached_http_refresh_telemetry_immediately_fetches_live_and_telem
         .build()
         .unwrap();
     let tmp_srv = tempfile::tempdir().unwrap();
-    let srv_state = Arc::new(AppState::new(tmp_srv.path().to_path_buf(), None).unwrap());
+    let srv_state = Arc::new(
+        AppState::new_with_claude_dir(
+            tmp_srv.path().to_path_buf(),
+            tmp_srv.path().join("claude"),
+            None,
+        )
+        .unwrap(),
+    );
     let srv_ref = srv_state.clone();
     let handle = rt
         .block_on(start_http_server(srv_state, "127.0.0.1", 0))
