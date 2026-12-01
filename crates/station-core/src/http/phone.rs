@@ -87,44 +87,53 @@ pub async fn get_panel_html(
     ) {
         return Redirect::to("/pin").into_response();
     }
+    if let Some(response) = qr_login_redirect(&state, via_tunnel, &q, "/panel") {
+        return response;
+    }
     let embed = q.get("embed").map(String::as_str).unwrap_or("");
     let lang = state.prefs.lock().unwrap_or_else(|e| e.into_inner()).lang();
     let html = PANEL_HTML_TEMPLATE
         .replace("<!--LANG-->", lang)
         .replace("<!--EMBED-->", &escape_html(embed));
-    maybe_attach_qr_cookie(
-        Html(html).into_response(),
-        &state,
-        &headers,
-        peer,
-        via_tunnel,
-        &q,
-    )
+    Html(html).into_response()
 }
 
 pub async fn get_demo_html() -> Html<&'static str> {
     Html(DEMO_HTML_TEMPLATE)
 }
 
-fn maybe_attach_qr_cookie(
-    mut resp: Response,
+fn qr_login_redirect(
     state: &AppState,
-    headers: &HeaderMap,
-    peer: Option<std::net::SocketAddr>,
     via_tunnel: bool,
     q: &HashMap<String, String>,
-) -> Response {
-    if !via_tunnel
-        && !is_loopback_peer(peer, via_tunnel, headers)
-        && let Some(k) = q.get("k").map(String::as_str)
-        && constant_time_eq(k, state.auth.token())
-    {
-        let cookie = state.auth.set_cookie_header(true, via_tunnel);
-        if let Ok(hv) = HeaderValue::from_str(&cookie) {
-            resp.headers_mut().insert(header::SET_COOKIE, hv);
-        }
+    path: &str,
+) -> Option<Response> {
+    let key = q.get("k")?;
+    if via_tunnel || !state.auth.verify_token(key) {
+        return None;
     }
-    resp
+    let cookie = HeaderValue::from_str(&state.auth.set_cookie_header(true, via_tunnel)).ok()?;
+    if !state.auth.verify_token(key) {
+        return Some(Redirect::to("/pin").into_response());
+    }
+    let mut url = reqwest::Url::parse("http://localhost").expect("static URL is valid");
+    url.set_path(path);
+    url.query_pairs_mut()
+        .extend_pairs(q.iter().filter(|(key, _)| key.as_str() != "k"));
+    let location = match url.query().filter(|query| !query.is_empty()) {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_owned(),
+    };
+    let mut response = Redirect::to(&location).into_response();
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    Some(response)
 }
 
 pub async fn get_root(
@@ -143,14 +152,10 @@ pub async fn get_root(
     ) {
         return Redirect::to("/pin").into_response();
     }
-    maybe_attach_qr_cookie(
-        Html(render_phone_html(&state)).into_response(),
-        &state,
-        &headers,
-        peer,
-        via_tunnel,
-        &q,
-    )
+    if let Some(response) = qr_login_redirect(&state, via_tunnel, &q, "/") {
+        return response;
+    }
+    Html(render_phone_html(&state)).into_response()
 }
 
 pub async fn get_phone(
@@ -169,14 +174,10 @@ pub async fn get_phone(
     ) {
         return Redirect::to("/pin").into_response();
     }
-    maybe_attach_qr_cookie(
-        Html(render_phone_html(&state)).into_response(),
-        &state,
-        &headers,
-        peer,
-        via_tunnel,
-        &q,
-    )
+    if let Some(response) = qr_login_redirect(&state, via_tunnel, &q, "/phone") {
+        return response;
+    }
+    Html(render_phone_html(&state)).into_response()
 }
 
 pub async fn get_pin() -> Html<&'static str> {
@@ -425,9 +426,6 @@ textarea{min-height:84px;resize:vertical}
   const setTxt = (id, t) => { const n = document.getElementById(id); if (n) n.textContent = t; };
   setTxt('t-home', I18N.home); setTxt('t-live', I18N.live); setTxt('t-chat', I18N.chat); setTxt('t-task', I18N.task); setTxt('t-sys', I18N.sys);
 
-  const qs = new URLSearchParams(location.search);
-  const kParam = qs.get('k');
-  const withKey = (p) => kParam ? p + (p.includes('?') ? '&' : '?') + 'k=' + encodeURIComponent(kParam) : p;
   const state = { local: false, phoneApprove: false, phoneTasks: false, sessions: [], perms: [], chat: [], projects: [], taskSessions: [], armed: null, seq: 0, sys: null };
 
   const el = (tag, cls, text) => {
@@ -441,7 +439,7 @@ textarea{min-height:84px;resize:vertical}
     const opts = body === undefined
       ? { method: 'GET', credentials: 'same-origin' }
       : { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
-    const r = await fetch(withKey(path), opts);
+    const r = await fetch(path, opts);
     let data = null;
     try { data = await r.json(); } catch {}
     return { ok: r.ok, status: r.status, data };
@@ -937,7 +935,7 @@ textarea{min-height:84px;resize:vertical}
   if (usePollFirst) {
     refreshLive().then(() => startLongPoll());
   } else {
-    const es = new EventSource(withKey('/stream'));
+    const es = new EventSource('/stream');
     es.onopen = () => { sseErrors = 0; conn.textContent = I18N.connOk; conn.className = 'pill ok'; };
     es.onerror = () => {
       conn.textContent = I18N.connRe; conn.className = 'pill';
@@ -991,13 +989,10 @@ body{margin:0;padding:12px;background:#14161e;color:#f5f0e8;font-family:system-u
 <div id="p-sessions"></div>
 <script>
 (() => {
-  const qs = new URLSearchParams(location.search);
-  const kParam = qs.get('k');
-  const withKey = (p) => kParam ? p + (p.includes('?') ? '&' : '?') + 'k=' + encodeURIComponent(kParam) : p;
   const el = (t, c, txt) => { const n = document.createElement(t); if (c) n.className = c; if (txt != null) n.textContent = String(txt); return n; };
   async function load() {
     try {
-      const r = await fetch(withKey('/api/panel'), { credentials: 'same-origin' });
+      const r = await fetch('/api/panel', { credentials: 'same-origin' });
       if (!r.ok) return;
       const d = await r.json();
       const pr = document.getElementById('p-perms');
@@ -1007,7 +1002,7 @@ body{margin:0;padding:12px;background:#14161e;color:#f5f0e8;font-family:system-u
     } catch {}
   }
   load();
-  try { const es = new EventSource(withKey('/stream')); es.onmessage = () => load(); } catch {}
+  try { const es = new EventSource('/stream'); es.onmessage = () => load(); } catch {}
 })();
 </script></body></html>"##;
 
@@ -1471,37 +1466,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn panel_html_with_qr_key_attaches_session_cookie() {
+    async fn qr_navigation_redirects_to_clean_path_with_session_cookie() {
         let dir = tempfile::tempdir().unwrap();
         let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
         let tok = state.auth.token().to_owned();
-        let app = build_router(state);
+        let app = build_router(state.clone());
         let lan_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 55)), 51000);
 
-        let mut req = Request::builder()
-            .method("GET")
-            .uri(format!("/panel?k={tok}"))
-            .header("host", "192.168.1.10:4310")
-            .body(Body::empty())
-            .unwrap();
-        req.extensions_mut().insert(ConnectInfo(lan_peer));
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert!(
-            resp.headers().contains_key(axum::http::header::SET_COOKIE),
-            "GET /panel?k=<token> from LAN client must attach Set-Cookie session header"
-        );
-        let html = String::from_utf8(
-            axum::body::to_bytes(resp.into_body(), 128 * 1024)
-                .await
-                .unwrap()
-                .to_vec(),
-        )
-        .unwrap();
-        assert!(
-            html.contains("withKey('/api/panel')") && html.contains("withKey('/stream')"),
-            "PANEL_HTML_TEMPLATE must wrap /api/panel and /stream with withKey()"
-        );
+        for (path, query, clean) in [
+            ("/", String::new(), "/"),
+            ("/phone", String::new(), "/phone"),
+            (
+                "/panel",
+                "&embed=office%20view".to_owned(),
+                "/panel?embed=office+view",
+            ),
+        ] {
+            let mut req = Request::builder()
+                .uri(format!("{path}?k={tok}{query}"))
+                .header("host", "192.168.1.10:4310")
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(lan_peer));
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+            assert_eq!(resp.headers().get("location").unwrap(), clean);
+            assert_eq!(resp.headers().get("referrer-policy").unwrap(), "no-referrer");
+            assert_eq!(resp.headers().get("cache-control").unwrap(), "no-store");
+            let cookie = resp.headers().get("set-cookie").unwrap().to_str().unwrap();
+            assert!(cookie.contains("HttpOnly"));
+            assert!(state.auth.verify_cookie(cookie));
+
+            let mut follow = Request::builder()
+                .uri(clean)
+                .header("host", "192.168.1.10:4310")
+                .header("cookie", cookie.split(';').next().unwrap())
+                .body(Body::empty())
+                .unwrap();
+            follow.extensions_mut().insert(ConnectInfo(lan_peer));
+            let followed = app.clone().oneshot(follow).await.unwrap();
+            assert_eq!(followed.status(), StatusCode::OK);
+        }
     }
 
     #[test]

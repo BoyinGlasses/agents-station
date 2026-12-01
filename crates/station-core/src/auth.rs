@@ -9,6 +9,7 @@ use sha2::Sha256;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -101,8 +102,14 @@ fn now_ms() -> u64 {
 
 #[derive(Debug, Clone)]
 pub struct AuthStore {
-    token: String,
+    token: Arc<Mutex<String>>,
     pin_file: PathBuf,
+}
+
+fn new_token() -> String {
+    let mut bytes = [0u8; 9];
+    rand::rng().fill(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,24 +125,44 @@ impl AuthStore {
         let token = match std::fs::read_to_string(&token_file) {
             Ok(t) if !t.trim().is_empty() => t.trim().to_owned(),
             _ => {
-                let mut bytes = [0u8; 9];
-                rand::rng().fill(&mut bytes);
-                let t = URL_SAFE_NO_PAD.encode(bytes);
+                let t = new_token();
                 write_bytes_atomic(&token_file, t.as_bytes())?;
                 t
             }
         };
 
         let store = Self {
-            token,
+            token: Arc::new(Mutex::new(token)),
             pin_file: data_dir.join("pin"),
         };
         let _ = store.current_pin();
         Ok(store)
     }
 
-    pub fn token(&self) -> &str {
-        &self.token
+    fn lock_token(&self) -> Option<MutexGuard<'_, String>> {
+        let mut token = self.token.lock().unwrap_or_else(|e| e.into_inner());
+        let persisted = std::fs::read_to_string(self.pin_file.with_file_name("token")).ok()?;
+        let persisted = persisted.trim();
+        if persisted.is_empty() {
+            return None;
+        }
+        if token.as_str() != persisted {
+            *token = persisted.to_owned();
+        }
+        Some(token)
+    }
+
+    pub fn token(&self) -> String {
+        self.lock_token()
+            .map(|token| token.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn verify_token(&self, candidate: &str) -> bool {
+        !candidate.is_empty()
+            && self
+                .lock_token()
+                .is_some_and(|token| constant_time_eq(candidate, &token))
     }
 
     pub fn current_pin(&self) -> String {
@@ -158,8 +185,17 @@ impl AuthStore {
         if pin_weak(pin) {
             return Ok(false);
         }
-        write_bytes_atomic(&self.pin_file, pin.as_bytes())?;
+        self.write_pin_and_rotate_token(pin)?;
         Ok(true)
+    }
+
+    fn write_pin_and_rotate_token(&self, pin: &str) -> Result<()> {
+        let mut token = self.token.lock().unwrap_or_else(|e| e.into_inner());
+        let next = new_token();
+        write_bytes_atomic(&self.pin_file.with_file_name("token"), next.as_bytes())?;
+        *token = next;
+        // Revoke durably first so a failed PIN write cannot restore old credentials.
+        write_bytes_atomic(&self.pin_file, pin.as_bytes())
     }
 
     pub fn regenerate_pin(&self) -> Result<String> {
@@ -169,23 +205,24 @@ impl AuthStore {
             let n: u32 = rng.random_range(0..1_000_000);
             let pin = format!("{n:06}");
             if !pin_weak(&pin) && pin != prev {
-                write_bytes_atomic(&self.pin_file, pin.as_bytes())?;
+                self.write_pin_and_rotate_token(&pin)?;
                 return Ok(pin);
             }
         }
         anyhow::bail!("failed to generate non-weak random PIN")
     }
 
-    fn sign(&self, exp_ms: u64, kind: &str, pin: &str) -> String {
+    fn sign(&self, exp_ms: u64, kind: &str, pin: &str) -> Option<String> {
+        let token = self.lock_token()?;
         let mut mac =
-            HmacSha256::new_from_slice(self.token.as_bytes()).expect("HMAC accepts any key size");
+            HmacSha256::new_from_slice(token.as_bytes()).expect("HMAC accepts any key size");
         let payload = if kind.is_empty() {
             format!("pin:{exp_ms}:{pin}")
         } else {
             format!("pin:{exp_ms}:{kind}:{pin}")
         };
         mac.update(payload.as_bytes());
-        URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+        Some(URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()))
     }
 
     pub fn sign_cookie(&self, remember: bool) -> String {
@@ -197,7 +234,9 @@ impl AuthStore {
         };
         let exp = now_ms().saturating_add(ttl);
         let pin = self.current_pin();
-        let sig = self.sign(exp, kind, &pin);
+        let Some(sig) = self.sign(exp, kind, &pin) else {
+            return String::new();
+        };
         format!("{exp}.{kind}.{sig}")
     }
 
@@ -223,7 +262,7 @@ impl AuthStore {
         if exp_ms <= now_ms() {
             return None;
         }
-        let expected = self.sign(exp_ms, kind, &self.current_pin());
+        let expected = self.sign(exp_ms, kind, &self.current_pin())?;
         if !constant_time_eq(sig, &expected) {
             return None;
         }
@@ -270,6 +309,8 @@ mod tests {
     fn auth_store_token_pin_and_cookie_invalidation_on_pin_change() {
         let dir = tempfile::tempdir().unwrap();
         let store = AuthStore::load_or_init(dir.path()).unwrap();
+        let old_token = store.token().to_owned();
+        let clone = store.clone();
         assert_eq!(store.token().len(), 12);
         assert!(is_valid_pin_format(&store.current_pin()));
 
@@ -279,13 +320,70 @@ mod tests {
         assert!(!store.verify_cookie("office_pin=9999999999999.k.tampered"));
 
         assert!(!store.set_pin("123456").unwrap());
+        assert_eq!(store.token(), old_token);
         assert!(store.set_pin("492817").unwrap());
         assert_eq!(store.current_pin(), "492817");
+        assert_ne!(store.token(), old_token);
+        assert_eq!(clone.token(), store.token());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("token")).unwrap(),
+            store.token()
+        );
         // Changing PIN invalidates all prior signed cookies.
         assert!(!store.verify_cookie(&header));
         let fresh = format!("{COOKIE_NAME}={}", store.sign_cookie(false));
         let parsed = store.parse_cookie_header(&fresh).unwrap();
         assert!(!parsed.keep);
+    }
+
+    #[test]
+    fn regenerate_pin_rotates_token_and_revokes_cookies_after_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::load_or_init(dir.path()).unwrap();
+        let old_token = store.token().to_owned();
+        let old_pin = store.current_pin();
+        let old_cookie = store.sign_cookie(true);
+
+        let pin = store.regenerate_pin().unwrap();
+        assert_ne!(pin, old_pin);
+        assert_ne!(store.token(), old_token);
+        assert!(store.verify_cookie_value(&old_cookie).is_none());
+        let reloaded = AuthStore::load_or_init(dir.path()).unwrap();
+        assert_eq!(reloaded.token(), store.token());
+        assert_eq!(reloaded.current_pin(), pin);
+        assert!(reloaded.verify_cookie_value(&old_cookie).is_none());
+    }
+
+    #[test]
+    fn token_storage_failure_preserves_pin_and_denies_authentication() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::load_or_init(dir.path()).unwrap();
+        let old_pin = store.current_pin();
+        let old_cookie = store.sign_cookie(true);
+        let token_file = dir.path().join("token");
+        std::fs::remove_file(&token_file).unwrap();
+        std::fs::create_dir(&token_file).unwrap();
+
+        assert!(store.set_pin("492817").is_err());
+        assert_eq!(store.current_pin(), old_pin);
+        assert!(store.token().is_empty());
+        assert!(store.verify_cookie_value(&old_cookie).is_none());
+    }
+
+    #[test]
+    fn pin_write_failure_keeps_token_revocation_persisted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::load_or_init(dir.path()).unwrap();
+        let old_token = store.token().to_owned();
+        std::fs::remove_file(&store.pin_file).unwrap();
+        std::fs::create_dir(&store.pin_file).unwrap();
+
+        assert!(store.set_pin("492817").is_err());
+        assert_ne!(store.token(), old_token);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("token")).unwrap(),
+            store.token()
+        );
     }
 
     #[test]

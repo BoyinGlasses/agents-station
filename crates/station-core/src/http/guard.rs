@@ -1,4 +1,4 @@
-use crate::auth::{AuthStore, constant_time_eq};
+use crate::auth::AuthStore;
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
@@ -302,7 +302,7 @@ pub fn is_authorized(
     }
     if !via_tunnel
         && let Some(k) = query_k
-        && constant_time_eq(k, auth.token())
+        && auth.verify_token(k)
     {
         return true;
     }
@@ -327,6 +327,105 @@ mod tests {
 
     fn loopback_addr() -> SocketAddr {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 54321)
+    }
+
+    #[tokio::test]
+    async fn pin_updates_revoke_old_tokens_and_cookies_over_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let app = build_router(state.clone());
+        let lan_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 55)), 51000);
+
+        for body in [json!({"pin": "492817"}), json!({})] {
+            let old_token = state.auth.token().to_owned();
+            let old_cookie = format!("office_pin={}", state.auth.sign_cookie(true));
+            let mut update = Request::builder()
+                .method("POST")
+                .uri("/api/pin")
+                .header("host", "127.0.0.1:4310")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            update.extensions_mut().insert(ConnectInfo(loopback_addr()));
+            let response = app.clone().oneshot(update).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["ok"],
+                true
+            );
+
+            for (token, cookie, expected) in [
+                (Some(old_token), None, StatusCode::UNAUTHORIZED),
+                (None, Some(old_cookie), StatusCode::UNAUTHORIZED),
+                (Some(state.auth.token().to_owned()), None, StatusCode::OK),
+            ] {
+                let uri =
+                    token.map_or_else(|| "/api/live".to_owned(), |t| format!("/api/live?k={t}"));
+                let mut builder = Request::builder()
+                    .uri(uri)
+                    .header("host", "192.168.1.10:4310");
+                if let Some(cookie) = cookie {
+                    builder = builder.header("cookie", cookie);
+                }
+                let mut request = builder.body(Body::empty()).unwrap();
+                request.extensions_mut().insert(ConnectInfo(lan_peer));
+                assert_eq!(app.clone().oneshot(request).await.unwrap().status(), expected);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn independent_pin_store_revokes_live_http_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let external = AuthStore::load_or_init(dir.path()).unwrap();
+        let app = build_router(state.clone());
+        let lan_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 55)), 51000);
+
+        for regenerate in [false, true] {
+            let old_token = state.auth.token().to_owned();
+            let old_cookie = format!("office_pin={}", state.auth.sign_cookie(true));
+            if regenerate {
+                external.regenerate_pin().unwrap();
+            } else {
+                assert!(external.set_pin(&external.current_pin()).unwrap());
+            }
+            for (token, cookie, expected) in [
+                (Some(old_token), None, StatusCode::UNAUTHORIZED),
+                (None, Some(old_cookie), StatusCode::UNAUTHORIZED),
+                (Some(external.token().to_owned()), None, StatusCode::OK),
+            ] {
+                let uri =
+                    token.map_or_else(|| "/api/live".to_owned(), |t| format!("/api/live?k={t}"));
+                let mut builder = Request::builder()
+                    .uri(uri)
+                    .header("host", "192.168.1.10:4310");
+                if let Some(cookie) = cookie {
+                    builder = builder.header("cookie", cookie);
+                }
+                let mut request = builder.body(Body::empty()).unwrap();
+                request.extensions_mut().insert(ConnectInfo(lan_peer));
+                assert_eq!(app.clone().oneshot(request).await.unwrap().status(), expected);
+            }
+        }
+
+        std::fs::remove_file(dir.path().join("token")).unwrap();
+        for query in [String::new(), format!("?k={}", external.token())] {
+            let mut request = Request::builder()
+                .uri(format!("/api/live{query}"))
+                .header("host", "192.168.1.10:4310")
+                .header("cookie", format!("office_pin={}", state.auth.sign_cookie(true)))
+                .body(Body::empty())
+                .unwrap();
+            request.extensions_mut().insert(ConnectInfo(lan_peer));
+            assert_eq!(
+                app.clone().oneshot(request).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
     }
 
     #[tokio::test]

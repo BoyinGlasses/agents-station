@@ -7015,7 +7015,8 @@ mod tests {
             .unwrap();
         qr_req.extensions_mut().insert(axum::extract::ConnectInfo(lan_peer));
         let qr_resp = app.clone().oneshot(qr_req).await.unwrap();
-        assert_eq!(qr_resp.status(), StatusCode::OK);
+        assert_eq!(qr_resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(qr_resp.headers().get("location").and_then(|value| value.to_str().ok()), Some("/phone"));
         let set_cookie = qr_resp
             .headers()
             .get("set-cookie")
