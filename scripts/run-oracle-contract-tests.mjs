@@ -275,8 +275,8 @@ async function main() {
     assert.equal(await hR.text(), 'ok');
     console.log('  [PASS] GET /health matches 1:1 (200 "ok")');
 
-    // 2. Identical /event ingestion for all 5 agents
-    for (const agent of ['claude', 'codex', 'opencode', 'zcode', 'antigravity']) {
+    // 2. Identical /event ingestion for all 4 agents
+    for (const agent of ['claude', 'codex', 'opencode', 'antigravity']) {
       for (const payload of [
         {
           agent,
@@ -314,7 +314,7 @@ async function main() {
         assert.equal(rR.status, 200, `Rust /event ${agent} ${payload.hook_event_name}`);
       }
     }
-    console.log('  [PASS] POST /event (5 agents x SessionStart/UserPromptSubmit/PostToolUse) 200 on both');
+    console.log('  [PASS] POST /event (4 agents x SessionStart/UserPromptSubmit/PostToolUse) 200 on both');
 
     // 3. Blocking /hook/permission round-trip with POST /api/presence + POST /api/perm on BOTH servers
     await verifyBlockingPermissionRoundTrip('Oracle', ora, true);
@@ -359,7 +359,7 @@ async function main() {
       assert.ok(key in snapO, `Oracle snap missing ${key}`);
       assert.ok(key in snapR, `Rust snap missing ${key}`);
     }
-    assert.equal(snapR.sessions.length, 5, 'Rust /api/live must show all 5 agent sessions');
+    assert.equal(snapR.sessions.length, 4, 'Rust /api/live must show all 4 agent sessions');
     const oraClaudeId = snapO.sessions.find((s) => s.sid === 's-claude')?.id;
     const rstClaudeId = snapR.sessions.find((s) => s.id === 's-claude' || s.sid === 's-claude')?.id;
     assert.ok(oraClaudeId, 'Oracle session id for s-claude missing');
@@ -412,8 +412,8 @@ async function main() {
 
     const harnessesR = await jsonReq(rst, '/api/harnesses');
     assert.equal(harnessesR.status, 200);
-    assert.equal(harnessesR.json.harnesses.length, 5, 'Rust /api/harnesses must list 5 built-in harnesses');
-    console.log('  [PASS] /api/prefs (both) + /api/harnesses (Rust 5-harness catalog)');
+    assert.equal(harnessesR.json.harnesses.length, 4, 'Rust /api/harnesses must list 4 built-in harnesses');
+    console.log('  [PASS] /api/prefs (both) + /api/harnesses (Rust 4-harness catalog)');
 
     // 7. Mutations side-by-side: POST /api/pins, POST /api/chat, GET /api/undo?id=..., POST /api/pin
     const [pinAddO, pinAddR] = await Promise.all([

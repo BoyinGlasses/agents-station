@@ -237,12 +237,6 @@ pub(crate) fn detect_builtin_harnesses_in(env: &DetectEnv) -> Vec<HarnessEntry> 
         &["OpenCode.lnk"],
     );
 
-    let zcode_target = detect_exe_or_shortcut(
-        env,
-        &["Programs/ZCode/ZCode.exe", "Programs/zcode/ZCode.exe"],
-        &["ZCode.lnk"],
-    );
-
     let antigravity_target = detect_exe_or_shortcut(
         env,
         &[
@@ -280,14 +274,6 @@ pub(crate) fn detect_builtin_harnesses_in(env: &DetectEnv) -> Vec<HarnessEntry> 
             process_names: vec!["OpenCode.exe".to_owned(), "opencode-desktop.exe".to_owned()],
         },
         HarnessEntry {
-            id: "zcode".to_owned(),
-            label: "ZCode".to_owned(),
-            hook_agent: Some("zcode".to_owned()),
-            target: zcode_target,
-            custom: false,
-            process_names: vec!["ZCode.exe".to_owned()],
-        },
-        HarnessEntry {
             id: "antigravity".to_owned(),
             label: "Antigravity".to_owned(),
             hook_agent: Some("antigravity".to_owned()),
@@ -317,8 +303,6 @@ mod tests {
         std::fs::create_dir_all(local.join("Microsoft/WindowsApps/OpenAI.Codex_test456")).unwrap();
         std::fs::create_dir_all(local.join("Programs/OpenCode")).unwrap();
         std::fs::write(local.join("Programs/OpenCode/OpenCode.exe"), b"MZ").unwrap();
-        std::fs::create_dir_all(prog_files.join("ZCode")).unwrap();
-        std::fs::write(prog_files.join("ZCode/ZCode.exe"), b"MZ").unwrap();
         std::fs::create_dir_all(app_data.join("Microsoft/Windows/Start Menu/Programs")).unwrap();
         std::fs::write(
             app_data.join("Microsoft/Windows/Start Menu/Programs/Antigravity.lnk"),
@@ -334,7 +318,7 @@ mod tests {
         };
         let list = detect_builtin_harnesses_in(&env);
         let ids: Vec<&str> = list.iter().map(|h| h.id.as_str()).collect();
-        assert_eq!(ids, vec!["claude", "codex", "opencode", "zcode", "antigravity"]);
+        assert_eq!(ids, vec!["claude", "codex", "opencode", "antigravity"]);
 
         assert!(matches!(
             &list[0].target,
@@ -350,10 +334,6 @@ mod tests {
         );
         assert_eq!(
             list[3].target,
-            Some(LaunchTarget::Exe(prog_files.join("ZCode/ZCode.exe")))
-        );
-        assert_eq!(
-            list[4].target,
             Some(LaunchTarget::Shortcut(
                 app_data.join("Microsoft/Windows/Start Menu/Programs/Antigravity.lnk")
             ))
@@ -370,14 +350,14 @@ mod tests {
             program_data: Some(dir.path().join("progdata")),
         };
         let list = detect_builtin_harnesses_in(&env);
-        assert_eq!(list.len(), 5);
+        assert_eq!(list.len(), 4);
         assert!(list.iter().all(|h| h.target.is_none()));
     }
 
     #[test]
-    fn detects_all_five_builtin_harnesses_without_powershell() {
+    fn detects_all_four_builtin_harnesses_without_powershell() {
         let list = detect_builtin_harnesses();
         let ids: Vec<&str> = list.iter().map(|h| h.id.as_str()).collect();
-        assert_eq!(ids, vec!["claude", "codex", "opencode", "zcode", "antigravity"]);
+        assert_eq!(ids, vec!["claude", "codex", "opencode", "antigravity"]);
     }
 }
