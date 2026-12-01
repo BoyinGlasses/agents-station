@@ -685,7 +685,7 @@
     "tv": {
       "you": "You",
       "cpu": "CPU",
-      "sat": "On the sofa 🎮 ←/→ pick a game, Space to start, Esc to get up. A real gamepad works too: just plug it in.",
+      "sat": "On the sofa 🎮 [/] switch game, WASD/Arrows + J/K to play, Esc to get up. A real gamepad works too: just plug it in.",
       "up": "Controller down",
       "busy": "{a} and {b} are playing, wait for the next one",
       "noSeat": "The sofa is full",
@@ -4775,6 +4775,7 @@
       "placeholder": "What to do… (type, or 🎤 to speak)",
       "mic": "Speak",
       "photo": "Photo",
+      "photoPhoneOnly": "Attach photos from /phone",
       "send": "Give work",
       "sending": "Sending…",
       "started": "Work given to the selected agent. The result comes to the group.",

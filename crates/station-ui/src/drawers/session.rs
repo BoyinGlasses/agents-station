@@ -359,9 +359,9 @@ fn draw_session_header(
         let close_key = format!("sess_close:{}", sess.id);
         let armed = state.mac_drawer.armed_action.as_deref() == Some(close_key.as_str());
         let close_lbl = if armed {
-            i18n.tr("drawer.close.confirm")
+            format!("{}?", i18n.tr("chat.loop.stop"))
         } else {
-            i18n.tr("drawer.close.label")
+            i18n.tr("chat.loop.stop")
         };
         let close_btn = egui::Button::new(
             heading_bold(close_lbl, 10.5).color(if armed { Color32::WHITE } else { RED }),
@@ -1604,7 +1604,12 @@ mod tests {
 
         // Click Stop -> emits StopSessionTask
         let out2 = ctx.run(base, |c| draw_session_drawer(c, &mut state, &i18n));
-        let stop_pos = find_text_center(&out2.shapes, &i18n.tr("chat.loop.stop"))
+        let mut stop_centers = Vec::new();
+        for cs in &out2.shapes {
+            collect_text_centers(&cs.shape, &i18n.tr("chat.loop.stop"), &mut stop_centers);
+        }
+        let stop_pos = *stop_centers
+            .last()
             .expect("expected Stop button for working session");
         click_at(&ctx, stop_pos, |c| draw_session_drawer(c, &mut state, &i18n));
         let actions = state.drain_actions();

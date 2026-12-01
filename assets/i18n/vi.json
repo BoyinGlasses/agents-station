@@ -631,7 +631,7 @@
     "tv": {
       "you": "Bạn",
       "cpu": "Máy",
-      "sat": "Đã ngồi xuống sofa 🎮 ←/→ chọn game, Space để bắt đầu, Esc để đứng dậy. Có tay cầm thật thì cắm vào là chơi được.",
+      "sat": "Đã ngồi xuống sofa 🎮 [/] đổi game, WASD/Mũi tên + J/K để chơi, Esc để đứng dậy. Có tay cầm thật thì cắm vào là chơi được.",
       "up": "Đã đặt tay cầm xuống",
       "busy": "{a} và {b} đang chơi, chờ ván sau nhé",
       "noSeat": "Sofa đang kín chỗ",
@@ -4499,6 +4499,7 @@
       "placeholder": "Việc cần làm… (gõ hoặc bấm 🎤 để nói)",
       "mic": "Nói",
       "photo": "Ảnh",
+      "photoPhoneOnly": "Đính kèm ảnh từ /phone",
       "send": "Giao việc",
       "sending": "Đang giao…",
       "started": "Đã giao việc cho agent đã chọn. Kết quả sẽ báo vào nhóm.",

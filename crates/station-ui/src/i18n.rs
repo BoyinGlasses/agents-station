@@ -540,4 +540,23 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn i18n_has_photo_phone_only_and_updated_tv_keys() {
+        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut store = I18nStore::load_from_assets(&assets, "en");
+        for lang in ["en", "vi", "th"] {
+            store.set_lang(lang);
+            let photo = store.tr("chat.task.photoPhoneOnly");
+            assert!(
+                !photo.is_empty() && photo != "chat.task.photoPhoneOnly",
+                "lang={lang} missing chat.task.photoPhoneOnly"
+            );
+            let sat = store.tr("fp.tv.sat");
+            assert!(
+                sat.contains("[/]") && !sat.contains("←/→"),
+                "lang={lang} fp.tv.sat must advertise [/] instead of ←/→, got: '{sat}'"
+            );
+        }
+    }
 }

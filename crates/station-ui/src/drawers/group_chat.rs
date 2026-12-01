@@ -1395,7 +1395,7 @@ pub fn draw_group_chat_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I
                                                     ),
                                                 )
                                                 .on_disabled_hover_text(
-                                                    i18n.tr("drawer.compose.photosOnly"),
+                                                    i18n.tr("chat.task.photoPhoneOnly"),
                                                 );
                                             }
                                             if photo_n > 0 && ui.small_button("× Photos").clicked()
