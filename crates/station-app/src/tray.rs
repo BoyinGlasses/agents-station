@@ -3,6 +3,7 @@ use anyhow::Result;
 use bevy::prelude::*;
 use std::process::Child;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub const TRAY_WINDOW_CLASS: &str = "AgentsStationTrayHost";
 pub const TRAY_ICON_UID: u32 = 0x4310;
@@ -79,6 +80,7 @@ impl Default for TrayWorkerConfig {
 struct TrayController {
     cfg: TrayWorkerConfig,
     worker: Option<(Child, bool)>,
+    worker_pid: Arc<AtomicU32>,
     last_lite: bool,
     on_worker_hidden: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(windows)]
@@ -97,6 +99,7 @@ impl TrayController {
         Self {
             cfg,
             worker: None,
+            worker_pid: Arc::new(AtomicU32::new(0)),
             last_lite,
             on_worker_hidden: None,
             #[cfg(windows)]
@@ -121,6 +124,7 @@ impl TrayController {
             match child.try_wait() {
                 Ok(Some(_)) | Err(_) => {
                     self.worker = None;
+                    self.worker_pid.store(0, Ordering::Relaxed);
                     self.notify_worker_hidden();
                 }
                 Ok(None) => {}
@@ -141,11 +145,13 @@ impl TrayController {
             let _ = child.kill();
             let _ = child.wait();
             self.worker = None;
+            self.worker_pid.store(0, Ordering::Relaxed);
             self.notify_worker_hidden();
         }
 
         if let Ok(child) = spawn_gui_worker(&self.cfg, target_lite) {
             self.last_lite = target_lite;
+            self.worker_pid.store(child.id(), Ordering::Relaxed);
             self.worker = Some((child, target_lite));
         }
     }
@@ -154,6 +160,7 @@ impl TrayController {
         if let Some((mut child, _)) = self.worker.take() {
             let _ = child.kill();
             let _ = child.wait();
+            self.worker_pid.store(0, Ordering::Relaxed);
             self.notify_worker_hidden();
         }
     }
@@ -784,6 +791,14 @@ impl TrayDaemon {
         }
     }
 
+    pub fn worker_pid_handle(&self) -> Arc<AtomicU32> {
+        if self.deleted || self.controller.is_null() {
+            return Arc::new(AtomicU32::new(0));
+        }
+        // SAFETY: non-overlapping read on owner thread before entering `run_message_loop`.
+        unsafe { Arc::clone(&(*self.controller).worker_pid) }
+    }
+
     pub fn spawn_initial_worker(&self) {
         if self.deleted || self.controller.is_null() {
             return;
@@ -1024,6 +1039,32 @@ pub fn update_tray_badge(hwnd_raw: isize, pending_count: usize) -> bool {
     #[cfg(not(windows))]
     {
         let _ = (hwnd_raw, pending_count);
+        false
+    }
+}
+
+pub fn is_pid_foreground(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.is_null() {
+                return false;
+            }
+            let mut fg_pid: u32 = 0;
+            let _ = GetWindowThreadProcessId(fg, &mut fg_pid);
+            fg_pid == pid
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
         false
     }
 }

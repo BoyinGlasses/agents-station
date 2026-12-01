@@ -1851,10 +1851,10 @@ pub(super) fn build_in_process_ai_accounts(app_state: &AppState) -> BridgeAsyncR
 }
 
 pub(super) fn build_in_process_phone_status(app_state: &AppState) -> BridgeAsyncResult {
-    let (lan_on, tunnel_on, tunnel_domain, phone_approve) = {
+    let lan_on = app_state.lan_is_on();
+    let (tunnel_on, tunnel_domain, phone_approve) = {
         let prefs = app_state.prefs.lock().unwrap_or_else(|e| e.into_inner());
         (
-            prefs.get("lan").and_then(Value::as_bool).unwrap_or(false),
             prefs.get("tunnel").and_then(Value::as_bool).unwrap_or(false),
             prefs
                 .get("tunnelDomain")

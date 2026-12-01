@@ -499,6 +499,7 @@ pub struct OfficeWorldPlugin {
     pub backdrop: BackdropKind,
     pub assets_dir: PathBuf,
     pub night: bool,
+    pub chibi_look: ChibiLook,
 }
 
 impl Plugin for OfficeWorldPlugin {
@@ -507,6 +508,7 @@ impl Plugin for OfficeWorldPlugin {
         let backdrop = self.backdrop;
         let assets_dir = self.assets_dir.clone();
         let night = self.night;
+        let chibi_look = self.chibi_look;
 
         register_office_runtime(app, layout, backdrop, assets_dir.clone(), night);
         app.add_systems(
@@ -531,7 +533,7 @@ impl Plugin for OfficeWorldPlugin {
                     &assets_dir,
                     layout,
                     backdrop,
-                    ChibiLook::Pixar,
+                    chibi_look,
                     night,
                     active_life,
                     eff_q,
@@ -878,6 +880,7 @@ pub(crate) mod tests {
                 backdrop: BackdropKind::City,
                 assets_dir,
                 night: false,
+                chibi_look: ChibiLook::Pixar,
             });
         app.update();
         app
@@ -1449,6 +1452,7 @@ pub(crate) mod tests {
                 backdrop: BackdropKind::City,
                 assets_dir,
                 night: false,
+                chibi_look: ChibiLook::Pixar,
             });
         // Override OfficeLifeState before Startup runs (simulating holiday season + live rain)
         {

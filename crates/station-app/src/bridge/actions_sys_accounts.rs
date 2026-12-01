@@ -707,11 +707,13 @@ pub(super) fn try_handle(
                         runtime_handle,
                         ..
                     } => {
-                        {
+                        let lan_fixed =
+                            app_state.lan_fixed.load(std::sync::atomic::Ordering::Relaxed);
+                        if !lan_fixed {
                             let mut prefs = app_state.prefs.lock().unwrap_or_else(|e| e.into_inner());
                             let _ = prefs.set("lan", if on { Some(Value::Bool(true)) } else { None });
                         }
-                        ui.phone_modal.lan_on = on;
+                        ui.phone_modal.lan_on = if lan_fixed { true } else { on };
                         let state = Arc::clone(app_state);
                         let async_tx = bridge.async_tx.clone();
                         let toast_tx = bridge.toast_tx.clone();

@@ -44,15 +44,23 @@ fn resolve_assets_dir() -> PathBuf {
 fn sync_camera_rig_prefs_system(
     ui: Option<Res<station_ui::UiState>>,
     mut rig: Option<ResMut<station_3d::camera::CameraRig>>,
+    mut fire_drill: Option<ResMut<station_3d::FireDrillState>>,
 ) {
-    let (Some(ui), Some(rig)) = (ui.as_deref(), rig.as_deref_mut()) else {
+    let Some(ui) = ui.as_deref() else {
         return;
     };
-    if rig.state.follow_action != ui.follow_action {
-        rig.state.follow_action = ui.follow_action;
+    if let Some(rig) = rig.as_deref_mut() {
+        if rig.state.follow_action != ui.follow_action {
+            rig.state.follow_action = ui.follow_action;
+        }
+        if rig.state.auto_cam_enabled != ui.auto_cam {
+            rig.state.auto_cam_enabled = ui.auto_cam;
+        }
     }
-    if rig.state.auto_cam_enabled != ui.auto_cam {
-        rig.state.auto_cam_enabled = ui.auto_cam;
+    if let Some(fd) = fire_drill.as_deref_mut()
+        && fd.enabled != ui.quarterly_drill_on
+    {
+        fd.enabled = ui.quarterly_drill_on;
     }
 }
 
@@ -408,6 +416,7 @@ fn build_gui_app(cli: &cli::Cli) -> App {
                 backdrop: station_3d::BackdropKind::City,
                 assets_dir: assets_dir.clone(),
                 night: false,
+                chibi_look: station_3d::ChibiLook::Pixar,
             })
             .add_plugins(station_ui::StationUiPlugin {
                 assets_dir,
@@ -421,6 +430,7 @@ fn build_gui_app(cli: &cli::Cli) -> App {
                 backdrop: station_3d::BackdropKind::City,
                 assets_dir: assets_dir.clone(),
                 night: false,
+                chibi_look: station_3d::ChibiLook::Pixar,
             })
             .add_plugins(station_ui::SmokeHudPlugin { assets_dir });
         }
@@ -430,6 +440,7 @@ fn build_gui_app(cli: &cli::Cli) -> App {
                 backdrop: station_3d::BackdropKind::City,
                 assets_dir: assets_dir.clone(),
                 night: false,
+                chibi_look: station_3d::ChibiLook::Pixar,
             })
             .add_plugins(station_ui::SmokeHudPlugin { assets_dir });
         }
@@ -439,6 +450,7 @@ fn build_gui_app(cli: &cli::Cli) -> App {
                 backdrop: station_3d::BackdropKind::Countryside,
                 assets_dir: assets_dir.clone(),
                 night: false,
+                chibi_look: station_3d::ChibiLook::Pixar,
             })
             .add_systems(PostStartup, frame_scenic_backdrop_camera)
             .add_plugins(station_ui::SmokeHudPlugin { assets_dir });
@@ -449,6 +461,7 @@ fn build_gui_app(cli: &cli::Cli) -> App {
                 backdrop: station_3d::BackdropKind::Beach,
                 assets_dir: assets_dir.clone(),
                 night: false,
+                chibi_look: station_3d::ChibiLook::Pixar,
             })
             .add_systems(PostStartup, frame_scenic_backdrop_camera)
             .add_plugins(station_ui::SmokeHudPlugin { assets_dir });
@@ -459,6 +472,7 @@ fn build_gui_app(cli: &cli::Cli) -> App {
                 backdrop: station_3d::BackdropKind::City,
                 assets_dir: assets_dir.clone(),
                 night: true,
+                chibi_look: station_3d::ChibiLook::Pixar,
             })
             .add_plugins(station_ui::SmokeHudPlugin { assets_dir });
         }
@@ -468,6 +482,7 @@ fn build_gui_app(cli: &cli::Cli) -> App {
                 backdrop: station_3d::BackdropKind::City,
                 assets_dir: assets_dir.clone(),
                 night: false,
+                chibi_look: station_3d::ChibiLook::Pixar,
             })
             .add_systems(PostStartup, frame_street_shops_camera)
             .add_plugins(station_ui::SmokeHudPlugin { assets_dir });
@@ -478,6 +493,7 @@ fn build_gui_app(cli: &cli::Cli) -> App {
                 backdrop: station_3d::BackdropKind::City,
                 assets_dir: assets_dir.clone(),
                 night: false,
+                chibi_look: station_3d::ChibiLook::Pixar,
             })
             .add_plugins(station_ui::SmokeHudPlugin { assets_dir });
         }
@@ -508,6 +524,7 @@ fn build_gui_app(cli: &cli::Cli) -> App {
             let initial_layout = ui_state.layout;
             let initial_backdrop = ui_state.backdrop;
             let initial_night = ui_state.night;
+            let initial_chibi_look = ui_state.chibi_look;
             if is_lite_2d {
                 ui_state.view_mode = if cli.panel {
                     station_ui::ViewMode::PanelCompact
@@ -528,6 +545,7 @@ fn build_gui_app(cli: &cli::Cli) -> App {
                     backdrop: initial_backdrop,
                     assets_dir: assets_dir.clone(),
                     night: initial_night,
+                    chibi_look: initial_chibi_look,
                 });
                 app.world_mut()
                     .resource_mut::<station_3d::OfficeQualityState>()
@@ -926,13 +944,18 @@ fn run_tray_parent(cli: &cli::Cli) -> anyhow::Result<()> {
         Err(_) => None,
     };
 
-    // 3s /api/panel poller: posts WM_APP_NOTIFY_TRAY balloons and updates tray icon badge while in tray.
+    // 3s /api/live poller: posts WM_APP_NOTIFY_TRAY balloons and updates tray icon badge while in tray.
+    // Uses `/api/live` (NOT `/api/panel`) so polling does not spoof `bar_last_seen_ms`.
     let panel_poller = {
         let stop_bg = stop_listener.clone();
         let port = cli.port;
+        let data_dir = commands::resolve_runtime_data_dir();
+        let worker_pid = daemon.worker_pid_handle();
+        let http_state = _http_guard.as_ref().map(|g| g.state.clone());
         std::thread::Builder::new()
             .name("station-tray-panel-poller".to_owned())
             .spawn(move || {
+                use std::sync::atomic::Ordering;
                 let mut seen_perms: std::collections::HashSet<String> =
                     std::collections::HashSet::new();
                 let mut last_badge: Option<usize> = None;
@@ -943,7 +966,7 @@ fn run_tray_parent(cli: &cli::Cli) -> anyhow::Result<()> {
                         }
                         std::thread::sleep(Duration::from_millis(250));
                     }
-                    if let Some(body) = fetch_local_panel_json(port)
+                    if let Some(body) = fetch_local_live_json(port)
                         && let Some(perms) = body.get("perms").and_then(|v| v.as_array())
                     {
                         let count = perms.len();
@@ -951,11 +974,26 @@ fn run_tray_parent(cli: &cli::Cli) -> anyhow::Result<()> {
                             let _ = tray::update_tray_badge(hwnd_raw, count);
                             last_badge = Some(count);
                         }
+                        let notify_perm = station_core::prefs::PrefsStore::load(&data_dir)
+                            .get("notifyPerm")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(true);
+                        let pid = worker_pid.load(Ordering::Relaxed);
+                        let gui_focused = pid != 0
+                            && (tray::is_pid_foreground(pid)
+                                || http_state.as_ref().is_some_and(|st| {
+                                    st.office
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .is_presence_focused_at(
+                                            station_core::state::sessions::now_ms(),
+                                        )
+                                }));
                         let mut live_ids = std::collections::HashSet::with_capacity(count);
                         for p in perms {
                             if let Some(id) = p.get("id").and_then(|v| v.as_str()) {
                                 live_ids.insert(id.to_owned());
-                                if seen_perms.insert(id.to_owned()) {
+                                if seen_perms.insert(id.to_owned()) && notify_perm && !gui_focused {
                                     let kind = p
                                         .get("kind")
                                         .and_then(|v| v.as_str())
@@ -989,7 +1027,7 @@ fn run_tray_parent(cli: &cli::Cli) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn fetch_local_panel_json(port: u16) -> Option<serde_json::Value> {
+fn fetch_local_live_json(port: u16) -> Option<serde_json::Value> {
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpStream};
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().ok()?;
@@ -997,7 +1035,7 @@ fn fetch_local_panel_json(port: u16) -> Option<serde_json::Value> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
     let req = format!(
-        "GET /api/panel HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        "GET /api/live HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(req.as_bytes()).ok()?;
     let mut raw = Vec::new();
@@ -1193,5 +1231,79 @@ mod tests {
         assert_eq!(ui.model_policy_main, "sonnet");
         assert_eq!(ui.model_policy_sub, "haiku");
         assert!(ui.model_policy_split);
+    }
+
+    #[test]
+    fn toggle_night_updates_time_mode_so_restart_preserves_night() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().to_path_buf();
+        let claude_dir = tmp.path().join("claude");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        {
+            let mut prefs = station_core::prefs::PrefsStore::load(&data_dir);
+            prefs.set("timeMode", Some(serde_json::json!("day"))).unwrap();
+        }
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let bridge = bridge::LiveServerBridge::connect_or_start(
+            data_dir.clone(),
+            assets_dir.clone(),
+            "127.0.0.1".to_owned(),
+            0,
+            false,
+            false,
+        );
+        let mut ui = station_ui::UiState::new_live(
+            station_3d::OfficeLayout::Pro,
+            station_3d::BackdropKind::City,
+            false,
+        );
+        ui.push_action(station_ui::UiAction::ToggleNight(true));
+
+        let mut app = App::new();
+        app.insert_resource(ui)
+            .insert_resource(station_ui::I18nStore::load_from_assets(&assets_dir, "en"))
+            .insert_resource(bridge)
+            .insert_resource(ClearColor::default())
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<StandardMaterial>::default())
+            .insert_resource(Assets::<Image>::default())
+            .add_event::<AppExit>();
+        bridge::add_ui_action_system(&mut app);
+        app.update();
+
+        let reloaded_prefs = station_core::prefs::PrefsStore::load(&data_dir);
+        let mut reloaded_ui = station_ui::UiState::new_live(
+            station_3d::OfficeLayout::Pro,
+            station_3d::BackdropKind::City,
+            false,
+        );
+        hydrate_ui_state_from_disk(&mut reloaded_ui, &reloaded_prefs, &data_dir, &claude_dir);
+        assert!(
+            reloaded_ui.night,
+            "ToggleNight(true) must update persisted timeMode so restart preserves night mode"
+        );
+    }
+
+    #[test]
+    fn fire_drill_disabled_persists_after_sync_system_post_rebuild() {
+        let spec = station_3d::LayoutSpec::for_layout(station_3d::OfficeLayout::Pro);
+        let mut ui = station_ui::UiState::new_live(
+            station_3d::OfficeLayout::Pro,
+            station_3d::BackdropKind::City,
+            false,
+        );
+        ui.quarterly_drill_on = false;
+
+        let mut app = App::new();
+        app.insert_resource(ui)
+            .insert_resource(station_3d::camera::CameraRig::from_layout(&spec))
+            .insert_resource(station_3d::FireDrillState::default())
+            .add_systems(Update, sync_camera_rig_prefs_system);
+        app.update();
+
+        assert!(
+            !app.world().resource::<station_3d::FireDrillState>().enabled,
+            "sync_camera_rig_prefs_system must mirror ui.quarterly_drill_on=false into FireDrillState after rebuild"
+        );
     }
 }

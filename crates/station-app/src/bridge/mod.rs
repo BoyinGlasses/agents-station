@@ -1232,6 +1232,11 @@ fn sync_csgt_and_quality_to_ui_system(
 }
 
 
+#[cfg(test)]
+pub(crate) fn add_ui_action_system(app: &mut App) {
+    app.add_systems(Update, process_ui_actions);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_ui_actions(
     mut commands: Commands,

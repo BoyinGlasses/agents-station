@@ -293,6 +293,7 @@ pub(super) fn view_mode_3d_lite_3d_layout_hq_chibi_look_and_3x_backdrop_switch()
             backdrop: BackdropKind::City,
             assets_dir: assets_dir.clone(),
             night: false,
+            chibi_look: ChibiLook::Pixar,
         })
         .insert_resource(UiState::with_demo_seed(
             OfficeLayout::Pro,
@@ -595,6 +596,7 @@ pub(super) fn same_frame_multi_action_batch_coalesces_to_single_camera_and_zero_
             backdrop: BackdropKind::City,
             assets_dir: assets_dir.clone(),
             night: false,
+            chibi_look: station_3d::ChibiLook::Pixar,
         })
         .insert_resource(UiState::with_demo_seed(
             OfficeLayout::Pro,
@@ -1376,6 +1378,7 @@ pub(super) fn in_process_clearing_last_session_and_perm_clears_ui_and_despawns_3
             backdrop: BackdropKind::City,
             assets_dir: assets_dir.clone(),
             night: false,
+            chibi_look: station_3d::ChibiLook::Pixar,
         })
         .insert_resource(UiState::new_live(
             OfficeLayout::Pro,
@@ -1526,6 +1529,7 @@ pub(super) fn all_remaining_ui_actions_execute_real_behavior_with_zero_noop_stub
             backdrop: BackdropKind::City,
             assets_dir: assets_dir.clone(),
             night: false,
+            chibi_look: station_3d::ChibiLook::Pixar,
         })
         .insert_resource(UiState::new_live(
             OfficeLayout::Pro,

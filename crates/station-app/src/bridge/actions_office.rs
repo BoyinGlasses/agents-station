@@ -96,11 +96,13 @@ pub(super) fn try_handle(
             }
             UiAction::ToggleNight(night) => {
                 ui.night = night;
+                ui.time_mode_override = Some(night);
                 if let Some(l) = world_params.lighting.as_mut() {
                     l.night = night;
                     l.photo_hour = None;
                     l.room_lights_off = false;
                 }
+                persist_pref(&bridge, "timeMode", json!(if night { "night" } else { "day" }));
                 persist_pref(&bridge, "night", json!(night));
             }
             UiAction::SetLang(code) => {
