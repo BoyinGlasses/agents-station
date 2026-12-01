@@ -27,11 +27,17 @@ pub fn resolve_data_dir(root: &Path, env_override: Option<&str>) -> PathBuf {
 }
 
 fn is_dir_writable(dir: &Path) -> bool {
+    static PROBE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if std::fs::create_dir_all(dir).is_err() {
         return false;
     }
-    let probe = dir.join(format!(".write-probe-{}", std::process::id()));
-    match std::fs::File::create(&probe) {
+    let seq = PROBE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let probe = dir.join(format!(".write-probe-{}-{seq}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
         Ok(f) => {
             drop(f);
             let _ = std::fs::remove_file(&probe);
