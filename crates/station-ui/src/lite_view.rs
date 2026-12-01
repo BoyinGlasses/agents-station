@@ -689,14 +689,19 @@ fn draw_lite_table_row(
                                     11.5,
                                 ));
                                 ui.add_space(4.0);
-                                if state.session_todos.is_empty() {
+                                let todos = state
+                                    .session_todo_lists
+                                    .get(&sess.id)
+                                    .map(Vec::as_slice)
+                                    .unwrap_or(&[]);
+                                if todos.is_empty() {
                                     ui.label(
                                         RichText::new(i18n.tr("drawer.todosEmpty"))
                                             .size(11.0)
                                             .color(MUTED),
                                     );
                                 } else {
-                                    for item in state.session_todos.iter().take(8) {
+                                    for item in todos.iter().take(8) {
                                         let mark = if item.done { "✓" } else { "○" };
                                         let c = if item.done { GREEN } else { INK };
                                         ui.label(

@@ -359,9 +359,9 @@ fn draw_session_header(
         let close_key = format!("sess_close:{}", sess.id);
         let armed = state.mac_drawer.armed_action.as_deref() == Some(close_key.as_str());
         let close_lbl = if armed {
-            "Sure? Close (RAM)"
+            i18n.tr("drawer.close.confirm")
         } else {
-            "Close (RAM)"
+            i18n.tr("drawer.close.label")
         };
         let close_btn = egui::Button::new(
             heading_bold(close_lbl, 10.5).color(if armed { Color32::WHITE } else { RED }),

@@ -158,12 +158,7 @@ pub fn draw_topbar_with_metrics(
                         state.push_action(UiAction::ToggleNight(state.night));
                     }
 
-                    // Phone icon button — hidden unless LAN/Tunnel active or PhoneQr drawer open
-                    let show_phone = !narrow
-                        && (state.phone_modal.lan_on
-                            || state.phone_modal.tunnel_on
-                            || state.phone_modal.tunnel_url.is_some()
-                            || state.active_drawer == ActiveDrawer::PhoneQr);
+                    let show_phone = !narrow;
                     if show_phone {
                         let phone_on = state.active_drawer == ActiveDrawer::PhoneQr;
                         if topbar_icon_button(ui, IconKind::Phone, phone_on, 0)
@@ -1724,7 +1719,7 @@ impl ProviderQuotas {
             let mut w7d: Option<u8> = None;
             for w in &acct.windows {
                 let k = w.key.to_ascii_lowercase();
-                if k.contains("5h") || k.contains("five") {
+                if k == "session" || k.contains("5h") || k.contains("five") {
                     w5h = Some(w5h.unwrap_or(0).max(round_pct(w.pct)));
                 } else if k.contains("7d") || k.contains("week") {
                     w7d = Some(w7d.unwrap_or(0).max(round_pct(w.pct)));
@@ -1990,5 +1985,32 @@ mod tests {
             src.contains("UiAction::SetAutoCloseTray(close_tray)"),
             "More tab must persist close_to_tray via UiAction::SetAutoCloseTray"
         );
+    }
+
+    #[test]
+    fn provider_quotas_recognizes_session_key_as_5h() {
+        let mut accts = AiAccountsState::default();
+        accts.claude.push(AiAccountEntry {
+            slug: "main".to_owned(),
+            active: true,
+            windows: vec![
+                crate::state::QuotaWindowUi {
+                    key: "session".to_owned(),
+                    label: "Session".to_owned(),
+                    pct: 37.0,
+                    resets_at_ms: 0,
+                },
+                crate::state::QuotaWindowUi {
+                    key: "weekly".to_owned(),
+                    label: "Weekly".to_owned(),
+                    pct: 12.0,
+                    resets_at_ms: 0,
+                },
+            ],
+            ..Default::default()
+        });
+        let q = ProviderQuotas::from_accounts(&accts);
+        assert_eq!(q.claude_5h, Some(37));
+        assert_eq!(q.claude_7d, Some(12));
     }
 }

@@ -1001,7 +1001,7 @@ fn draw_compact_mac_section(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nS
                     .stroke(Stroke::new(1.0_f32, LINE_2))
                     .corner_radius(CornerRadius::same(6));
                     if ui.add(open_btn).clicked() {
-                        state.view_mode = ViewMode::Mode3D;
+                        state.push_action(UiAction::SetViewMode(ViewMode::Mode3D));
                         state.active_drawer = ActiveDrawer::System;
                     }
                 });
@@ -1572,6 +1572,53 @@ mod tests {
         assert!(
             state.panel_hovered_session.is_none(),
             "leaving session rows must clear panel_hovered_session"
+        );
+    }
+
+    #[test]
+    fn panel_mac_button_emits_set_view_mode_3d() {
+        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let bundle = crate::fonts::load_font_bundle(&assets).expect("load_font_bundle");
+        let i18n = I18nStore::load_from_assets(&assets, "en");
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 1200.0));
+        let mut state = UiState::new_live(
+            station_3d::OfficeLayout::Pro,
+            station_3d::BackdropKind::City,
+            false,
+        );
+        state.view_mode = ViewMode::PanelCompact;
+        state.panel_mac_open = true;
+
+        let ctx = egui::Context::default();
+        crate::install_egui_fonts(&ctx, &bundle);
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |c| render_compact_panel_window(c, &mut state, &i18n),
+        );
+        state.drain_actions();
+        let mac_lbl = i18n.tr("ui.topBar.mac");
+        let mac_pos = out
+            .shapes
+            .iter()
+            .rev()
+            .find_map(|clipped| find_text_in_shape(&clipped.shape, &mac_lbl))
+            .expect("Mac open button in /panel system card");
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: panel_pointer_click(mac_pos),
+                ..Default::default()
+            },
+            |c| render_compact_panel_window(c, &mut state, &i18n),
+        );
+        let acts = state.drain_actions();
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::SetViewMode(ViewMode::Mode3D))),
+            "/panel Mac button must emit UiAction::SetViewMode(ViewMode::Mode3D), got {acts:?}"
         );
     }
 }

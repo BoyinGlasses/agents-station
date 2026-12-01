@@ -1384,15 +1384,19 @@ pub fn draw_group_chat_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I
                                         ui.add_space(4.0);
                                         ui.horizontal(|ui| {
                                             let photo_n = state.chat_task_sheet.photos.len();
-                                            if photo_n < 4
-                                                && ui
-                                                    .small_button(format!("📷 + ({photo_n}/4)"))
-                                                    .clicked()
-                                            {
-                                                state
-                                                    .chat_task_sheet
-                                                    .photos
-                                                    .push(format!("photo-{}", photo_n + 1));
+                                            if photo_n < 4 {
+                                                ui.add_enabled(
+                                                    false,
+                                                    egui::Button::new(
+                                                        RichText::new(format!(
+                                                            "📷 + ({photo_n}/4)"
+                                                        ))
+                                                        .size(11.0),
+                                                    ),
+                                                )
+                                                .on_disabled_hover_text(
+                                                    i18n.tr("drawer.compose.photosOnly"),
+                                                );
                                             }
                                             if photo_n > 0 && ui.small_button("× Photos").clicked()
                                             {
