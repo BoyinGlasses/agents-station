@@ -78,3 +78,20 @@ All 18 pre-audit findings (`Must Fix #1–#12`, `Should Fix #13–#17`, `Nice to
 | 5 | `station-ui` | `cargo test -j 1 -p station-ui --lib -- --test-threads=1` | **97 / 97 PASS** |
 | 6 | `station-app` (bin) | `cargo test -j 1 -p station-app --bin agents-station -- --test-threads=1` | **77 / 77 PASS** |
 | **Total** | **All 6 crates** | Sequential single-crate gates (`0` failed, `0` ignored) | **639 / 639 unit PASS** |
+
+---
+
+## 6. Post-Audit Wave Remediation Gate (2026-12-01)
+
+Waves 1–3 (**Tasks 1–19**, commit range `0be5dae..fe30de6`, 32 commits) implemented via strict TDD and verified across all 6 workspace crates + integration smoke harness (`-j 1`, `--test-threads=1`, `FreeSwap_MB = 16,845–17,015 MB`):
+
+| # | Crate | Command | Result |
+|---|---|---|---|
+| 1 | `station-core` | `cargo test -j 1 -p station-core --lib -- --test-threads=1` | **277 / 277 PASS** |
+| 2 | `station-launcher` | `cargo test -j 1 -p station-launcher --lib -- --test-threads=1` | **15 / 15 PASS** |
+| 3 | `station-canvas2d` | `cargo test -j 1 -p station-canvas2d --lib -- --test-threads=1` | **27 / 27 PASS** |
+| 4 | `station-3d` | `cargo check -j 1 -p station-3d --lib` + `cargo rustc -j 1 -p station-3d --lib --profile test -- -C codegen-units=64` + `station_3d.exe --test-threads=1` | **189 / 189 PASS** |
+| 5 | `station-ui` | `cargo test -j 1 -p station-ui --lib -- --test-threads=1` | **102 / 102 PASS** |
+| 6 | `station-app` (bin) | `cargo test -j 1 -p station-app --bin agents-station -- --test-threads=1` | **86 / 86 PASS** |
+| 7 | `station-app` (integration) | `cargo test -j 1 -p station-app --test capture_smoke -- --test-threads=1` | **2 / 2 PASS** (`capture_scene_smoke` + `587/587` ledger gate) |
+| **Total** | **All 6 crates** | Sequential single-crate gates (`0` failed, `0` ignored) | **696 / 696 unit + 2 / 2 smoke PASS** |
