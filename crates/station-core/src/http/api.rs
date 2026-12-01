@@ -3370,7 +3370,8 @@ pub async fn post_quick(
         state.allowed_tunnel_host().as_deref(),
         via_tunnel,
     )?;
-    let _ = require_auth(&state, peer, via_tunnel, &headers, &q)?;
+    let local = require_auth(&state, peer, via_tunnel, &headers, &q)?;
+    require_task_permission(&state, local)?;
     let list: Vec<Value> = body
         .get("list")
         .and_then(Value::as_array)
@@ -7501,6 +7502,32 @@ mod tests {
             assert_eq!(perm.danger.as_deref(), Some("sensitiveFile"));
             state.office.lock().unwrap().cancel_hold(&perm.id);
             let _ = task.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn post_quick_requires_phone_task_permission_and_preserves_saved_list() {
+        use crate::auth::COOKIE_NAME;
+        use axum::extract::ConnectInfo;
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let saved = json!([{ "label": "saved", "prompt": "old prompt" }]);
+        crate::atomic::write_json_atomic(&dir.path().join("quick.json"), &saved).unwrap();
+        let cookie = format!("{COOKIE_NAME}={}", state.auth.sign_cookie(false));
+        let app = build_router(state.clone());
+        for (remote, allowed, status) in [(true, false, StatusCode::FORBIDDEN), (true, true, StatusCode::OK), (false, false, StatusCode::OK)] {
+            state.prefs.lock().unwrap().set("phoneTasks", Some(json!(allowed))).unwrap();
+            let mut req = Request::builder().method("POST").uri("/api/quick")
+                .header("host", if remote { "192.168.1.20:4310" } else { "127.0.0.1:4310" })
+                .header("cookie", &cookie).header("content-type", "application/json")
+                .body(Body::from(json!({ "list": [{ "label": "new", "prompt": "new prompt" }] }).to_string())).unwrap();
+            req.extensions_mut().insert(ConnectInfo(if remote { "192.168.1.50:52000" } else { "127.0.0.1:52000" }.parse::<std::net::SocketAddr>().unwrap()));
+            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), status);
+            if status == StatusCode::FORBIDDEN {
+                let current: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.path().join("quick.json")).unwrap()).unwrap();
+                assert_eq!(current, saved);
+            }
         }
     }
 
