@@ -1655,45 +1655,6 @@ fn toggle_switch_row(ui: &mut egui::Ui, label: String, value: &mut bool) -> bool
     changed
 }
 
-/// Compact inline harness launcher strip for 2D Lite mode.
-pub fn draw_launcher_inline(ui: &mut egui::Ui, state: &mut UiState, i18n: &I18nStore) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(heading_bold(i18n.tr("station.apps"), 11.5).color(MUTED));
-        ui.separator();
-        let items = state.harnesses.clone();
-        for item in items {
-            let (dot_col, status_lbl) = harness_status_visual(item.status, i18n);
-            let frame_resp = egui::Frame::NONE
-                .fill(CARD)
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(9, 4))
-                .stroke(Stroke::new(1.0_f32, LINE_2))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        theme::status_dot(ui, dot_col, 3.6);
-                        ui.label(RichText::new(&item.label).size(11.5).color(INK));
-                    });
-                });
-            if frame_resp
-                .response
-                .interact(Sense::click())
-                .on_hover_text(format!("{} ({status_lbl})", item.label))
-                .clicked()
-            {
-                state.push_action(UiAction::LaunchHarness(item.id.clone()));
-            }
-        }
-        let add_btn = egui::Button::new(heading_bold(i18n.tr("station.addApp"), 11.5).color(ACCENT_HI))
-            .fill(ACCENT_SOFT)
-            .stroke(Stroke::new(1.0_f32, ACCENT_LINE))
-            .corner_radius(CornerRadius::same(8));
-        if ui.add(add_btn).clicked() {
-            state.toggle_drawer(ActiveDrawer::AddHarness);
-        }
-    });
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct ProviderQuotas {
     pub claude_5h: Option<u8>,

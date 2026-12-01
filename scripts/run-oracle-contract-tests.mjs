@@ -8,12 +8,16 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ORACLE_SERVER = 'D:/mystation/my-station/server/index.mjs';
-const ORACLE_FIXTURES = 'D:/mystation/my-station/tests/fixtures/otel';
-const BIN = process.env.STATION_BIN || 'D:/mystation/cargo-target/debug/agents-station.exe';
+const ROOT = path.resolve(import.meta.dirname, '..');
+const ORACLE_DIR = process.env.ORACLE_DIR || path.resolve(import.meta.dirname, '../../my-station');
+const ORACLE_SERVER = path.join(ORACLE_DIR, 'server/index.mjs');
+const ORACLE_FIXTURES = path.join(ORACLE_DIR, 'tests/fixtures/otel');
+const BIN =
+  process.env.STATION_BIN ||
+  path.resolve(
+    import.meta.dirname,
+    `../../cargo-target/debug/agents-station${process.platform === 'win32' ? '.exe' : ''}`,
+  );
 const SOAK_SECONDS = Number(process.env.SOAK_SECONDS || 70);
 
 function getFreePort() {

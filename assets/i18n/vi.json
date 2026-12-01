@@ -722,7 +722,7 @@
     "copyMessage": "Chép tin nhắn",
     "today": "Hôm nay",
     "yesterday": "Hôm qua",
-    "date": "{dd}/{mm}",
+    "date": "{d}/{mon}",
     "chatEmpty": "Chưa có hội thoại nào để hiện.",
     "todosEmpty": "Chưa có việc nào",
     "steps": "{n} bước",

@@ -289,11 +289,18 @@ pub async fn get_log(
                 return Ok(Json(json!({ "ok": true, "items": items })));
             }
             if let Some(path) = tp {
+                let sid_owned = sid.clone();
                 let items = tokio::task::spawn_blocking(move || {
                     if is_opencode {
                         crate::store::antigravity_runs::read_opencode_history(&path, limit)
                     } else {
-                        crate::store::codex_history::read_codex_history(&path, limit)
+                        let codex_root = crate::config::home_dir().join(".codex");
+                        crate::store::codex_history::read_codex_history_verified(
+                            &path,
+                            &codex_root,
+                            sid_owned.strip_prefix("codex:"),
+                            limit,
+                        )
                     }
                 })
                 .await

@@ -9,7 +9,7 @@ Status: 587 verified `[x]` | 0 partial/stubbed `[~]` | 0 unported `[ ]` | 587 to
 ## P0 — Bootstrap & Guardrails
 
 - [x] workspace/Cargo.toml & 6 crates -> `Cargo.toml`, `crates/station-{core,launcher,canvas2d,3d,ui,app}` (verified: `cargo test --workspace`, target on `D:\mystation\cargo-target` = 1.99 GB)
-- [x] scripts/sync-assets.mjs & Vietnamese/Thai TTF fonts -> `scripts/sync-assets.mjs`, `crates/station-ui/src/fonts.rs`, `assets/` (verified: 25 TTF fonts decoded, 119 assets/i18n synced, `bundled_fonts_cover_vietnamese_thai_and_ascii_glyphs` PASS)
+- [x] scripts/sync-assets.mjs & Vietnamese/Thai TTF fonts -> `scripts/sync-assets.mjs`, `crates/station-ui/src/fonts.rs`, `assets/` (verified: 25 TTF fonts decoded, 3 compiled JSON locale bundles synced, `bundled_fonts_cover_vietnamese_thai_and_ascii_glyphs` PASS)
 - [x] station-app CLI, Win32 single-instance mutex & GPU selector -> `crates/station-app/src/{cli,instance,gpu,tray}.rs` (verified: CLI/mutex/show-event/GPU/TrayDaemon unit tests PASS + live TrayDaemon Private WS = 2.96 MB <= 45 MB)
 - [x] station-app --capture-scene smoke PNG harness -> `crates/station-app/src/capture.rs`, `crates/station-app/tests/capture_smoke.rs` (verified: composited 3D + Vietnamese/Thai `bevy_egui` HUD PNG, 104.2 MB Private Working Set)
 
@@ -146,7 +146,7 @@ Status: 587 verified `[x]` | 0 partial/stubbed `[~]` | 0 unported `[ ]` | 587 to
 - [x] src/office/world/pro/pieces.js -> `crates/station-3d/src/pro_floor.rs` (reception, 2 restrooms, water cooler, 4 dining tables, 2 phone booths, foosball verified)
 - [x] src/office/world/pro/wing.js -> `crates/station-3d/src/hq_wing.rs` (4 dept rooms, 44 desks, dept signs & sprint boards verified `v2-gate-hq.png`)
 - [x] src/office/world/props/aquarium.js -> `crates/station-3d/src/props.rs` (gravel, rocks, 9 seaweeds, 7 tangent-facing fish, 10 bubbles, flake feed verified)
-- [x] src/office/world/props/arcade.js -> `crates/station-3d/src/props_detail/leisure.rs` + `station-canvas2d/src/tv_games.rs` (zero-alloc 128×96 live Space Invaders + coin insert + marquee verified)
+- [x] src/office/world/props/arcade.js -> `crates/station-3d/src/props_detail/leisure.rs` + `station-canvas2d/src/tv_games.rs` (zero-alloc 96×72 live Space Invaders + coin insert + marquee verified)
 - [x] src/office/world/props/billiards.js -> `crates/station-3d/src/props_detail/leisure.rs` (16 numbered balls, 6 pockets, cue stand + 6 cues, chalk, break physics verified)
 - [x] src/office/world/props/bins.js -> `crates/station-3d/src/props_detail/shredder_cups.rs` (per-desk waste bins synced to context % verified)
 - [x] src/office/world/props/cat.js -> `crates/station-3d/src/props_detail/cat.rs` (20+ part articulated tabby, 4 legs, 6-joint tail, sofa hop, pet hearts verified)
@@ -162,7 +162,7 @@ Status: 587 verified `[x]` | 0 partial/stubbed `[~]` | 0 unported `[ ]` | 587 to
 - [x] src/office/world/props/string-lights.js -> `crates/station-3d/src/props.rs::StringLightsRoot` (sagging catenary bulbs + seasonal palettes verified `v2-gate-pro-night.png`)
 - [x] src/office/world/props/switches.js -> `crates/station-3d/src/props.rs::WallSwitch` (working lever toggling room lamps + night reset sync verified)
 - [x] src/office/world/props/trinkets.js -> `crates/station-3d/src/desks.rs` + `crates/station-3d/src/props.rs` (per-desk trinkets, night hooks, deterministic RNG verified)
-- [x] src/office/world/props/tv-games.js -> `crates/station-canvas2d/src/tv_games.rs::TvGamesSim` (zero-alloc 256×144 `GOAL STARS`, `SAIGON RUSH`, `ROOFTOP FIGHT` + title attract verified)
+- [x] src/office/world/props/tv-games.js -> `crates/station-canvas2d/src/tv_games.rs::TvGamesSim` (zero-alloc 384×216 `GOAL STARS`, `SAIGON RUSH`, `ROOFTOP FIGHT` + title attract verified)
 - [x] src/office/world/props/tv.js -> `crates/station-3d/src/props_detail/leisure.rs::WallTv` (live machine stats wall TV verified)
 - [x] src/office/world/props/update.js -> `crates/station-3d/src/props.rs` + `props_detail/{cat,leisure,microwave,shredder_cups}.rs` (all prop update systems verified)
 - [x] src/office/world/props/vacuum.js -> `crates/station-3d/src/props.rs::RobotVacuum` (patrolling walk graph + parented `VacuumLed` & spinning brushes verified)
@@ -218,7 +218,7 @@ Status: 587 verified `[x]` | 0 partial/stubbed `[~]` | 0 unported `[ ]` | 587 to
 - [x] src/office/people/payday.js -> `crates/station-3d/src/cast/street_outings.rs` (workday payday 5th/10th/25th/last-weekday outdoor ATM queue tested)
 - [x] src/office/people/photobooth.js -> `crates/station-3d/src/cast/street_outings.rs` (release-tag Korean photobooth outdoor route, 4-frame flash + `Shutter` SFX & recall cleanup tested)
 - [x] src/office/people/pickle.js -> `crates/station-3d/src/cast/street_outings.rs` (green-CI after-hours outdoor pickleball rally with `Paddle` tested)
-- [x] src/office/people/rounds.js -> `crates/station-3d/src/cast/staff_roles.rs` (evening-only Cleaner 19:00–20:15, Shopee courier, & staff patrol rounds tested)
+- [x] src/office/people/rounds.js -> `crates/station-3d/src/cast/staff_roles.rs` (evening-only Cleaner 18:30–20:15, Shopee courier, & staff patrol rounds tested)
 - [x] src/office/people/staff.js -> `crates/station-3d/src/cast/staff_roles.rs` (all 9 office staff roles spawned & 0-leak verified)
 - [x] src/office/people/team-lines.js -> `crates/station-3d/src/people.rs::update_team_lines_system` (focus-gated dashed 3D `TeamLineDash` segments tested)
 - [x] src/office/people/teatime.js -> `crates/station-3d/src/cast/meals_breaks.rs` (Friday 16:00 bubble-tea `Boba` routine tested)
