@@ -836,8 +836,9 @@ pub(super) fn try_handle(
                                     if let Some(cli) =
                                         station_core::state::tasks::resolve_agent_cli("claude")
                                     {
-                                        station_core::state::bg_sessions::stop_claude_bg(
+                                        station_core::state::bg_sessions::stop_claude_bg_with_args(
                                             &cli.file,
+                                            &cli.args,
                                             &jid,
                                             &[],
                                         );
