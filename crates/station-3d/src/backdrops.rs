@@ -474,6 +474,16 @@ pub fn unload_backdrop(
     }
     commands.remove_resource::<crate::street::CityStreetNav>();
     backdrop_assets.purge(meshes, materials, images);
+    commands.queue(|world: &mut World| {
+        if let Some(mut shop_mats) =
+            world.get_resource_mut::<Assets<crate::shaders::ShopInteriorMaterial>>()
+        {
+            let ids: Vec<_> = shop_mats.ids().collect();
+            for id in ids {
+                shop_mats.remove(id);
+            }
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -513,7 +523,7 @@ pub fn spawn_backdrop(
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_backdrop_with_quality(
     commands: &mut Commands,
-    _pal: &mut WorldPalette,
+    pal: &mut WorldPalette,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
@@ -526,6 +536,43 @@ pub fn spawn_backdrop_with_quality(
     city: &str,
     temp_c: f32,
     quality: crate::quality::EffectiveQuality,
+) {
+    spawn_backdrop_with_quality_and_chibi(
+        commands,
+        pal,
+        meshes,
+        materials,
+        images,
+        backdrop_assets,
+        brands,
+        fonts,
+        spec,
+        kind,
+        night,
+        city,
+        temp_c,
+        quality,
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_backdrop_with_quality_and_chibi(
+    commands: &mut Commands,
+    pal: &mut WorldPalette,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    backdrop_assets: &mut BackdropAssets,
+    brands: &mut BrandRegistry,
+    fonts: &mut FontEngine,
+    spec: &LayoutSpec,
+    kind: BackdropKind,
+    night: bool,
+    city: &str,
+    temp_c: f32,
+    quality: crate::quality::EffectiveQuality,
+    chibi_cache: Option<&crate::chibi_meshes::ChibiMeshCache>,
 ) {
     backdrop_assets.active = Some(kind);
     commands.insert_resource(kind);
@@ -550,7 +597,7 @@ pub fn spawn_backdrop_with_quality(
             );
         }
         BackdropKind::Countryside => {
-            crate::street::country_beach::spawn_countryside_backdrop(
+            crate::street::country_beach::spawn_countryside_backdrop_with_chibi(
                 commands,
                 meshes,
                 materials,
@@ -559,6 +606,8 @@ pub fn spawn_backdrop_with_quality(
                 fonts,
                 spec,
                 night,
+                pal,
+                chibi_cache,
             );
         }
         BackdropKind::Beach => {
@@ -805,5 +854,84 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn unload_backdrop_purges_shop_interior_materials() {
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let spec = LayoutSpec::for_layout(OfficeLayout::Pro);
+
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(Assets::<crate::shaders::ShopInteriorMaterial>::default());
+        world.insert_resource(BackdropAssets::default());
+        let pal = {
+            let mut meshes = world.resource_mut::<Assets<Mesh>>();
+            WorldPalette::new(&mut meshes)
+        };
+        world.insert_resource(pal);
+
+        let mut fonts = FontEngine::from_assets_dir(&assets_dir);
+        let mut brands = BrandRegistry::new(assets_dir);
+
+        world.resource_scope(|world, mut pal: Mut<WorldPalette>| {
+            world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+                world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                    world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                        world.resource_scope(|world, mut ba: Mut<BackdropAssets>| {
+                            let mut cmds = world.commands();
+                            spawn_backdrop(
+                                &mut cmds,
+                                &mut pal,
+                                &mut meshes,
+                                &mut mats,
+                                &mut imgs,
+                                &mut ba,
+                                &mut brands,
+                                &mut fonts,
+                                &spec,
+                                BackdropKind::City,
+                                false,
+                                "hcm",
+                                31.0,
+                            );
+                        });
+                    });
+                });
+            });
+        });
+        world.flush();
+        assert!(
+            world
+                .resource::<Assets<crate::shaders::ShopInteriorMaterial>>()
+                .len()
+                > 0,
+            "City backdrop must allocate ShopInteriorMaterials"
+        );
+
+        let mut ss = bevy::ecs::system::SystemState::<(
+            Commands,
+            Query<Entity, With<BackdropEntity>>,
+            ResMut<BackdropAssets>,
+            ResMut<Assets<Mesh>>,
+            ResMut<Assets<StandardMaterial>>,
+            ResMut<Assets<Image>>,
+        )>::new(&mut world);
+        {
+            let (mut cmds, q, mut ba, mut meshes, mut mats, mut imgs) = ss.get_mut(&mut world);
+            unload_backdrop(&mut cmds, &q, &mut ba, &mut meshes, &mut mats, &mut imgs);
+        }
+        ss.apply(&mut world);
+        world.flush();
+
+        assert_eq!(
+            world
+                .resource::<Assets<crate::shaders::ShopInteriorMaterial>>()
+                .len(),
+            0,
+            "unload_backdrop must purge all ShopInteriorMaterial handles"
+        );
     }
 }

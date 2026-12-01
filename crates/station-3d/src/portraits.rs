@@ -157,8 +157,23 @@ impl PortraitStudio {
         self.ready_cards.contains(&look)
     }
 
-    pub fn invalidate_headshots(&mut self) {
-        self.headshots.clear();
+    pub fn invalidate_headshots(&mut self, images: &mut Assets<Image>) {
+        let mut old_ids = HashSet::new();
+        for (_, handle) in self.headshots.drain() {
+            old_ids.insert(handle.id());
+            images.remove(&handle);
+        }
+        self.pending.retain(|job| match job {
+            PortraitJob::Headshot { handle, .. } => {
+                old_ids.insert(handle.id());
+                images.remove(handle);
+                false
+            }
+            PortraitJob::DuoCard { .. } => true,
+        });
+        if !old_ids.is_empty() {
+            self.tracked_images.retain(|h| !old_ids.contains(&h.id()));
+        }
         self.ready_headshots.clear();
         self.queued_keys.clear();
     }
@@ -632,5 +647,18 @@ mod tests {
             }
             other => panic!("expected transparent Custom clear color, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn invalidate_headshots_removes_images_from_assets() {
+        let mut imgs = Assets::<Image>::default();
+        let mut studio = PortraitStudio::default();
+        let mut cfg = ChibiConfig::for_agent("claude", "Alice", 0);
+        cfg.look = ChibiLook::Pixar;
+        let _h = studio.queue_headshot(&mut imgs, "k1".to_owned(), cfg, 0);
+        assert_eq!(imgs.len(), 1);
+        studio.invalidate_headshots(&mut imgs);
+        assert_eq!(imgs.len(), 0, "invalidate_headshots must remove old headshot images from Assets<Image>");
+        assert!(studio.headshots.is_empty());
     }
 }

@@ -1021,8 +1021,144 @@ fn spawn_flapping_bird(
  * 1:1 COUNTRYSIDE BACKDROP (`countryside.js`)
  * ============================================================================ */
 
+fn spawn_rigged_countryside_kids(
+    commands: &mut Commands,
+    cache: &crate::chibi_meshes::ChibiMeshCache,
+    pal: &mut crate::palette::WorldPalette,
+    materials: &mut Assets<StandardMaterial>,
+    chibi_kids: &[(usize, f32, f32, &'static str)],
+) -> (Vec<Entity>, Vec<Handle<StandardMaterial>>) {
+    let styles = [
+        crate::chibi_meshes::HairStyle::Plain,
+        crate::chibi_meshes::HairStyle::Bob,
+        crate::chibi_meshes::HairStyle::Ponytail,
+    ];
+    pal.with_transient_materials(|pal| {
+        let mut roots = Vec::with_capacity(chibi_kids.len());
+        for &(idx, kx, kz, col) in chibi_kids {
+            let mut cfg = crate::chibi::ChibiConfig::for_agent(
+                "kid",
+                &format!("kid-{idx}"),
+                idx + 17,
+            );
+            cfg.shirt = col;
+            cfg.hair = "#2B2420";
+            cfg.pants = "#2F3B52";
+            cfg.hair_style = styles[idx % styles.len()];
+            cfg.accessory = None;
+            cfg.has_lanyard = false;
+            cfg.has_coat = false;
+            cfg.has_outerwear = false;
+            let root = crate::chibi::spawn_chibi(
+                commands,
+                cache,
+                pal,
+                materials,
+                &cfg,
+                Vec3::new(kx, GY, kz),
+                -PI * 0.75,
+                crate::chibi::WorkerAnim::Wait,
+                idx as f32 * 1.1,
+                false,
+            );
+            commands.entity(root).insert((
+                BackdropEntity,
+                Transform::from_xyz(kx, GY, kz)
+                    .with_rotation(Quat::from_rotation_y(-PI * 0.75))
+                    .with_scale(Vec3::splat(0.6)),
+            ));
+            roots.push(root);
+        }
+        roots
+    })
+}
+
+fn enqueue_countryside_chibi_kids(
+    commands: &mut Commands,
+    fallback_kids_ent: Option<Entity>,
+    chibi_kids: Vec<(usize, f32, f32, &'static str)>,
+    retried: bool,
+) {
+    commands.queue(move |world: &mut World| {
+        if !world.contains_resource::<crate::chibi_meshes::ChibiMeshCache>()
+            || !world.contains_resource::<crate::palette::WorldPalette>()
+            || !world.contains_resource::<BackdropAssets>()
+        {
+            if !retried {
+                let mut cmds = world.commands();
+                enqueue_countryside_chibi_kids(&mut cmds, fallback_kids_ent, chibi_kids, true);
+            }
+            return;
+        }
+        if let Some(fb) = fallback_kids_ent {
+            let _ = world.despawn(fb);
+        }
+        let (spawned, transient_mats) =
+            world.resource_scope(|world, cache: Mut<crate::chibi_meshes::ChibiMeshCache>| {
+                world.resource_scope(|world, mut pal: Mut<crate::palette::WorldPalette>| {
+                    world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                        let mut cmds = world.commands();
+                        spawn_rigged_countryside_kids(
+                            &mut cmds,
+                            &cache,
+                            &mut pal,
+                            &mut mats,
+                            &chibi_kids,
+                        )
+                    })
+                })
+            });
+        if let Some(mut ba) = world.get_resource_mut::<BackdropAssets>() {
+            ba.track_materials(transient_mats);
+        }
+        let _ = spawned;
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_countryside_backdrop(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    ba: &mut BackdropAssets,
+    fonts: &mut FontEngine,
+    spec: &LayoutSpec,
+    night: bool,
+) {
+    spawn_countryside_backdrop_inner(
+        commands, meshes, materials, images, ba, fonts, spec, night, None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_countryside_backdrop_with_chibi(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    ba: &mut BackdropAssets,
+    fonts: &mut FontEngine,
+    spec: &LayoutSpec,
+    night: bool,
+    pal: &mut crate::palette::WorldPalette,
+    chibi_cache: Option<&crate::chibi_meshes::ChibiMeshCache>,
+) {
+    spawn_countryside_backdrop_inner(
+        commands,
+        meshes,
+        materials,
+        images,
+        ba,
+        fonts,
+        spec,
+        night,
+        chibi_cache.map(|c| (pal, c)),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_countryside_backdrop_inner(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
@@ -1031,6 +1167,7 @@ pub fn spawn_countryside_backdrop(
     _fonts: &mut FontEngine,
     spec: &LayoutSpec,
     night: bool,
+    pal_and_cache: Option<(&mut crate::palette::WorldPalette, &crate::chibi_meshes::ChibiMeshCache)>,
 ) {
     let mut rng = CityRng::new(712);
     let excl = terrace_exclusion(spec.layout);
@@ -1834,74 +1971,16 @@ pub fn spawn_countryside_backdrop(
             Transform::from_translation(base_pos).with_rotation(Quat::from_rotation_y(FRAC_PI_4)),
         ));
     }
-    let kids_mat = ba.mat(materials, "#FFFFFF", 0.75, 0.0);
-    let fallback_kids_ent = kids_b.spawn(commands, meshes, ba, kids_mat);
     if !chibi_kids.is_empty() {
-        commands.queue(move |world: &mut World| {
-            if !world.contains_resource::<crate::chibi_meshes::ChibiMeshCache>()
-                || !world.contains_resource::<crate::palette::WorldPalette>()
-            {
-                return;
-            }
-            if let Some(fb) = fallback_kids_ent {
-                let _ = world.despawn(fb);
-            }
-            let styles = [
-                crate::chibi_meshes::HairStyle::Plain,
-                crate::chibi_meshes::HairStyle::Bob,
-                crate::chibi_meshes::HairStyle::Ponytail,
-            ];
-            let (spawned, transient_mats): (Vec<Entity>, Vec<Handle<StandardMaterial>>) =
-                world.resource_scope(|world, cache: Mut<crate::chibi_meshes::ChibiMeshCache>| {
-                    world.resource_scope(|world, mut pal: Mut<crate::palette::WorldPalette>| {
-                        world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
-                            pal.with_transient_materials(|pal| {
-                                let mut cmds = world.commands();
-                                let mut roots = Vec::with_capacity(chibi_kids.len());
-                                for (idx, kx, kz, col) in chibi_kids {
-                                    let mut cfg = crate::chibi::ChibiConfig::for_agent(
-                                        "kid",
-                                        &format!("kid-{idx}"),
-                                        idx + 17,
-                                    );
-                                    cfg.shirt = col;
-                                    cfg.hair = "#2B2420";
-                                    cfg.pants = "#2F3B52";
-                                    cfg.hair_style = styles[idx % styles.len()];
-                                    cfg.accessory = None;
-                                    cfg.has_lanyard = false;
-                                    cfg.has_coat = false;
-                                    cfg.has_outerwear = false;
-                                    let root = crate::chibi::spawn_chibi(
-                                        &mut cmds,
-                                        &cache,
-                                        pal,
-                                        &mut mats,
-                                        &cfg,
-                                        Vec3::new(kx, GY, kz),
-                                        -PI * 0.75,
-                                        crate::chibi::WorkerAnim::Wait,
-                                        idx as f32 * 1.1,
-                                        false,
-                                    );
-                                    cmds.entity(root).insert((
-                                        BackdropEntity,
-                                        Transform::from_xyz(kx, GY, kz)
-                                            .with_rotation(Quat::from_rotation_y(-PI * 0.75))
-                                            .with_scale(Vec3::splat(0.6)),
-                                    ));
-                                    roots.push(root);
-                                }
-                                roots
-                            })
-                        })
-                    })
-                });
-            if let Some(mut ba) = world.get_resource_mut::<BackdropAssets>() {
-                ba.track_materials(transient_mats);
-            }
-            let _ = spawned;
-        });
+        if let Some((pal, cache)) = pal_and_cache {
+            let (_roots, transient_mats) =
+                spawn_rigged_countryside_kids(commands, cache, pal, materials, &chibi_kids);
+            ba.track_materials(transient_mats);
+        } else {
+            let kids_mat = ba.mat(materials, "#FFFFFF", 0.75, 0.0);
+            let fallback_kids_ent = kids_b.spawn(commands, meshes, ba, kids_mat);
+            enqueue_countryside_chibi_kids(commands, fallback_kids_ent, chibi_kids, false);
+        }
     }
 
     // 12. 260 night fireflies drifting & pulsing over fields and bamboo (`countryside.js:162-179`)

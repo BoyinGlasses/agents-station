@@ -377,7 +377,7 @@ pub fn spawn_full_office_world_with_life_and_quality(
         life_state,
         &chibi_cache,
     );
-    backdrops::spawn_backdrop_with_quality(
+    backdrops::spawn_backdrop_with_quality_and_chibi(
         commands,
         &mut pal,
         meshes,
@@ -392,6 +392,7 @@ pub fn spawn_full_office_world_with_life_and_quality(
         &life_state.weather_city,
         life_state.temp_c.unwrap_or(31.0),
         effective_quality,
+        Some(&chibi_cache),
     );
     brands.clear();
     interact::spawn_hover_ring(commands, &mut pal, materials);
@@ -464,6 +465,18 @@ pub fn unload_full_office_world(
                 a.remove(id);
             }
         }
+        let mut drained_boosts = Vec::new();
+        if let Some(mut pc) = world.get_resource_mut::<interact::PlaceCardState>() {
+            drained_boosts = pc.take_temp_boost_mats();
+            *pc = interact::PlaceCardState::default();
+        }
+        if !drained_boosts.is_empty()
+            && let Some(mut mats) = world.get_resource_mut::<Assets<StandardMaterial>>()
+        {
+            for h in drained_boosts {
+                mats.remove(&h);
+            }
+        }
     });
     commands.remove_resource::<WorldPalette>();
     commands.remove_resource::<BackdropAssets>();
@@ -478,7 +491,6 @@ pub fn unload_full_office_world(
     commands.insert_resource(cast::OfficeGamesState::default());
     commands.insert_resource(cast::MealsBreaksState::default());
     commands.insert_resource(cast::StreetOutingsState::default());
-    commands.insert_resource(interact::PlaceCardState::default());
     life_systems::reset_life_resources(commands);
 }
 
@@ -1558,5 +1570,50 @@ pub(crate) mod tests {
         assert_eq!(world.resource::<Assets<shaders::CupSteamMaterial>>().len(), 0);
         assert_eq!(world.resource::<Assets<shaders::ShopInteriorMaterial>>().len(), 0);
         assert_eq!(world.resource::<Assets<shaders::VelvetSheenMaterial>>().len(), 0);
+    }
+
+    #[test]
+    fn countryside_initial_spawn_creates_chibi_kids() {
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(SharedFontEngine::new(assets_dir.clone()));
+
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut shared_fonts: Mut<SharedFontEngine>| {
+                        let fonts = shared_fonts.get_or_init();
+                        let mut cmds = world.commands();
+                        spawn_full_office_world_with_life_and_quality(
+                            &mut cmds,
+                            &mut meshes,
+                            &mut mats,
+                            &mut imgs,
+                            fonts,
+                            &assets_dir,
+                            OfficeLayout::Pro,
+                            BackdropKind::Countryside,
+                            ChibiLook::Pixar,
+                            false,
+                            &life::OfficeLifeState::default(),
+                            quality::EffectiveQuality::Medium,
+                        );
+                    });
+                });
+            });
+        });
+        world.flush();
+
+        let kid_count = world
+            .query_filtered::<Entity, (With<chibi::ChibiWorker>, With<BackdropEntity>)>()
+            .iter(&world)
+            .count();
+        assert!(
+            kid_count >= 2,
+            "Countryside initial boot must spawn rigged chibi kids, got {kid_count}"
+        );
     }
 }

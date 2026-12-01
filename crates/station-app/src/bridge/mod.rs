@@ -1397,7 +1397,7 @@ fn process_ui_actions(
                     .as_deref()
                     .map(|q| q.effective)
                     .unwrap_or(ui.effective_quality);
-                station_3d::backdrops::spawn_backdrop_with_quality(
+                station_3d::backdrops::spawn_backdrop_with_quality_and_chibi(
                     &mut commands,
                     p,
                     meshes,
@@ -1412,6 +1412,7 @@ fn process_ui_actions(
                     active_city,
                     active_temp,
                     eff_q,
+                    world_params.chibi_meshes.as_deref(),
                 );
                 brands.clear();
             }

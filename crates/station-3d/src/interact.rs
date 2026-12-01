@@ -78,6 +78,10 @@ impl PlaceCardState {
         }
         self.outlined_root = None;
     }
+
+    pub fn take_temp_boost_mats(&mut self) -> Vec<Handle<StandardMaterial>> {
+        std::mem::take(&mut self.temp_boost_mats)
+    }
 }
 
 #[derive(Component)]

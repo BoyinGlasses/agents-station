@@ -61,8 +61,10 @@ pub(super) fn try_handle(
             UiAction::SetChibiLook(look) => {
                 ui.chibi_look = look;
                 ui.portraits.headshots.clear();
-                if let Some(ps) = world_params.portrait_studio.as_deref_mut() {
-                    ps.invalidate_headshots();
+                if let Some(ps) = world_params.portrait_studio.as_deref_mut()
+                    && let Some(imgs) = world_params.images.as_deref_mut()
+                {
+                    ps.invalidate_headshots(imgs);
                 }
                 if ui.view_mode == ViewMode::Mode3D {
                     *pending_op = PendingWorldOp::Rebuild3d;
