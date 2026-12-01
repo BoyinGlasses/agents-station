@@ -466,7 +466,14 @@ impl CodexAccounts {
                 .chars()
                 .take(24)
                 .collect();
-                let slug = format!("codex-{}", self.data.accounts.len() + 1);
+                let mut n = 1usize;
+                let slug = loop {
+                    let cand = format!("codex-{n}");
+                    if !self.data.accounts.iter().any(|a| a.slug == cand) {
+                        break cand;
+                    }
+                    n += 1;
+                };
                 self.data.accounts.push(AiAccountSlot {
                     slug: slug.clone(),
                     label,
@@ -1059,5 +1066,31 @@ sleep 60\n",
         assert_eq!(leftover_tmps, 0, "cancel must remove temporary _login-* CODEX_HOME dir");
 
         unsafe { std::env::remove_var("OFFICE_CODEX_BIN") };
+    }
+
+    #[test]
+    fn codex_accounts_add_after_delete_does_not_collide_slug() {
+        let dir2 = tempfile::tempdir().unwrap();
+        let mut mgr2 = CodexAccounts::load_with_seat(&dir2.path().join("data"), dir2.path().join("seat"));
+        let r1 = mgr2.mutate("add", &json!({ "label": "A" }));
+        let r2 = mgr2.mutate("add", &json!({ "label": "B" }));
+        let s1 = r1["slug"].as_str().unwrap().to_owned();
+        let s2 = r2["slug"].as_str().unwrap().to_owned();
+        assert_ne!(s1, s2);
+        std::fs::create_dir_all(dir2.path().join("data").join("codex-accounts").join(&s2)).unwrap();
+        std::fs::write(
+            dir2.path().join("data").join("codex-accounts").join(&s2).join("auth.json"),
+            r#"{"tokens":{"access_token":"t"}}"#,
+        )
+        .unwrap();
+        assert_eq!(mgr2.mutate("use", &json!({ "id": s2 }))["ok"], true);
+        assert_eq!(mgr2.mutate("remove", &json!({ "id": s1 }))["ok"], true);
+        let r3 = mgr2.mutate("add", &json!({ "label": "C" }));
+        assert_eq!(r3["ok"], true);
+        assert_ne!(
+            r3["slug"].as_str().unwrap(),
+            s2.as_str(),
+            "adding after deleting first Codex slot must not collide with remaining '{s2}'"
+        );
     }
 }

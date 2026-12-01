@@ -1123,19 +1123,21 @@ impl OfficeState {
         )
     }
 
+    pub fn perm_wire_json(&self, perm: &PendingPerm) -> Value {
+        let meta = if perm.kind == "denied" {
+            self.chat.by_id(&perm.id).and_then(|m| m.deny.as_ref())
+        } else {
+            None
+        };
+        perm_wire_json(perm, self.hold_tool_input(&perm.id), meta)
+    }
+
     pub fn snapshot_json(&self, local: bool, lang: &str) -> Value {
         let sessions: Vec<&SessionRecord> = self.sessions.values().collect();
         let perms: Vec<Value> = self
             .pending_perms
             .values()
-            .map(|p| {
-                let meta = if p.kind == "denied" {
-                    self.chat.by_id(&p.id).and_then(|m| m.deny.as_ref())
-                } else {
-                    None
-                };
-                perm_wire_json(p, self.hold_tool_input(&p.id), meta)
-            })
+            .map(|p| self.perm_wire_json(p))
             .collect();
         let stuck: Vec<Value> = self
             .sessions

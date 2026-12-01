@@ -242,6 +242,11 @@ impl ClaudeAccounts {
         write_bytes_atomic(&dst, &bytes).is_ok()
     }
 
+    /// Returns the custom `CLAUDE_CONFIG_DIR` for the active secondary seat (`None` for main).
+    pub fn active_dir(&self) -> Option<PathBuf> {
+        (!self.data.active.is_empty()).then(|| self.dir_for(&self.data.active))
+    }
+
     pub fn view(&self) -> Value {
         let mut ordered = Vec::new();
         for slug in &self.data.order {

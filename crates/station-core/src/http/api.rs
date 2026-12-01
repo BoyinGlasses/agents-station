@@ -1042,7 +1042,11 @@ pub async fn get_panel(
             office.bar_last_seen_ms = now;
         }
         let sessions = office.sessions.values().cloned().collect::<Vec<_>>();
-        let perms = office.pending_perms.values().cloned().collect::<Vec<_>>();
+        let perms = office
+            .pending_perms
+            .values()
+            .map(|p| office.perm_wire_json(p))
+            .collect::<Vec<_>>();
         drop(office);
         let accts = if local {
             Some(
@@ -1403,10 +1407,25 @@ pub async fn post_tenure(
     }
     let name = body.get("name").and_then(Value::as_str).unwrap_or("");
     let op = body.get("op").and_then(Value::as_str).unwrap_or("");
+    let farewell_days = state
+        .prefs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get("farewellDays")
+        .and_then(Value::as_u64)
+        .unwrap_or(30) as u32;
+    let live: HashSet<String> = state
+        .office
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .sessions
+        .values()
+        .map(|s| s.name.clone())
+        .collect();
     let mut tenure = state.tenure.lock().unwrap_or_else(|e| e.into_inner());
     let ok = match op {
         "official" => tenure.mark_official(name, now_ms()),
-        "farewell" => tenure.mark_farewell(name, 30, now_ms(), false),
+        "farewell" => tenure.mark_farewell(name, farewell_days, now_ms(), live.contains(name)),
         _ => false,
     };
     Ok(Json(json!({ "ok": ok })))
@@ -2113,11 +2132,7 @@ pub async fn post_tasks(
             .claude_accounts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .view()
-            .get("dir")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(std::path::PathBuf::from)
+            .active_dir()
     } else {
         None
     };

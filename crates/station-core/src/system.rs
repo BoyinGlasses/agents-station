@@ -1316,7 +1316,15 @@ impl SystemMonitor {
                     || snap
                         .claude
                         .iter()
-                        .any(|c| c.get("pid").and_then(Value::as_u64) == Some(pid as u64));
+                        .any(|c| c.get("pid").and_then(Value::as_u64) == Some(pid as u64))
+                    || snap
+                        .orphans
+                        .iter()
+                        .any(|o| o.get("pid").and_then(Value::as_u64) == Some(pid as u64))
+                    || snap.tips.iter().any(|t| {
+                        t.get("action").and_then(Value::as_str) == Some("kill")
+                            && t.get("target").and_then(Value::as_u64) == Some(pid as u64)
+                    });
                 if !offered {
                     return json!({ "ok": false, "message": "Target not offered" });
                 }
@@ -1594,5 +1602,78 @@ mod tests {
         let pids: Vec<u32> = snap.dev_servers.iter().map(|d| d.pid).collect();
         assert!(!pids.contains(&4001), "Session 0 service PID must be excluded from dev_servers: {pids:?}");
         assert!(pids.contains(&4002), "Interactive user session dev server must be included: {pids:?}");
+    }
+
+    #[test]
+    fn system_kill_accepts_orphan_leak_and_hot_targets() {
+        struct MockOrphanKillPlatform;
+        impl Platform for MockOrphanKillPlatform {
+            fn name(&self) -> &'static str { "Windows" }
+            fn processes(&self) -> ProcSnapshot {
+                let mut procs = HashMap::new();
+                for (pid, mem, cpu) in [(5001u32, 120 * MB, 95.0f32), (5002u32, 460 * MB, 2.0f32)] {
+                    procs.insert(
+                        pid,
+                        ProcRow {
+                            pid,
+                            ppid: 1,
+                            pgid: pid,
+                            uid: 1,
+                            rss: mem,
+                            mem,
+                            start: 100,
+                            up: 1200,
+                            cpu_sec: 500.0,
+                            cpu_pct: cpu,
+                            comm: "python.exe".into(),
+                            args: format!("python worker_{pid}.py"),
+                        },
+                    );
+                }
+                ProcSnapshot { procs, kids: HashMap::new() }
+            }
+            fn lite_procs(&self) -> HashMap<u32, ProcRow> { self.processes().procs }
+            fn memory(&self) -> MemStats {
+                MemStats { total: 8 * GB, used: 3 * GB, compressed: 0, swap_total: 4 * GB, swap_used: 0, pressure: "normal".into() }
+            }
+            fn disk(&self) -> DiskStats { DiskStats { total: 100 * GB, free: 50 * GB, used: 50 * GB } }
+            fn listeners(&self) -> HashMap<u32, HashSet<u16>> { HashMap::new() }
+            fn established(&self) -> HashMap<u16, u32> { HashMap::new() }
+            fn idle_seconds(&self) -> Option<f64> { Some(0.0) }
+            fn terminate_pid(&self, _: u32, _: bool) -> bool { true }
+            fn is_pid_alive(&self, _: u32) -> bool { true }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mon = SystemMonitor::new(Arc::new(MockOrphanKillPlatform), dir.path().to_path_buf());
+        let now = now_ms();
+        {
+            let mut inner = mon.inner.lock().unwrap();
+            inner.proc_hist.insert(
+                (5001, 100),
+                ProcUsageEntry {
+                    samples: vec![(now, 120 * MB)],
+                    hot_since: Some(now.saturating_sub(HOT_CPU_WINDOW_MS + 60_000)),
+                    last_cpu_pct: 95.0,
+                },
+            );
+            inner.proc_hist.insert(
+                (5002, 100),
+                ProcUsageEntry {
+                    samples: vec![
+                        (now.saturating_sub(840_000), 100 * MB),
+                        (now.saturating_sub(560_000), 220 * MB),
+                        (now.saturating_sub(280_000), 340 * MB),
+                        (now, 460 * MB),
+                    ],
+                    hot_since: None,
+                    last_cpu_pct: 2.0,
+                },
+            );
+        }
+        let res_hot = mon.action("kill", Some(&json!(5001)), false, Some(100));
+        assert_eq!(res_hot["ok"], true, "kill must accept hot orphan PID: {res_hot}");
+        let res_leak = mon.action("kill", Some(&json!(5002)), false, Some(100));
+        assert_eq!(res_leak["ok"], true, "kill must accept leak tip target PID: {res_leak}");
     }
 }

@@ -4,6 +4,19 @@ use std::collections::HashMap;
 pub const DEFAULT_AUTO_RESUME_ENABLED: bool = true;
 
 fn valid_uuid_sid(sid: &str) -> bool {
+    let stripped = sid
+        .strip_prefix("codex:")
+        .or_else(|| sid.strip_prefix("opencode:"))
+        .or_else(|| sid.strip_prefix("antigravity:"));
+    if let Some(rest) = stripped {
+        return !rest.is_empty()
+            && rest.len() <= 100
+            && !rest.contains("..")
+            && !rest.starts_with('-')
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    }
     sid.len() == 36
         && sid
             .bytes()
@@ -148,5 +161,18 @@ mod tests {
         );
         let ok = g.check_after_seat_switch(true, true, sid, true, 1000);
         assert!(ok.ok);
+    }
+
+    #[test]
+    fn auto_resume_accepts_prefixed_codex_and_opencode_sids() {
+        let mut g = AutoResumeGuard::default();
+        let r1 = g.check_and_record(true, "codex:019c0a8b-7a10-7b22-a333-112233445566", true, 1000);
+        assert!(r1.ok, "codex prefixed UUID must be accepted: {r1:?}");
+        let r2 = g.check_and_record(true, "opencode:ses_49a2f0b1c3d4", true, 1000);
+        assert!(r2.ok, "opencode prefixed sid must be accepted: {r2:?}");
+        assert_eq!(
+            g.check_and_record(true, "codex:../escape", true, 1000).reason,
+            Some("badSid")
+        );
     }
 }
