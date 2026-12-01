@@ -198,10 +198,19 @@ pub fn normalize_agent_event(mut payload: Value) -> Option<NormalizedEvent> {
 
     if agent_raw != "claude" {
         if let Some(tr_path) = working.remove("transcript_path")
-            && agent_raw == "codex"
             && tr_path.is_string()
         {
-            working.insert("codex_transcript_path".to_owned(), tr_path);
+            match agent_raw.as_str() {
+                "codex" => {
+                    working.insert("codex_transcript_path".to_owned(), tr_path);
+                }
+                "opencode" => {
+                    working.insert("opencode_transcript_path".to_owned(), tr_path);
+                }
+                _ => {
+                    working.insert("transcript_path".to_owned(), tr_path);
+                }
+            }
         }
         let prefix = format!("{agent_raw}:");
         let prefixed_sid = if sid.starts_with(&prefix) {

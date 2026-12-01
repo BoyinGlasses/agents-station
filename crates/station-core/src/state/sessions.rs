@@ -734,6 +734,8 @@ impl OfficeState {
         if let Some(tp) = ev
             .raw
             .get("transcript_path")
+            .or_else(|| ev.raw.get("codex_transcript_path"))
+            .or_else(|| ev.raw.get("opencode_transcript_path"))
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
@@ -1822,6 +1824,45 @@ mod tests {
         assert!(
             st.undo.plan("s-undo-cb").is_some(),
             "Confirmed PostToolUse backup must be kept even after a later failure"
+        );
+    }
+
+    #[test]
+    fn ingest_codex_and_opencode_preserves_transcript_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = OfficeState::new(dir.path().to_path_buf());
+
+        let cx_ev = crate::agent_events::normalize_agent_event(json!({
+            "agent": "codex",
+            "session_id": "cx-tp-1",
+            "hook_event_name": "SessionStart",
+            "cwd": dir.path().to_string_lossy(),
+            "transcript_path": "/tmp/codex-session.jsonl"
+        }))
+        .expect("normalized codex event");
+        st.ingest_raw_event(cx_ev.raw);
+
+        let oc_ev = crate::agent_events::normalize_agent_event(json!({
+            "agent": "opencode",
+            "session_id": "oc-tp-1",
+            "hook_event_name": "SessionStart",
+            "cwd": dir.path().to_string_lossy(),
+            "transcript_path": "/tmp/opencode-session.jsonl"
+        }))
+        .expect("normalized opencode event");
+        st.ingest_raw_event(oc_ev.raw);
+
+        assert_eq!(
+            st.sessions
+                .get("codex:cx-tp-1")
+                .and_then(|s| s.transcript_path.as_deref()),
+            Some(Path::new("/tmp/codex-session.jsonl"))
+        );
+        assert_eq!(
+            st.sessions
+                .get("opencode:oc-tp-1")
+                .and_then(|s| s.transcript_path.as_deref()),
+            Some(Path::new("/tmp/opencode-session.jsonl"))
         );
     }
 }
