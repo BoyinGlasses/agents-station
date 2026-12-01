@@ -406,6 +406,20 @@ pub async fn post_hook_loop(
     let ts = now_ms();
     let mut office = state.office.lock().unwrap_or_else(|e| e.into_inner());
 
+    let res = office.loops.check(&body, ts);
+    if res.stop {
+        return Ok(Json(json!({ "continue": false, "stopReason": "Stopped from Agents Station" })));
+    }
+    if let Some(deny) = res.deny {
+        return Ok(Json(json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": format!("Blocked repeated failing call ({} x{}): try a different approach.", deny.label, deny.n)
+            }
+        })));
+    }
+
     if let Some(sid) = body.get("session_id").and_then(Value::as_str) {
         let tool = body.get("tool_name").and_then(Value::as_str).unwrap_or("");
         let input = body.get("tool_input").unwrap_or(&Value::Null);
@@ -436,19 +450,6 @@ pub async fn post_hook_loop(
         }
     }
 
-    let res = office.loops.check(&body, ts);
-    if res.stop {
-        return Ok(Json(json!({ "continue": false, "stopReason": "Stopped from Agents Station" })));
-    }
-    if let Some(deny) = res.deny {
-        return Ok(Json(json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": format!("Blocked repeated failing call ({} x{}): try a different approach.", deny.label, deny.n)
-            }
-        })));
-    }
     let sid = body.get("session_id").and_then(Value::as_str).unwrap_or("");
     let note = office.overlap.take(sid);
     let mut ctx_parts = Vec::new();
@@ -1072,6 +1073,34 @@ mod tests {
                 assert_eq!(task.await.unwrap().status(), StatusCode::OK);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn hook_loop_denied_write_does_not_create_undo_or_consume_overlap_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let file = workspace.join("new.txt");
+        let state = Arc::new(AppState::new(dir.path().join("data"), None).unwrap());
+        let payload = json!({ "session_id": "denied-write", "tool_name": "Write", "cwd": workspace, "tool_input": { "file_path": file, "content": "hello" } });
+        {
+            let mut office = state.office.lock().unwrap();
+            office.ingest_raw_event(json!({ "session_id": "denied-write", "hook_event_name": "UserPromptSubmit", "cwd": workspace, "prompt": "write" }));
+            let mut failure = payload.clone();
+            failure["hook_event_name"] = json!("PostToolUseFailure");
+            failure["error"] = json!("write failed");
+            for _ in 0..3 {
+                office.loops.on_event(&failure, now_ms());
+            }
+            office.overlap.edited("other", &file.to_string_lossy(), now_ms());
+        }
+        let response = build_router(state.clone()).oneshot(Request::builder().method("POST").uri("/hook/loop")
+            .header("host", "127.0.0.1:4310").header("content-type", "application/json")
+            .body(Body::from(payload.to_string())).unwrap()).await.unwrap();
+        assert_eq!(read_json_body(response).await["hookSpecificOutput"]["permissionDecision"], "deny");
+        let mut office = state.office.lock().unwrap();
+        assert!(office.undo.plan("denied-write").is_none());
+        assert!(office.overlap.before("denied-write", &file.to_string_lossy(), now_ms()).is_some());
     }
 
     #[tokio::test]
