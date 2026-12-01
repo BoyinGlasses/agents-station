@@ -17,27 +17,70 @@ use bevy::render::settings::{Backends, InstanceFlags, MemoryHints, RenderCreatio
 use bevy::window::WindowCloseRequested;
 use bevy_egui::EguiPlugin;
 use clap::Parser;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-fn resolve_assets_dir() -> PathBuf {
-    let candidates = [
-        commands::resolve_install_root().join("assets"),
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("assets")))
-            .unwrap_or_default(),
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets"),
-        PathBuf::from("assets"),
-    ];
-    for c in candidates {
-        if c.join("fonts").exists() {
-            return c;
+fn validate_assets_dir(dir: &Path) -> Result<(), String> {
+    if dir.join("i18n").join("en.json").is_file() && dir.join("fonts").is_dir() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Agents Station could not find required assets at:\n{}\n\nPlease ensure the `assets/` folder sits next to agents-station.exe.",
+            dir.display()
+        ))
+    }
+}
+
+fn show_fatal_assets_error(msg: &str) {
+    eprintln!("{msg}");
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        let wide_msg: Vec<u16> = std::ffi::OsStr::new(msg)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let wide_title: Vec<u16> = std::ffi::OsStr::new("Agents Station - Missing Assets")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                wide_msg.as_ptr(),
+                wide_title.as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
         }
     }
-    PathBuf::from("assets")
+}
+
+fn resolve_assets_dir() -> PathBuf {
+    let mut candidates = vec![commands::resolve_install_root().join("assets")];
+    if let Some(exe_assets) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("assets")))
+        && !candidates.contains(&exe_assets)
+    {
+        candidates.push(exe_assets);
+    }
+    #[cfg(debug_assertions)]
+    {
+        candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets"));
+        candidates.push(PathBuf::from("assets"));
+    }
+    for c in &candidates {
+        if validate_assets_dir(c).is_ok() {
+            return c.clone();
+        }
+    }
+    candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| commands::resolve_install_root().join("assets"))
 }
 
 /// Bare camera for ultra-low RAM 2D Lite mode (zero 3D meshes, lights, or textures).
@@ -901,6 +944,10 @@ fn start_parent_http_if_needed(cli: &cli::Cli) -> Option<ParentHttpGuard> {
 /// existing external service) + persistent Win32 `TrayDaemon` (<= 45 MB Private WS),
 /// spawning `--gui-worker` on demand for the Bevy window.
 fn run_tray_parent(cli: &cli::Cli) -> anyhow::Result<()> {
+    if let Err(msg) = validate_assets_dir(&resolve_assets_dir()) {
+        show_fatal_assets_error(&msg);
+        anyhow::bail!("{msg}");
+    }
     let Some(_lock) = instance::InstanceLock::try_acquire(instance::GUI_MUTEX_NAME)? else {
         let _ = instance::signal_show_event(instance::SHOW_EVENT_NAME);
         return Ok(());
@@ -1069,6 +1116,15 @@ fn main() -> anyhow::Result<()> {
     }
 
     if cli.capture_scene.is_some() || is_gui {
+        let assets_dir = resolve_assets_dir();
+        if let Err(msg) = validate_assets_dir(&assets_dir) {
+            if is_gui {
+                show_fatal_assets_error(&msg);
+            } else {
+                eprintln!("{msg}");
+            }
+            anyhow::bail!("{msg}");
+        }
         let mut app = build_gui_app(&cli);
         app.run();
         return Ok(());
@@ -1305,5 +1361,20 @@ mod tests {
             !app.world().resource::<station_3d::FireDrillState>().enabled,
             "sync_camera_rig_prefs_system must mirror ui.quarterly_drill_on=false into FireDrillState after rebuild"
         );
+    }
+
+    #[test]
+    fn validate_assets_dir_requires_en_i18n_and_fonts_dir() {
+        let empty = tempfile::tempdir().unwrap();
+        assert!(validate_assets_dir(empty.path()).is_err());
+
+        std::fs::create_dir_all(empty.path().join("fonts")).unwrap();
+        assert!(
+            validate_assets_dir(empty.path()).is_err(),
+            "missing i18n/en.json must fail validation"
+        );
+
+        let repo_assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        assert!(validate_assets_dir(&repo_assets).is_ok());
     }
 }

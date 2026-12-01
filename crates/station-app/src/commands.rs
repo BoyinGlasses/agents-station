@@ -1,6 +1,6 @@
 use crate::cli::{Cli, Command};
 use anyhow::Result;
-use station_core::config::resolve_data_dir;
+use station_core::config::resolve_data_dir_writable;
 use station_core::hook_client::{HookArgs, run_hook_client, run_status_line};
 use station_core::hooks_cli::{
     install_agent_hooks_with_data_dir, install_windows_service, is_agent_hooked,
@@ -62,12 +62,21 @@ fn resolve_install_root_from(exe_path: Option<&Path>, manifest_dir: Option<&Path
 /// or the executable's parent directory (when installed/portable) — never arbitrary CWD.
 pub fn resolve_install_root() -> PathBuf {
     let exe = std::env::current_exe().ok();
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    resolve_install_root_from(exe.as_deref(), Some(manifest))
+    let manifest = {
+        #[cfg(debug_assertions)]
+        {
+            Some(Path::new(env!("CARGO_MANIFEST_DIR")))
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            None
+        }
+    };
+    resolve_install_root_from(exe.as_deref(), manifest)
 }
 
 pub fn resolve_runtime_data_dir_with(env_dir: Option<&str>, install_root: &Path) -> PathBuf {
-    resolve_data_dir(install_root, env_dir)
+    resolve_data_dir_writable(install_root, env_dir)
 }
 
 pub fn resolve_runtime_data_dir() -> PathBuf {
@@ -383,5 +392,16 @@ mod tests {
         let installed_exe = tmp.path().join("agents-station.exe");
         let root = resolve_install_root_from(Some(&installed_exe), None);
         assert_eq!(root, tmp.path());
+    }
+
+    #[test]
+    fn resolve_runtime_data_dir_falls_back_when_install_root_unwritable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocking_file = tmp.path().join("readonly-root");
+        std::fs::write(&blocking_file, b"file").unwrap();
+        assert_eq!(
+            resolve_runtime_data_dir_with(None, &blocking_file),
+            station_core::config::fallback_user_data_dir()
+        );
     }
 }
