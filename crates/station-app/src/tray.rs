@@ -490,7 +490,7 @@ unsafe extern "system" fn tray_wndproc(
                 if !ctrl_ptr.is_null() {
                     let ctrl = &mut *ctrl_ptr;
                     if ctrl.icon_installed
-                        && let Some(mut nid) = ctrl.nid
+                        && let Some(nid) = ctrl.nid.as_mut()
                     {
                         use windows_sys::Win32::UI::Shell::{NIF_TIP, NIM_MODIFY, Shell_NotifyIconW};
                         let tip = if wparam > 0 {
@@ -498,10 +498,10 @@ unsafe extern "system" fn tray_wndproc(
                         } else {
                             format!("Agents Station (127.0.0.1:{})", ctrl.cfg.port)
                         };
-                        nid.uFlags = NIF_TIP;
                         copy_wide(&mut nid.szTip, &tip);
-                        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
-                        ctrl.nid = Some(nid);
+                        let mut update_nid = *nid;
+                        update_nid.uFlags = NIF_TIP;
+                        let _ = Shell_NotifyIconW(NIM_MODIFY, &update_nid);
                     }
                 }
                 return 0;

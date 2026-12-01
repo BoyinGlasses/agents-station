@@ -2,6 +2,16 @@
 
 use anyhow::{Result, bail};
 
+pub fn validate_stereo_pcm(stereo_samples: &[i16]) -> Result<()> {
+    if !stereo_samples.len().is_multiple_of(2) {
+        bail!(
+            "stereo PCM slice must contain an even number of samples, got {}",
+            stereo_samples.len()
+        );
+    }
+    Ok(())
+}
+
 /// Converts `width * height * 4` RGBA8 pixels to NV12 using BT.709 limited-range matrices.
 pub fn rgba_to_nv12_bt709(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     let w = width as usize;
@@ -426,10 +436,13 @@ mod imp {
                 )?;
                 attr_set_u32(aud_in.as_ptr(), &MF_MT_AUDIO_NUM_CHANNELS, 2, "aud_in ch")?;
                 attr_set_u32(aud_in.as_ptr(), &MF_MT_AUDIO_BLOCK_ALIGNMENT, 4, "aud_in align")?;
+                let avg_bytes_per_sec = sample_rate
+                    .checked_mul(4)
+                    .ok_or_else(|| anyhow::anyhow!("audio sample_rate overflow: {sample_rate}"))?;
                 attr_set_u32(
                     aud_in.as_ptr(),
                     &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
-                    sample_rate * 4,
+                    avg_bytes_per_sec,
                     "aud_in avg bytes",
                 )?;
                 attr_set_u32(aud_in.as_ptr(), &MF_MT_ALL_SAMPLES_INDEPENDENT, 1, "aud_in indep")?;
@@ -452,7 +465,8 @@ mod imp {
             let Some(ref writer) = self.writer else {
                 bail!("IMFSinkWriter already finalized");
             };
-            let len = payload.len() as u32;
+            let len = u32::try_from(payload.len())
+                .map_err(|_| anyhow::anyhow!("media sample payload exceeds u32::MAX"))?;
             let mut buf = ComPtr::null();
             check_hr(
                 unsafe { MFCreateMemoryBuffer(len, buf.out_ptr()) },
@@ -515,6 +529,7 @@ mod imp {
             stereo_samples: &[i16],
             sample_offset: u64,
         ) -> Result<()> {
+            super::validate_stereo_pcm(stereo_samples)?;
             if stereo_samples.is_empty() {
                 return Ok(());
             }
@@ -634,5 +649,18 @@ mod tests {
         assert!(bytes.windows(4).any(|w| w == b"moov"));
         assert!(bytes.windows(4).any(|w| w == b"avc1"));
         assert!(bytes.windows(4).any(|w| w == b"mp4a"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn odd_stereo_pcm_slice_is_rejected() {
+        assert!(validate_stereo_pcm(&[0i16; 3]).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("odd.mp4");
+        let mut enc = MfMp4Encoder::create(&out, 64, 64, 30, 48_000).unwrap();
+        assert!(
+            enc.write_audio_pcm_i16(&[0i16; 3], 0).is_err(),
+            "odd stereo PCM sample count must be rejected"
+        );
     }
 }
