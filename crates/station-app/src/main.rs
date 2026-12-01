@@ -16,7 +16,8 @@ use bevy::pbr::{DirectionalLightShadowMap, PointLightShadowMap};
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{Backends, InstanceFlags, MemoryHints, RenderCreation, WgpuSettings};
-use bevy::window::WindowCloseRequested;
+use bevy::window::{PrimaryWindow, WindowCloseRequested};
+use bevy::winit::WinitWindows;
 use bevy_egui::EguiPlugin;
 use clap::Parser;
 use std::path::{Path, PathBuf};
@@ -111,6 +112,215 @@ fn sync_camera_rig_prefs_system(
 
 fn spawn_lite_2d_camera(mut commands: Commands) {
     station_3d::camera::spawn_lite_2d_camera(&mut commands);
+}
+
+fn load_window_icon_rgba(assets_dir: &Path, size: u32) -> Option<(Vec<u8>, u32, u32)> {
+    if size == 0 {
+        return None;
+    }
+    let path = assets_dir.join("icon-512.png");
+    let img = image::open(&path).ok()?;
+    let resized = img.resize_exact(size, size, image::imageops::FilterType::Lanczos3);
+    Some((resized.to_rgba8().into_raw(), size, size))
+}
+
+fn rgba_to_bgra_argb(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u32>> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let pixel_count = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?;
+    let expected_bytes = pixel_count.checked_mul(4)?;
+    if rgba.len() != expected_bytes {
+        return None;
+    }
+    Some(
+        rgba.chunks_exact(4)
+            .map(|px| {
+                ((px[3] as u32) << 24)
+                    | ((px[0] as u32) << 16)
+                    | ((px[1] as u32) << 8)
+                    | (px[2] as u32)
+            })
+            .collect(),
+    )
+}
+
+#[cfg(windows)]
+#[derive(Resource)]
+struct WindowIconGuard(windows_sys::Win32::UI::WindowsAndMessaging::HICON);
+
+#[cfg(windows)]
+unsafe impl Send for WindowIconGuard {}
+#[cfg(windows)]
+unsafe impl Sync for WindowIconGuard {}
+
+#[cfg(windows)]
+impl Drop for WindowIconGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn create_hicon_from_rgba(rgba: &[u8], width: u32, height: u32) -> Option<WindowIconGuard> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_BITFIELDS, BITMAPINFO, BITMAPV5HEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
+        DeleteObject, GetDC, ReleaseDC,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
+
+    let argb = rgba_to_bgra_argb(rgba, width, height)?;
+    let w = i32::try_from(width).ok()?;
+    let h = i32::try_from(height).ok()?;
+
+    unsafe {
+        let mut header: BITMAPV5HEADER = std::mem::zeroed();
+        header.bV5Size = std::mem::size_of::<BITMAPV5HEADER>() as u32;
+        header.bV5Width = w;
+        header.bV5Height = -h;
+        header.bV5Planes = 1;
+        header.bV5BitCount = 32;
+        header.bV5Compression = BI_BITFIELDS;
+        header.bV5RedMask = 0x00FF_0000;
+        header.bV5GreenMask = 0x0000_FF00;
+        header.bV5BlueMask = 0x0000_00FF;
+        header.bV5AlphaMask = 0xFF00_0000;
+
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let hdc = GetDC(std::ptr::null_mut());
+        let color_bmp = CreateDIBSection(
+            hdc,
+            (&header as *const BITMAPV5HEADER).cast::<BITMAPINFO>(),
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
+        ReleaseDC(std::ptr::null_mut(), hdc);
+        if color_bmp.is_null() || bits.is_null() {
+            if !color_bmp.is_null() {
+                DeleteObject(color_bmp);
+            }
+            return None;
+        }
+
+        std::ptr::copy_nonoverlapping(argb.as_ptr(), bits.cast::<u32>(), argb.len());
+
+        let mask_bmp = CreateBitmap(w, h, 1, 1, std::ptr::null());
+        if mask_bmp.is_null() {
+            DeleteObject(color_bmp);
+            return None;
+        }
+
+        let info = ICONINFO {
+            fIcon: 1,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask_bmp,
+            hbmColor: color_bmp,
+        };
+        let hicon = CreateIconIndirect(&info);
+        DeleteObject(color_bmp);
+        DeleteObject(mask_bmp);
+
+        (!hicon.is_null()).then_some(WindowIconGuard(hicon))
+    }
+}
+
+#[cfg(windows)]
+fn find_primary_hwnd_on_current_thread(
+    expected_title: &str,
+) -> Option<windows_sys::Win32::Foundation::HWND> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumThreadWindows, GetWindowTextW, IsWindowVisible,
+    };
+
+    struct Search<'a> {
+        expected_title: &'a str,
+        exact_match: HWND,
+        fallback_visible: HWND,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = unsafe { &mut *(lparam as *mut Search<'_>) };
+        let mut buf = [0u16; 256];
+        let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        if len > 0 {
+            let title = String::from_utf16_lossy(&buf[..len as usize]);
+            if title == state.expected_title {
+                state.exact_match = hwnd;
+                return 0;
+            }
+        }
+        if state.fallback_visible.is_null() && unsafe { IsWindowVisible(hwnd) } != 0 {
+            state.fallback_visible = hwnd;
+        }
+        1
+    }
+
+    let mut search = Search {
+        expected_title,
+        exact_match: std::ptr::null_mut(),
+        fallback_visible: std::ptr::null_mut(),
+    };
+    unsafe {
+        EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(enum_cb),
+            (&mut search as *mut Search<'_>) as LPARAM,
+        );
+    }
+    let hwnd = if !search.exact_match.is_null() {
+        search.exact_match
+    } else {
+        search.fallback_visible
+    };
+    (!hwnd.is_null()).then_some(hwnd)
+}
+
+fn set_primary_window_icon_system(
+    mut commands: Commands,
+    primary_window: Query<(Entity, &Window), With<PrimaryWindow>>,
+    winit_windows: Option<NonSend<WinitWindows>>,
+) {
+    let Ok((ent, win)) = primary_window.single() else {
+        return;
+    };
+    let Some(_winit_win) = winit_windows.as_deref().and_then(|ww| ww.get_window(ent)) else {
+        return;
+    };
+    let Some((rgba, width, height)) = load_window_icon_rgba(&resolve_assets_dir(), 64) else {
+        return;
+    };
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            ICON_BIG, ICON_SMALL, SendMessageW, WM_SETICON,
+        };
+        if let Some(hwnd) = find_primary_hwnd_on_current_thread(&win.title)
+            && let Some(guard) = create_hicon_from_rgba(&rgba, width, height)
+        {
+            unsafe {
+                SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, guard.0 as isize);
+                SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, guard.0 as isize);
+            }
+            commands.insert_resource(guard);
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (&mut commands, &win.title, &rgba, width, height);
+    }
 }
 
 /// Frames `--capture-scene pro-country` and `--capture-scene pro-beach` wide enough to showcase
@@ -291,8 +501,11 @@ fn build_gui_app(cli: &cli::Cli) -> App {
     .add_plugins(fps::AdaptiveFpsPlugin { capture_mode })
     .add_plugins(tray::TrayPlugin)
     .insert_resource(bridge::GuiWorkerMode(cli.gui_worker))
-    .add_systems(Update, handle_window_close_requests)
-    .add_systems(
+    .add_systems(Update, handle_window_close_requests);
+    if !capture_mode {
+        app.add_systems(Startup, set_primary_window_icon_system);
+    }
+    app.add_systems(
         PostUpdate,
         (
             bridge::sync_camera_viewport_to_stage
@@ -1470,5 +1683,79 @@ mod tests {
         assert!(is_cli_invocation_args(["--port", "4311", "hooks", "status"]));
         assert!(is_cli_invocation_args(["--capture-scene", "smoke"]));
         assert!(is_cli_invocation_args(["status-line"]));
+    }
+
+    #[allow(dead_code)]
+    #[path = "../../build.rs"]
+    mod build_script;
+
+    #[test]
+    fn ico_builder_writes_valid_png_compressed_icondir_and_entry() {
+        let mut fake_png = b"\x89PNG\r\n\x1a\n".to_vec();
+        fake_png.extend_from_slice(b"chunk-payload-bytes");
+
+        let ico = build_script::build_ico_bytes(&fake_png).expect("valid PNG should pack into ICO");
+        assert_eq!(ico.len(), 22 + fake_png.len());
+        assert_eq!(&ico[0..6], &[0, 0, 1, 0, 1, 0]);
+        assert_eq!(&ico[6..14], &[0, 0, 0, 0, 1, 0, 32, 0]);
+        assert_eq!(&ico[14..18], &(fake_png.len() as u32).to_le_bytes());
+        assert_eq!(&ico[18..22], &22u32.to_le_bytes());
+        assert_eq!(&ico[22..], fake_png.as_slice());
+
+        assert!(build_script::build_ico_bytes(&[]).is_err());
+        assert!(build_script::build_ico_bytes(b"not-a-png").is_err());
+    }
+
+    #[test]
+    fn rc_script_defines_icon_and_versioninfo_fields() {
+        let rc = build_script::build_rc_script("app.ico");
+        for expected in [
+            "1 ICON \"app.ico\"",
+            "1 VERSIONINFO",
+            "FILEVERSION 0,1,0,0",
+            "PRODUCTVERSION 0,1,0,0",
+            "BLOCK \"StringFileInfo\"",
+            "BLOCK \"040904b0\"",
+            "\"ProductName\"",
+            "\"Agents Station\"",
+            "\"FileDescription\"",
+            "\"Agents Station — Native Multi-Agent Office\"",
+            "\"FileVersion\"",
+            "\"0.1.0\"",
+            "\"LegalCopyright\"",
+            "\"MIT\"",
+            "BLOCK \"VarFileInfo\"",
+            "\"Translation\", 0x0409, 1200",
+        ] {
+            assert!(rc.contains(expected), "missing `{expected}` in rc script:\n{rc}");
+        }
+    }
+
+    #[test]
+    fn load_window_icon_rgba_resizes_repo_icon_to_64x64_and_packs_bgra() {
+        let repo_assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let (rgba, w, h) =
+            load_window_icon_rgba(&repo_assets, 64).expect("assets/icon-512.png should load");
+        assert_eq!((w, h), (64, 64));
+        assert_eq!(rgba.len(), 64 * 64 * 4);
+        assert!(rgba.chunks_exact(4).any(|px| px[3] > 0));
+
+        let packed = rgba_to_bgra_argb(&rgba, w, h).expect("RGBA pixels should pack to ARGB u32");
+        assert_eq!(packed.len(), 64 * 64);
+
+        let sample = rgba_to_bgra_argb(&[0x11, 0x22, 0x33, 0xAA], 1, 1).unwrap();
+        assert_eq!(sample, vec![0xAA_11_22_33]);
+        assert!(rgba_to_bgra_argb(&[0u8; 3], 1, 1).is_none());
+
+        let missing = tempfile::tempdir().unwrap();
+        assert!(load_window_icon_rgba(missing.path(), 64).is_none());
+
+        #[cfg(windows)]
+        {
+            let guard = create_hicon_from_rgba(&rgba, w, h)
+                .expect("CreateIconIndirect should produce valid HICON from 64x64 RGBA8");
+            assert!(!guard.0.is_null());
+            drop(guard);
+        }
     }
 }
