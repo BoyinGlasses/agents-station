@@ -2951,6 +2951,9 @@ pub async fn post_perm(
         .map(|p| p.kind.clone())
         .unwrap_or_else(|| "perm".to_owned());
     let action = parse_perm_action(&body, &perm_kind, office.hold_tool_input(id))?;
+    if !local && matches!(action, ParsedPermAction::Decide(PermDecision::Always)) {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let resolved = match action {
         ParsedPermAction::Skip => office.cancel_hold(id),
         ParsedPermAction::Decide(decision) => office.resolve_hold(id, decision).is_some(),
@@ -4233,6 +4236,146 @@ mod tests {
         let resp = app.oneshot(ok_local).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert!(!state.office.lock().unwrap().pending_perms.contains_key("danger1"));
+    }
+
+    #[tokio::test]
+    async fn post_perm_blocks_remote_always_sensitive_write_and_mcp_allows_local_always() {
+        use crate::auth::COOKIE_NAME;
+        use crate::http::guard::ViaTunnel;
+        use crate::shared::danger::danger_key;
+        use crate::state::sessions::{PendingPerm, classify_tool};
+        use axum::extract::ConnectInfo;
+        use serde_json::{Value, json};
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        state
+            .prefs
+            .lock()
+            .unwrap()
+            .set("phoneApprove", Some(Value::Bool(true)))
+            .unwrap();
+        let cookie = format!("{COOKIE_NAME}={}", state.auth.sign_cookie(false));
+
+        let write_sum = classify_tool("Write", &json!({ "file_path": "/app/.env" }));
+        let write_danger = danger_key(Some("perm"), Some(&write_sum.kind), Some("/app/.env")).map(str::to_owned);
+        let mcp_sum = classify_tool("mcp__fs__write", &json!({ "path": "x" }));
+        let mcp_danger = danger_key(Some("perm"), Some(&mcp_sum.kind), Some("{}")).map(str::to_owned);
+
+        {
+            let mut office = state.office.lock().unwrap();
+            office.pending_perms.insert(
+                "safe_always".into(),
+                PendingPerm {
+                    id: "safe_always".into(),
+                    sess: "s1".into(),
+                    name: "proj".into(),
+                    kind: "perm".into(),
+                    tool_type: "bash".into(),
+                    label: "cmd".into(),
+                    detail: "cargo test".into(),
+                    danger: None,
+                    created_at: 1,
+                },
+            );
+            office.pending_perms.insert(
+                "sens_write".into(),
+                PendingPerm {
+                    id: "sens_write".into(),
+                    sess: "s1".into(),
+                    name: "proj".into(),
+                    kind: "perm".into(),
+                    tool_type: write_sum.kind,
+                    label: write_sum.label,
+                    detail: "/app/.env".into(),
+                    danger: write_danger,
+                    created_at: 2,
+                },
+            );
+            office.pending_perms.insert(
+                "mcp_perm".into(),
+                PendingPerm {
+                    id: "mcp_perm".into(),
+                    sess: "s1".into(),
+                    name: "proj".into(),
+                    kind: "perm".into(),
+                    tool_type: mcp_sum.kind,
+                    label: mcp_sum.label,
+                    detail: "{}".into(),
+                    danger: mcp_danger,
+                    created_at: 3,
+                },
+            );
+        }
+
+        let app = build_router(state.clone());
+        let lan_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)), 52000);
+        let loopback_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 52001);
+
+        // 1. Remote choice: "always" on safe perm -> 403 and perm preserved
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/perm")
+            .header("host", "192.168.1.20:4310")
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "id": "safe_always", "choice": "always" }).to_string()))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(lan_peer));
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert!(state.office.lock().unwrap().pending_perms.contains_key("safe_always"));
+
+        let mut req_tun = Request::builder()
+            .method("POST")
+            .uri("/api/perm")
+            .header("host", "127.0.0.1:4310")
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "id": "safe_always", "choice": "always" }).to_string()))
+            .unwrap();
+        req_tun.extensions_mut().insert(ConnectInfo(loopback_peer));
+        req_tun.extensions_mut().insert(ViaTunnel(true));
+        assert_eq!(app.clone().oneshot(req_tun).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert!(state.office.lock().unwrap().pending_perms.contains_key("safe_always"));
+
+        // 2. Remote sensitive Write -> 403
+        let mut req_write = Request::builder()
+            .method("POST")
+            .uri("/api/perm")
+            .header("host", "192.168.1.20:4310")
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "id": "sens_write" }).to_string()))
+            .unwrap();
+        req_write.extensions_mut().insert(ConnectInfo(lan_peer));
+        assert_eq!(app.clone().oneshot(req_write).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert!(state.office.lock().unwrap().pending_perms.contains_key("sens_write"));
+
+        // 3. Remote MCP tool -> 403
+        let mut req_mcp = Request::builder()
+            .method("POST")
+            .uri("/api/perm")
+            .header("host", "192.168.1.20:4310")
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "id": "mcp_perm" }).to_string()))
+            .unwrap();
+        req_mcp.extensions_mut().insert(ConnectInfo(lan_peer));
+        assert_eq!(app.clone().oneshot(req_mcp).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert!(state.office.lock().unwrap().pending_perms.contains_key("mcp_perm"));
+
+        // 4. Local choice: "always" -> 200
+        let mut req_local = Request::builder()
+            .method("POST")
+            .uri("/api/perm")
+            .header("host", "127.0.0.1:4310")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "id": "safe_always", "choice": "always" }).to_string()))
+            .unwrap();
+        req_local.extensions_mut().insert(ConnectInfo(loopback_peer));
+        assert_eq!(app.oneshot(req_local).await.unwrap().status(), StatusCode::OK);
+        assert!(!state.office.lock().unwrap().pending_perms.contains_key("safe_always"));
     }
 
     #[tokio::test]

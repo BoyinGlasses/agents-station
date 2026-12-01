@@ -34,6 +34,10 @@ fn patterns() -> &'static DangerPatterns {
                 Regex::new(r"(?i)\b(?:curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod)\b[^|\n]*\|\s*(?:sudo\s+|env\s+)?(?:[^\s|]*[\\/])?(?:(?:ba|z|da|k)?sh|pwsh|powershell(?:\.exe)?|python\d*(?:\.\d+)?|node|iex|invoke-expression)\b").unwrap(),
                 "pipeSh",
             ),
+            (
+                Regex::new(r"(?i)\b(?:pwsh|powershell(?:\.exe)?)\b[^|;&\n]*\s-(?:e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\b").unwrap(),
+                "pipeSh",
+            ),
             (Regex::new(r"(?i)\bchmod\s+-R\s+777\b|\bmkfs\b|\bdd\s+if=").unwrap(), "system"),
             (Regex::new(r"\bsudo\b").unwrap(), "sudo"),
             (Regex::new(r"(?i)\bprod(?:uction)?\b").unwrap(), "prod"),
@@ -41,8 +45,53 @@ fn patterns() -> &'static DangerPatterns {
     })
 }
 
+fn is_sensitive_file(raw: &str) -> bool {
+    let norm = raw.trim().replace('\\', "/").to_ascii_lowercase();
+    if norm.is_empty() {
+        return false;
+    }
+    const PATH_MARKERS: &[&str] = &[
+        "/.claude/",
+        ".claude/settings",
+        ".claude/hooks",
+        "/.codex/",
+        "/.git/hooks/",
+        "/.git/config",
+        "/.ssh/",
+    ];
+    for pat in PATH_MARKERS {
+        let rel = pat.strip_prefix('/').unwrap_or(pat);
+        if norm.contains(pat) || norm.starts_with(rel) {
+            return true;
+        }
+    }
+    if norm.contains("/windows/system32/") || norm.contains("/start menu/programs/startup/") {
+        return true;
+    }
+    let base = norm.rsplit('/').next().unwrap_or(&norm);
+    if matches!(
+        base,
+        "authorized_keys" | ".bashrc" | ".zshrc" | ".bash_profile" | ".profile"
+    ) || base.ends_with("powershell_profile.ps1")
+    {
+        return true;
+    }
+    base == ".env"
+        || (base.starts_with(".env.")
+            && !matches!(base, ".env.example" | ".env.sample" | ".env.template"))
+}
+
 pub fn danger_key(kind: Option<&str>, tool_type: Option<&str>, detail: Option<&str>) -> Option<&'static str> {
-    if kind.unwrap_or("perm") != "perm" || tool_type != Some("bash") {
+    if kind.unwrap_or("perm") != "perm" {
+        return None;
+    }
+    if tool_type == Some("mcp") {
+        return Some("mcp");
+    }
+    if matches!(tool_type, Some("write" | "edit")) {
+        return is_sensitive_file(detail.unwrap_or("")).then_some("sensitiveFile");
+    }
+    if tool_type != Some("bash") {
         return None;
     }
     let text = detail.unwrap_or("");
@@ -100,5 +149,67 @@ mod tests {
         assert_eq!(danger_key(None, Some("bash"), Some("git checkout -- .")), Some("gitReset"));
         assert_eq!(danger_key(None, Some("bash"), Some("git restore .")), Some("gitReset"));
         assert_eq!(danger_key(None, Some("bash"), Some("git restore --staged .")), Some("gitReset"));
+    }
+
+    #[test]
+    fn detects_pwsh_encoded_command_sensitive_files_and_mcp() {
+        assert_eq!(
+            danger_key(None, Some("bash"), Some("powershell.exe -NoProfile -EncodedCommand SQBFAFgA")),
+            Some("pipeSh")
+        );
+        assert_eq!(danger_key(None, Some("bash"), Some("pwsh -e ZQBjAGgAbwA=")), Some("pipeSh"));
+        assert_eq!(danger_key(None, Some("bash"), Some("pwsh -enc ZQBjAGgAbwA=")), Some("pipeSh"));
+        assert_eq!(
+            danger_key(None, Some("bash"), Some("pwsh -ExecutionPolicy Bypass -File build.ps1")),
+            None
+        );
+
+        assert_eq!(danger_key(None, Some("mcp"), Some("mcp__github__create_issue")), Some("mcp"));
+        assert_eq!(danger_key(Some("ask"), Some("mcp"), Some("mcp__github__create_issue")), None);
+
+        for path in [
+            "/home/u/.claude/settings.json",
+            "C:\\repo\\.claude\\hooks\\pre.ps1",
+            ".claude/settings.local.json",
+            "/home/u/.codex/auth.json",
+            "C:\\repo\\.git\\hooks\\pre-commit",
+            "/repo/.git/config",
+            "/home/u/.ssh/id_ed25519",
+            "/home/u/.ssh/authorized_keys",
+            "/home/u/.bashrc",
+            "/home/u/.zshrc",
+            "/home/u/.bash_profile",
+            "/home/u/.profile",
+            "C:\\Users\\u\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1",
+            "C:\\Windows\\System32\\drivers\\etc\\hosts",
+            "C:\\Users\\u\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\run.cmd",
+            "/app/.env",
+            "/app/.env.production",
+        ] {
+            assert_eq!(
+                danger_key(Some("perm"), Some("write"), Some(path)),
+                Some("sensitiveFile"),
+                "expected sensitiveFile for {path}"
+            );
+            assert_eq!(
+                danger_key(Some("perm"), Some("edit"), Some(path)),
+                Some("sensitiveFile"),
+                "expected sensitiveFile for edit {path}"
+            );
+        }
+
+        for safe in [
+            "/app/.env.example",
+            "/app/.env.sample",
+            "/app/.env.template",
+            "src/main.rs",
+            "rm -rf /",
+        ] {
+            assert_eq!(
+                danger_key(Some("perm"), Some("edit"), Some(safe)),
+                None,
+                "expected None for {safe}"
+            );
+        }
     }
 }

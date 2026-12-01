@@ -868,7 +868,9 @@
       "pipeSh": "chạy thẳng một đoạn script tải từ mạng",
       "system": "đụng tới quyền hoặc ổ đĩa ở mức hệ thống",
       "sudo": "chạy với quyền quản trị",
-      "prod": "có chữ \"prod\": có thể đụng môi trường thật"
+      "prod": "có chữ \"prod\": có thể đụng môi trường thật",
+      "sensitiveFile": "sửa tệp cấu hình, hook hoặc bí mật nhạy cảm",
+      "mcp": "chạy công cụ MCP bên ngoài"
     },
     "asks": "hỏi bạn",
     "noDeadline": "chờ bạn",

@@ -967,7 +967,9 @@
       "pipeSh": "runs a script straight from the internet",
       "system": "touches system-level permissions or disks",
       "sudo": "runs as administrator",
-      "prod": "mentions \"prod\": it may touch a live environment"
+      "prod": "mentions \"prod\": it may touch a live environment",
+      "sensitiveFile": "edits a sensitive config, hook, or secret file",
+      "mcp": "runs an external MCP tool"
     },
     "asks": "has a question for you",
     "noDeadline": "waiting",

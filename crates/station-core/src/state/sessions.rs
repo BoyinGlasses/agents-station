@@ -1283,6 +1283,11 @@ pub(crate) fn classify_tool(name: &str, input: &Value) -> ToolSummary {
             label: input.get("subagent_type").and_then(Value::as_str).unwrap_or("agent").to_owned(),
             file: None,
         },
+        n if n.starts_with("mcp__") => ToolSummary {
+            kind: "mcp".into(),
+            label: n.to_owned(),
+            file: None,
+        },
         _ => ToolSummary {
             kind: "other".into(),
             label: name.to_owned(),
@@ -1886,5 +1891,13 @@ mod tests {
                 .and_then(|s| s.transcript_path.as_deref()),
             Some(Path::new("/tmp/opencode-session.jsonl"))
         );
+    }
+
+    #[test]
+    fn classify_tool_marks_mcp_tools() {
+        let s = classify_tool("mcp__filesystem__write_file", &json!({ "path": "a" }));
+        assert_eq!(s.kind, "mcp");
+        assert_eq!(s.label, "mcp__filesystem__write_file");
+        assert_eq!(s.file, None);
     }
 }
