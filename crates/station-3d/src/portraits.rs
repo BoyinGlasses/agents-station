@@ -163,58 +163,98 @@ impl PortraitStudio {
 
     pub fn invalidate_headshots(&mut self, images: &mut Assets<Image>) -> Vec<Handle<Image>> {
         self.headshot_gen = self.headshot_gen.wrapping_add(1);
+        let empty = HashSet::new();
+        self.prune_headshots(images, &empty)
+    }
+
+    /// Drops cached or queued headshots whose keys are absent from `live_keys`, freeing their
+    /// `Assets<Image>` entries (or deferring an active render target) and returning all removed handles.
+    pub fn prune_headshots(
+        &mut self,
+        images: &mut Assets<Image>,
+        live_keys: &HashSet<String>,
+    ) -> Vec<Handle<Image>> {
         let active_target_id = self.active.as_ref().map(|a| a.target_handle.id());
-        let mut old_ids = HashSet::new();
         let mut removed_handles = Vec::new();
-        for (_, handle) in self.headshots.drain() {
-            removed_handles.push(handle.clone());
-            old_ids.insert(handle.id());
-            if Some(handle.id()) == active_target_id {
-                self.deferred_remove_images.push(handle);
-            } else {
-                images.remove(&handle);
+        let mut removed_ids = HashSet::new();
+        let drop_keys: Vec<String> = self
+            .headshots
+            .keys()
+            .filter(|k| !live_keys.contains(*k))
+            .cloned()
+            .collect();
+        for k in drop_keys {
+            self.ready_headshots.remove(&k);
+            self.queued_keys.remove(&k);
+            if let Some(handle) = self.headshots.remove(&k) {
+                if removed_ids.insert(handle.id()) {
+                    if Some(handle.id()) == active_target_id {
+                        self.deferred_remove_images.push(handle.clone());
+                    } else {
+                        images.remove(&handle);
+                    }
+                    removed_handles.push(handle);
+                }
             }
         }
         self.pending.retain(|job| match job {
-            PortraitJob::Headshot { handle, .. } => {
-                removed_handles.push(handle.clone());
-                old_ids.insert(handle.id());
-                if Some(handle.id()) == active_target_id {
-                    self.deferred_remove_images.push(handle.clone());
-                } else {
-                    images.remove(handle);
+            PortraitJob::Headshot { key, handle, .. } if !live_keys.contains(key) => {
+                self.ready_headshots.remove(key);
+                self.queued_keys.remove(key);
+                if removed_ids.insert(handle.id()) {
+                    if Some(handle.id()) == active_target_id {
+                        self.deferred_remove_images.push(handle.clone());
+                    } else {
+                        images.remove(handle);
+                    }
+                    removed_handles.push(handle.clone());
                 }
                 false
             }
-            PortraitJob::DuoCard { .. } => true,
+            _ => true,
         });
-        if !old_ids.is_empty() {
-            self.tracked_images.retain(|h| !old_ids.contains(&h.id()));
+        if !removed_ids.is_empty() {
+            self.tracked_images.retain(|h| !removed_ids.contains(&h.id()));
         }
-        self.ready_headshots.clear();
-        self.queued_keys.clear();
         removed_handles
     }
 
-    pub fn purge(&mut self, commands: &mut Commands, images: &mut Assets<Image>) {
+    pub fn purge(
+        &mut self,
+        commands: &mut Commands,
+        images: &mut Assets<Image>,
+    ) -> Vec<Handle<Image>> {
         if let Some(active) = self.active.take() {
             for ent in active.roots {
                 commands.entity(ent).try_despawn();
             }
         }
         self.pending.clear();
-        self.headshots.clear();
-        self.cards.clear();
+        let mut removed = Vec::new();
+        let mut seen = HashSet::new();
+        let mut remove_handle = |h: Handle<Image>| {
+            if seen.insert(h.id()) {
+                images.remove(&h);
+                removed.push(h);
+            }
+        };
+        for (_, h) in self.headshots.drain() {
+            remove_handle(h);
+        }
+        for (_, h) in self.cards.drain() {
+            remove_handle(h);
+        }
+        for h in self.deferred_remove_images.drain(..) {
+            remove_handle(h);
+        }
+        for h in self.tracked_images.drain(..) {
+            remove_handle(h);
+        }
         self.ready_headshots.clear();
         self.ready_cards.clear();
         self.queued_keys.clear();
         self.gradient_mats.clear();
-        for h in self.deferred_remove_images.drain(..) {
-            images.remove(&h);
-        }
-        for h in self.tracked_images.drain(..) {
-            images.remove(&h);
-        }
+        removed
     }
 }
 
@@ -752,5 +792,65 @@ mod tests {
             !app.world().resource::<PortraitStudio>().is_headshot_ready("k1"),
             "stale invalidated headshot must not be marked ready"
         );
+    }
+
+    #[test]
+    fn purge_returns_all_removed_handles_and_empties_assets() {
+        let mut app = App::new();
+        let mut imgs = Assets::<Image>::default();
+        let mut studio = PortraitStudio::default();
+        let mut cfg = ChibiConfig::for_agent("claude", "Alice", 0);
+        cfg.look = ChibiLook::Pixar;
+        let h_hs = studio.queue_headshot(&mut imgs, "k1".to_owned(), cfg, 0);
+        studio.queue_duo_cards(&mut imgs);
+        let h_pixar = studio.get_card(ChibiLook::Pixar).unwrap().clone();
+        let h_toy = studio.get_card(ChibiLook::Toy).unwrap().clone();
+        let extra = imgs.add(Image::default());
+        studio.deferred_remove_images.push(extra.clone());
+        assert_eq!(imgs.len(), 4);
+
+        app.insert_resource(imgs).insert_resource(studio);
+        let removed: Vec<Handle<Image>> =
+            app.world_mut()
+                .resource_scope(|world, mut studio: Mut<PortraitStudio>| {
+                    world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                        let mut cmds = world.commands();
+                        studio.purge(&mut cmds, &mut imgs)
+                    })
+                });
+        app.world_mut().flush();
+
+        let removed_ids: HashSet<_> = removed.iter().map(|h| h.id()).collect();
+        assert_eq!(removed_ids.len(), 4);
+        assert!(removed_ids.contains(&h_hs.id()));
+        assert!(removed_ids.contains(&h_pixar.id()));
+        assert!(removed_ids.contains(&h_toy.id()));
+        assert!(removed_ids.contains(&extra.id()));
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), 0);
+        let studio = app.world().resource::<PortraitStudio>();
+        assert!(studio.headshots.is_empty());
+        assert!(studio.cards.is_empty());
+    }
+
+    #[test]
+    fn prune_headshots_drops_only_stale_sessions_and_frees_images() {
+        let mut imgs = Assets::<Image>::default();
+        let mut studio = PortraitStudio::default();
+        let mut cfg1 = ChibiConfig::for_agent("claude", "Alice", 0);
+        cfg1.look = ChibiLook::Pixar;
+        let mut cfg2 = ChibiConfig::for_agent("codex", "Bob", 1);
+        cfg2.look = ChibiLook::Pixar;
+        let h_keep = studio.queue_headshot(&mut imgs, "Pixar|s1".to_owned(), cfg1, 0);
+        let h_drop = studio.queue_headshot(&mut imgs, "Pixar|s2".to_owned(), cfg2, 1);
+        assert_eq!(imgs.len(), 2);
+
+        let live = HashSet::from(["Pixar|s1".to_owned()]);
+        let removed = studio.prune_headshots(&mut imgs, &live);
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].id(), h_drop.id());
+        assert!(imgs.get(&h_keep).is_some());
+        assert!(imgs.get(&h_drop).is_none());
+        assert!(studio.get_headshot("Pixar|s1").is_some());
+        assert!(studio.get_headshot("Pixar|s2").is_none());
     }
 }
