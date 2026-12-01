@@ -1175,6 +1175,7 @@ fn run_tray_parent(cli: &cli::Cli) -> anyhow::Result<()> {
         port: cli.port,
         gpu: cli.gpu,
         default_lite: cli.lite,
+        lang: cli.lang.clone(),
     };
     let mut daemon = tray::TrayDaemon::new(cli.port, worker_cfg)?;
     if let Some(guard) = &_http_guard {

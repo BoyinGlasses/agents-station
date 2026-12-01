@@ -64,6 +64,7 @@ pub struct TrayWorkerConfig {
     pub port: u16,
     pub gpu: GpuPreference,
     pub default_lite: bool,
+    pub lang: Option<String>,
 }
 
 impl Default for TrayWorkerConfig {
@@ -73,6 +74,7 @@ impl Default for TrayWorkerConfig {
             port: 4310,
             gpu: GpuPreference::Auto,
             default_lite: false,
+            lang: None,
         }
     }
 }
@@ -167,6 +169,10 @@ impl TrayController {
 }
 
 pub fn spawn_gui_worker(cfg: &TrayWorkerConfig, lite: bool) -> Result<Child> {
+    Ok(gui_worker_command(cfg, lite)?.spawn()?)
+}
+
+fn gui_worker_command(cfg: &TrayWorkerConfig, lite: bool) -> Result<std::process::Command> {
     let exe = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--gui-worker")
@@ -179,12 +185,15 @@ pub fn spawn_gui_worker(cfg: &TrayWorkerConfig, lite: bool) -> Result<Child> {
     if lite {
         cmd.arg("--lite");
     }
+    if let Some(lang) = &cfg.lang {
+        cmd.arg("--lang").arg(lang);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    Ok(cmd.spawn()?)
+    Ok(cmd)
 }
 
 #[cfg(windows)]
@@ -497,19 +506,26 @@ unsafe extern "system" fn tray_wndproc(
             }
             WM_APP_UPDATE_BADGE => {
                 if !ctrl_ptr.is_null() {
-                    let ctrl = &mut *ctrl_ptr;
-                    if ctrl.icon_installed
-                        && let Some(nid) = ctrl.nid.as_mut()
-                    {
-                        use windows_sys::Win32::UI::Shell::{NIF_TIP, NIM_MODIFY, Shell_NotifyIconW};
-                        let tip = if wparam > 0 {
-                            format!("Agents Station ({wparam} waiting · :{})", ctrl.cfg.port)
+                    use windows_sys::Win32::UI::Shell::{NIF_TIP, NIM_MODIFY, Shell_NotifyIconW};
+                    let update_nid = {
+                        let ctrl = &mut *ctrl_ptr;
+                        if ctrl.icon_installed
+                            && let Some(nid) = ctrl.nid.as_mut()
+                        {
+                            let tip = if wparam > 0 {
+                                format!("Agents Station ({wparam} waiting · :{})", ctrl.cfg.port)
+                            } else {
+                                format!("Agents Station (127.0.0.1:{})", ctrl.cfg.port)
+                            };
+                            copy_wide(&mut nid.szTip, &tip);
+                            let mut update_nid = *nid;
+                            update_nid.uFlags = NIF_TIP;
+                            Some(update_nid)
                         } else {
-                            format!("Agents Station (127.0.0.1:{})", ctrl.cfg.port)
-                        };
-                        copy_wide(&mut nid.szTip, &tip);
-                        let mut update_nid = *nid;
-                        update_nid.uFlags = NIF_TIP;
+                            None
+                        }
+                    };
+                    if let Some(update_nid) = update_nid {
                         let _ = Shell_NotifyIconW(NIM_MODIFY, &update_nid);
                     }
                 }
@@ -521,13 +537,11 @@ unsafe extern "system" fn tray_wndproc(
                         let ctrl = &mut *ctrl_ptr;
                         ctrl.notifications_dispatched =
                             ctrl.notifications_dispatched.saturating_add(1);
-                        if wparam == NOTIFY_REASON_CLOSED_TO_TRAY {
-                            ctrl.worker = None;
-                            ctrl.worker_pid.store(0, Ordering::Relaxed);
-                        }
                         let cb = if wparam == NOTIFY_REASON_CLOSED_TO_TRAY
                             || wparam == NOTIFY_REASON_MINIMIZED_TO_TRAY
                         {
+                            ctrl.worker = None;
+                            ctrl.worker_pid.store(0, Ordering::Relaxed);
                             ctrl.on_worker_hidden.clone()
                         } else {
                             None
@@ -1091,6 +1105,74 @@ mod tests {
         assert!(!st.in_tray);
         assert!(!st.icon_installed);
         assert_eq!(st.notifications_sent, 0);
+    }
+
+    #[test]
+    fn gui_worker_command_preserves_language_and_launch_options() {
+        use clap::Parser;
+
+        for (lang, lite) in [(None, false), (Some("vi"), true), (Some("th"), false)] {
+            let cfg = TrayWorkerConfig {
+                host: "localhost".to_owned(),
+                port: 4399,
+                gpu: GpuPreference::Integrated,
+                lang: lang.map(str::to_owned),
+                ..Default::default()
+            };
+            let command = gui_worker_command(&cfg, lite).unwrap();
+            let parsed = crate::cli::Cli::try_parse_from(
+                std::iter::once(command.get_program()).chain(command.get_args()),
+            )
+            .unwrap();
+
+            assert!(parsed.gui_worker);
+            assert_eq!(parsed.host, cfg.host);
+            assert_eq!(parsed.port, cfg.port);
+            assert_eq!(parsed.gpu, cfg.gpu);
+            assert_eq!(parsed.lite, lite);
+            assert_eq!(parsed.lang.as_deref(), lang);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closed_and_minimized_notifications_clear_worker_handle_and_pid() {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+
+        let daemon = TrayDaemon::new(4310, TrayWorkerConfig::default()).unwrap();
+        for reason in [
+            NOTIFY_REASON_CLOSED_TO_TRAY,
+            NOTIFY_REASON_MINIMIZED_TO_TRAY,
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--help")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            child.wait().unwrap();
+            unsafe {
+                (*daemon.controller).worker = Some((child, false));
+                (*daemon.controller)
+                    .worker_pid
+                    .store(pid, Ordering::Relaxed);
+                SendMessageW(
+                    daemon.hwnd,
+                    WM_APP_NOTIFY_TRAY,
+                    NOTIFY_REASON_PERM_PENDING,
+                    0,
+                );
+                assert!((*daemon.controller).worker.is_some());
+                assert_eq!((*daemon.controller).worker_pid.load(Ordering::Relaxed), pid);
+
+                SendMessageW(daemon.hwnd, WM_APP_NOTIFY_TRAY, reason, 0);
+                assert!((*daemon.controller).worker.is_none(), "reason={reason}");
+                assert_eq!((*daemon.controller).worker_pid.load(Ordering::Relaxed), 0);
+            }
+        }
     }
 
     #[cfg(windows)]
