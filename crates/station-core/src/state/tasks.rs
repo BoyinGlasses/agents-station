@@ -791,7 +791,10 @@ impl TaskManager {
         if !req.model.is_empty() && (!valid_model_id(&req.model) || agent == "zcode") {
             return json!({ "ok": false, "code": "badModel" });
         }
-        if req.dir.is_empty() || !Path::new(&req.dir).is_dir() {
+        if req.dir.is_empty()
+            || crate::state::models::is_unc_or_network_path(&req.dir)
+            || !Path::new(&req.dir).is_dir()
+        {
             return json!({ "ok": false, "code": "noDir" });
         }
 

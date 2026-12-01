@@ -863,27 +863,43 @@ impl ClaudeAccounts {
         self.data.auto
     }
 
-    /// Reads the active account's OAuth access token from main_dir first, then config dir or snapshot.
+    /// Reads the active account's OAuth access token from the newest live credentials
+    /// (`dir_for(active)` when secondary seat refreshed or `main_dir`), then falls back to snapshot.
     pub fn active_oauth_access_token(&self) -> Option<String> {
+        fn read_token(p: &Path) -> Option<String> {
+            let raw = std::fs::read_to_string(p).ok()?;
+            let val: Value = serde_json::from_str(&raw).ok()?;
+            val.pointer("/claudeAiOauth/accessToken")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        }
         let active = &self.data.active;
-        let cand_paths = [
-            self.main_dir.join(CREDENTIALS_FILE),
-            self.dir_for(active).join(CREDENTIALS_FILE),
-            self.snapshot_cred_path(active),
-        ];
-        for p in cand_paths {
-            if let Ok(raw) = std::fs::read_to_string(p)
-                && let Ok(val) = serde_json::from_str::<Value>(&raw)
-                && let Some(tok) = val
-                    .pointer("/claudeAiOauth/accessToken")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            {
-                return Some(tok.to_owned());
+        let main_path = self.main_dir.join(CREDENTIALS_FILE);
+        let seat_path = (!active.is_empty()).then(|| self.dir_for(active).join(CREDENTIALS_FILE));
+        let mut live: Vec<(std::time::SystemTime, bool, PathBuf)> = Vec::with_capacity(2);
+        if main_path.is_file() {
+            let mt = std::fs::metadata(&main_path)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            live.push((mt, true, main_path));
+        }
+        if let Some(sp) = seat_path
+            && sp.is_file()
+        {
+            let mt = std::fs::metadata(&sp)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            live.push((mt, false, sp));
+        }
+        live.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        for (_, _, p) in live {
+            if let Some(tok) = read_token(&p) {
+                return Some(tok);
             }
         }
-        None
+        read_token(&self.snapshot_cred_path(active))
     }
 
     /// Auto-switches to the next snapshotted account in `order` when quota reaches >= 98%.
@@ -1342,6 +1358,44 @@ exit 1\n",
             mgr.active_oauth_access_token().as_deref(),
             Some("tok-fresh"),
             "active_oauth_access_token must read live main_dir credentials before stale snapshot"
+        );
+    }
+
+    #[test]
+    fn claude_active_oauth_prefers_newer_active_config_dir_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let main_dir = dir.path().join(".claude");
+        std::fs::create_dir_all(&main_dir).unwrap();
+        std::fs::write(
+            main_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"tok-main"}}"#,
+        )
+        .unwrap();
+        let mut mgr = ClaudeAccounts::load(&data_dir, &main_dir);
+        mgr.mutate("save", &json!({ "name": "" }));
+        mgr.mutate("prepare", &json!({ "name": "work" }));
+        std::fs::write(
+            main_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"tok-work-old"}}"#,
+        )
+        .unwrap();
+        mgr.mutate("save", &json!({ "name": "work" }));
+        mgr.mutate("switch", &json!({ "name": "work" }));
+
+        let seat_dir = mgr.active_dir().expect("secondary seat must have active_dir");
+        std::fs::create_dir_all(&seat_dir).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(
+            seat_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"tok-seat-refreshed"}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            mgr.active_oauth_access_token().as_deref(),
+            Some("tok-seat-refreshed"),
+            "active_oauth_access_token must prefer newer refreshed credentials inside CLAUDE_CONFIG_DIR"
         );
     }
 }

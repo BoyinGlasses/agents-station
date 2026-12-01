@@ -294,7 +294,7 @@ pub async fn get_log(
                     if is_opencode {
                         crate::store::antigravity_runs::read_opencode_history(&path, limit)
                     } else {
-                        let codex_root = crate::config::home_dir().join(".codex");
+                        let codex_root = crate::store::codex_history::codex_home_dir();
                         crate::store::codex_history::read_codex_history_verified(
                             &path,
                             &codex_root,
@@ -1522,6 +1522,9 @@ fn require_task_permission(state: &AppState, local: bool) -> Result<(), StatusCo
 }
 
 fn is_dir_allowed_for_remote(state: &AppState, dir: &str) -> bool {
+    if dir.is_empty() || crate::state::models::is_unc_or_network_path(dir) {
+        return false;
+    }
     let Ok(target) = std::fs::canonicalize(dir) else {
         return false;
     };
@@ -1712,7 +1715,7 @@ pub(crate) fn make_rpc_permission_handler(
     })
 }
 
-pub(crate) fn spawn_work_with_card(
+pub fn spawn_work_with_card(
     state: &Arc<AppState>,
     req: crate::state::tasks::WorkRequest,
 ) -> Value {
@@ -2115,6 +2118,9 @@ pub async fn post_tasks(
         if let Some(s) = office.sessions.get(sid) {
             dir = s.cwd.clone();
         }
+    }
+    if crate::state::models::is_unc_or_network_path(&dir) {
+        return Err(StatusCode::BAD_REQUEST);
     }
     if !local && !is_dir_allowed_for_remote(&state, &dir) {
         return Err(StatusCode::FORBIDDEN);
@@ -7318,5 +7324,87 @@ mod tests {
         let map = crate::http::api::parse_answers_map(&body, Some(&tool_input))
             .expect("redacted question key from wire payload must match raw question");
         assert_eq!(map.get(q).and_then(serde_json::Value::as_str), Some("yes"));
+    }
+
+    #[tokio::test]
+    async fn post_tasks_rejects_unc_dir_early_and_get_log_honors_codex_home() {
+        use axum::body::to_bytes;
+        use serde_json::{Value, json};
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+
+        assert!(
+            !super::is_dir_allowed_for_remote(&state, r"\\192.0.2.1\share"),
+            "is_dir_allowed_for_remote must reject UNC paths before canonicalize"
+        );
+
+        let app = build_router(state.clone());
+        let unc_req = Request::builder()
+            .method("POST")
+            .uri("/api/tasks")
+            .header("host", "127.0.0.1:4310")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "dir": r"\\192.0.2.1\share", "text": "hello" }).to_string(),
+            ))
+            .unwrap();
+        let unc_resp = app.clone().oneshot(unc_req).await.unwrap();
+        assert_eq!(unc_resp.status(), StatusCode::BAD_REQUEST);
+
+        // Custom CODEX_HOME support for GET /api/log
+        struct EnvGuard(Option<std::ffi::OsString>);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.0 {
+                        Some(v) => std::env::set_var("CODEX_HOME", v),
+                        None => std::env::remove_var("CODEX_HOME"),
+                    }
+                }
+            }
+        }
+        let prev = std::env::var_os("CODEX_HOME");
+        let codex_home = dir.path().join("custom-codex");
+        let sess_dir = codex_home.join("sessions");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        let log_file = sess_dir.join("rollout-home-1.jsonl");
+        std::fs::write(
+            &log_file,
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"c-home-1\"}}\n{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"custom codex home\"}]}}\n{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok from custom home\"}]}}\n",
+        )
+        .unwrap();
+        unsafe {
+            std::env::set_var("CODEX_HOME", &codex_home);
+        }
+        let _guard = EnvGuard(prev);
+
+        {
+            let mut office = state.office.lock().unwrap();
+            office.ingest_raw_event(json!({
+                "agent": "codex",
+                "session_id": "c-home-1",
+                "hook_event_name": "SessionStart",
+                "cwd": "C:/repo",
+                "transcript_path": log_file.to_string_lossy()
+            }));
+        }
+        let log_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/log?id=codex:c-home-1")
+                    .header("host", "127.0.0.1:4310")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let log_json: Value =
+            serde_json::from_slice(&to_bytes(log_resp.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            log_json["items"].as_array().unwrap().len(),
+            2,
+            "GET /api/log must honor CODEX_HOME for Codex transcripts"
+        );
     }
 }

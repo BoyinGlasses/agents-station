@@ -33,6 +33,14 @@ fn extract_codex_text(val: Option<&Value>) -> Option<String> {
     None
 }
 
+pub fn codex_home_dir() -> std::path::PathBuf {
+    std::env::var("CODEX_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| crate::config::home_dir().join(".codex"))
+}
+
 pub fn read_codex_history(transcript_path: &Path, max_items: usize) -> Vec<CodexMessage> {
     read_codex_history_inner(transcript_path, None, max_items)
 }

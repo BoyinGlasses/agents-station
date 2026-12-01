@@ -39,6 +39,34 @@ fn hook_hold_budget_ms(is_long: bool) -> u64 {
     }
 }
 
+fn build_stop_failure_resume_request(
+    state: &AppState,
+    resume_agent: String,
+    sid: String,
+    cwd: String,
+) -> crate::state::tasks::WorkRequest {
+    let claude_config_dir = if resume_agent == "claude" {
+        state
+            .claude_accounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_dir()
+    } else {
+        None
+    };
+    crate::state::tasks::WorkRequest {
+        dir: cwd,
+        text: "Continue where you left off.".to_owned(),
+        agent: resume_agent,
+        resume_sid: Some(sid),
+        claude_config_dir,
+        data_dir: Some(state.data_dir.clone()),
+        port: Some(state.bound_port.load(std::sync::atomic::Ordering::Relaxed)),
+        station_exe: std::env::current_exe().ok(),
+        ..Default::default()
+    }
+}
+
 pub async fn post_event(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -297,20 +325,12 @@ pub async fn post_event(
                             {
                                 let _ = crate::http::api::spawn_work_with_card(
                                     &state,
-                                    crate::state::tasks::WorkRequest {
-                                        dir: cwd.to_owned(),
-                                        text: "Continue where you left off.".to_owned(),
-                                        agent: resume_agent,
-                                        resume_sid: Some(ev.session_id.clone()),
-                                        data_dir: Some(state.data_dir.clone()),
-                                        port: Some(
-                                            state
-                                                .bound_port
-                                                .load(std::sync::atomic::Ordering::Relaxed),
-                                        ),
-                                        station_exe: std::env::current_exe().ok(),
-                                        ..Default::default()
-                                    },
+                                    build_stop_failure_resume_request(
+                                        &state,
+                                        resume_agent,
+                                        ev.session_id.clone(),
+                                        cwd.to_owned(),
+                                    ),
                                 );
                             }
                         }
@@ -1946,5 +1966,75 @@ mod tests {
             .unwrap();
         assert_eq!(app.oneshot(decide_req).await.unwrap().status(), StatusCode::OK);
         let _ = hook_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_failure_auto_resume_forwards_active_claude_config_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let work_dir = dir.path().join("repo");
+        let claude_main = dir.path().join(".claude");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::create_dir_all(&claude_main).unwrap();
+        std::fs::write(
+            claude_main.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"tok-a"}}"#,
+        )
+        .unwrap();
+
+        let state = Arc::new(AppState::new(data_dir, None).unwrap());
+        {
+            let mut accts = crate::store::claude_accounts::ClaudeAccounts::load(
+                &state.data_dir,
+                &claude_main,
+            );
+            accts.mutate("save", &json!({ "name": "primary" }));
+            accts.mutate("prepare", &json!({ "name": "backup" }));
+            std::fs::write(
+                claude_main.join(".credentials.json"),
+                r#"{"claudeAiOauth":{"accessToken":"tok-b"}}"#,
+            )
+            .unwrap();
+            accts.mutate("save", &json!({ "name": "backup" }));
+            accts.mutate("switch", &json!({ "name": "primary" }));
+            *state.claude_accounts.lock().unwrap() = accts;
+        }
+        state
+            .tasks
+            .lock()
+            .unwrap()
+            .set_command_override(Arc::new(|_, _| None));
+
+        let app = crate::http::build_router(state.clone());
+        let req = Request::builder()
+            .method("POST")
+            .uri("/event")
+            .header("host", "127.0.0.1:4310")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "agent": "claude",
+                    "session_id": "sess-quota",
+                    "hook_event_name": "StopFailure",
+                    "error": "rate_limit",
+                    "cwd": work_dir.to_string_lossy()
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::OK);
+
+        let expected_dir = state.claude_accounts.lock().unwrap().active_dir();
+        assert!(expected_dir.is_some(), "StopFailure must switch onto secondary seat dir");
+        let resume_req = super::build_stop_failure_resume_request(
+            &state,
+            "claude".to_owned(),
+            "sess-quota".to_owned(),
+            work_dir.to_string_lossy().into_owned(),
+        );
+        assert_eq!(
+            resume_req.claude_config_dir, expected_dir,
+            "StopFailure auto-resume must pass switched seat claude_config_dir"
+        );
     }
 }
