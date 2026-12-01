@@ -1307,70 +1307,19 @@ fn fetch_local_live_json(port: u16) -> Option<serde_json::Value> {
 }
 
 #[cfg(any(all(windows, not(debug_assertions), not(test)), test))]
-fn is_cli_invocation_args<I, S>(args: I) -> bool
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<std::ffi::OsStr>,
-{
-    let mut skip_next_value = false;
-    let mut saw_cli_subcommand = false;
-    for raw in args {
-        let s = raw.as_ref().to_string_lossy();
-        if skip_next_value {
-            skip_next_value = false;
-            continue;
-        }
-        if s == "--gui-worker" {
-            return false;
-        }
-        if matches!(s.as_ref(), "--help" | "-h" | "--version" | "-V")
-            || s == "--capture-scene"
-            || s.starts_with("--capture-scene=")
-        {
-            saw_cli_subcommand = true;
-            continue;
-        }
-        if matches!(s.as_ref(), "--port" | "--host" | "--gpu" | "--lang" | "--out") {
-            skip_next_value = true;
-            continue;
-        }
-        if s.starts_with('-') {
-            continue;
-        }
-        if matches!(
-            s.as_ref(),
-            "doctor"
-                | "hooks"
-                | "hook"
-                | "status-line"
-                | "service"
-                | "serve"
-                | "install"
-                | "uninstall"
-                | "pin"
-                | "reset-pin"
-                | "stop"
-                | "open"
-                | "panel"
-                | "help"
-        ) {
-            saw_cli_subcommand = true;
-        } else if s == "gui" {
-            return false;
-        }
+fn should_attach_console_for_cli(cli: &cli::Cli) -> bool {
+    if cli.gui_worker {
+        return false;
     }
-    saw_cli_subcommand
+    cli.capture_scene.is_some() || !matches!(cli.command, None | Some(cli::Command::Gui))
 }
 
 #[cfg(all(windows, not(debug_assertions), not(test)))]
-fn attach_parent_console_if_cli() {
+fn attach_parent_console_if_detached() {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Console::{
         ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
     };
-    if !is_cli_invocation_args(std::env::args_os().skip(1)) {
-        return;
-    }
     unsafe {
         let out = GetStdHandle(STD_OUTPUT_HANDLE);
         let err = GetStdHandle(STD_ERROR_HANDLE);
@@ -1383,29 +1332,25 @@ fn attach_parent_console_if_cli() {
 }
 
 fn main() -> anyhow::Result<()> {
-    #[cfg(all(windows, not(debug_assertions), not(test)))]
-    attach_parent_console_if_cli();
-    let cli = cli::Cli::parse();
+    let cli = match cli::Cli::try_parse() {
+        Ok(cli) => {
+            #[cfg(all(windows, not(debug_assertions), not(test)))]
+            if should_attach_console_for_cli(&cli) {
+                attach_parent_console_if_detached();
+            }
+            cli
+        }
+        Err(err) => {
+            #[cfg(all(windows, not(debug_assertions), not(test)))]
+            attach_parent_console_if_detached();
+            err.exit();
+        }
+    };
     let is_gui = matches!(cli.command, None | Some(cli::Command::Gui))
         && cli.capture_scene.is_none();
 
     if is_gui && !cli.gui_worker && !cli.panel {
         return run_tray_parent(&cli);
-    }
-
-    if cli.capture_scene.as_deref() == Some("timelapse-mp4") {
-        let out_path = cli
-            .out
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("artifacts/timelapse-1080p.mp4"));
-        return bridge::export_headless_timelapse_mp4(
-            &out_path,
-            station_ui::state::ClipShape::Square,
-            true,
-            6,
-            90,
-            &resolve_assets_dir(),
-        );
     }
 
     if cli.capture_scene.is_some() || is_gui {
@@ -1417,6 +1362,20 @@ fn main() -> anyhow::Result<()> {
                 eprintln!("{msg}");
             }
             anyhow::bail!("{msg}");
+        }
+        if cli.capture_scene.as_deref() == Some("timelapse-mp4") {
+            let out_path = cli
+                .out
+                .clone()
+                .unwrap_or_else(|| PathBuf::from("artifacts/timelapse-1080p.mp4"));
+            return bridge::export_headless_timelapse_mp4(
+                &out_path,
+                station_ui::state::ClipShape::Square,
+                true,
+                6,
+                90,
+                &assets_dir,
+            );
         }
         let mut app = build_gui_app(&cli);
         app.run();
@@ -1673,16 +1632,22 @@ mod tests {
 
     #[test]
     fn cli_invocation_detection_separates_cli_from_gui_and_worker() {
-        assert!(!is_cli_invocation_args::<_, &str>([]));
-        assert!(!is_cli_invocation_args(["--gui-worker", "--lite"]));
-        assert!(!is_cli_invocation_args(["--panel"]));
-        assert!(!is_cli_invocation_args(["gui"]));
-        assert!(is_cli_invocation_args(["--help"]));
-        assert!(is_cli_invocation_args(["-V"]));
-        assert!(is_cli_invocation_args(["doctor"]));
-        assert!(is_cli_invocation_args(["--port", "4311", "hooks", "status"]));
-        assert!(is_cli_invocation_args(["--capture-scene", "smoke"]));
-        assert!(is_cli_invocation_args(["status-line"]));
+        use clap::Parser;
+        let parse_attach = |args: &[&str]| {
+            let argv = std::iter::once("agents-station").chain(args.iter().copied());
+            cli::Cli::try_parse_from(argv).map(|c| should_attach_console_for_cli(&c))
+        };
+        assert_eq!(parse_attach(&[]).unwrap(), false);
+        assert_eq!(parse_attach(&["--gui-worker", "--lite"]).unwrap(), false);
+        assert_eq!(parse_attach(&["--panel"]).unwrap(), false);
+        assert_eq!(parse_attach(&["gui"]).unwrap(), false);
+        assert_eq!(parse_attach(&["doctor"]).unwrap(), true);
+        assert_eq!(parse_attach(&["--port", "4311", "hooks", "status"]).unwrap(), true);
+        assert_eq!(parse_attach(&["--capture-scene", "smoke"]).unwrap(), true);
+        assert_eq!(parse_attach(&["status-line"]).unwrap(), true);
+        assert!(parse_attach(&["--help"]).is_err());
+        assert!(parse_attach(&["-V"]).is_err());
+        assert!(parse_attach(&["gui", "--help"]).is_err());
     }
 
     #[allow(dead_code)]
