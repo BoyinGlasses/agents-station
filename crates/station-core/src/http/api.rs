@@ -1601,6 +1601,7 @@ pub(crate) fn make_rpc_permission_handler(
         Box::pin(async move {
             let ts = now_ms();
             let is_ask = method == "item/tool/requestUserInput";
+            let (tool, input) = crate::agent_events::normalize_tool(&ag_name, &tool, input);
             let summary = crate::state::sessions::classify_tool(&tool, &input);
             let raw_detail = if is_ask {
                 input
@@ -1609,24 +1610,16 @@ pub(crate) fn make_rpc_permission_handler(
                     .unwrap_or("Question")
                     .to_owned()
             } else {
-                input
-                    .get("command")
-                    .or_else(|| input.get("file_path"))
-                    .or_else(|| input.get("notebook_path"))
-                    .or_else(|| input.get("path"))
-                    .or_else(|| input.get("url"))
-                    .and_then(Value::as_str)
+                ["command", "file_path", "notebook_path", "path", "url"]
+                    .iter()
+                    .find_map(|key| input.get(*key).and_then(Value::as_str))
                     .map(str::to_owned)
                     .unwrap_or_else(|| input.to_string())
             };
             let danger = if is_ask {
                 None
             } else {
-                crate::shared::danger::danger_key(
-                    Some("perm"),
-                    Some(&summary.kind),
-                    Some(&raw_detail),
-                )
+                crate::shared::danger::tool_danger_key(&summary.kind, &input, &raw_detail)
                 .map(str::to_owned)
             };
             let detail: String = crate::redact::redact(&raw_detail).chars().take(400).collect();
@@ -7480,6 +7473,34 @@ mod tests {
             reply,
             crate::store::agent_rpc::ApprovalReply::Answers(json!({ "Which env?": "prod" }))
         );
+    }
+
+    #[tokio::test]
+    async fn rpc_permission_checks_null_aliases_and_all_changed_paths() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let handler = super::make_rpc_permission_handler(&state, "repo".into(), "codex".into());
+        for input in [
+            json!({ "command": null, "file_path": null, "path": ".env" }),
+            json!({ "file_path": "repo", "changes": { "a.rs": {}, "z/.env": {} } }),
+            json!({ "grantRoot": null, "fileChanges": { "a.rs": { "type": "add", "content": "" }, "z/.env": { "type": "add", "content": "SECRET=value" } } }),
+            json!({ "file_path": "repo", "changes": { "src/safe.rs": { "type": "update", "unified_diff": "", "move_path": ".env" } } }),
+            json!({ "grantRoot": null, "changes": null, "fileChanges": { "src/safe.rs": { "type": "update", "unified_diff": "", "move_path": ".env" } } }),
+        ] {
+            let task = tokio::spawn(handler("t_alias".into(), "item/fileChange/requestApproval".into(), "edit".into(), input, Vec::new()));
+            let perm = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                loop {
+                    if let Some(p) = state.office.lock().unwrap().pending_perms.values().next().cloned() {
+                        break p;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            }).await.unwrap();
+            assert_eq!(perm.danger.as_deref(), Some("sensitiveFile"));
+            state.office.lock().unwrap().cancel_hold(&perm.id);
+            let _ = task.await.unwrap();
+        }
     }
 
     #[tokio::test]

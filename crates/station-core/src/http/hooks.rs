@@ -2,7 +2,7 @@ use crate::http::AppState;
 use crate::http::guard::{OptionalPeer, ViaTunnel, enforce_hook_loopback};
 use crate::redact::redact;
 use crate::shared::cache_clock::cache_from_status;
-use crate::shared::danger::danger_key;
+use crate::shared::danger::tool_danger_key;
 use crate::state::mac_hold::{
     BAR_ALIVE_MS, DENY_HOLD_MS, HoldDecision, HoldInput, PHONE_HOLD_MS, WATCH_BACK_POLL_MS,
     effective_bar_hold_ms, effective_hold_ms, hold_plan, wait_header_ms_with_cap,
@@ -722,16 +722,9 @@ async fn await_hold(
 }
 
 fn raw_perm_detail(tool_input: &Value) -> String {
-    tool_input
-        .get("command")
-        .or_else(|| tool_input.get("file_path"))
-        .or_else(|| tool_input.get("notebook_path"))
-        .or_else(|| tool_input.get("path"))
-        .or_else(|| tool_input.get("url"))
-        .or_else(|| tool_input.get("pattern"))
-        .or_else(|| tool_input.get("query"))
-        .or_else(|| tool_input.get("prompt"))
-        .and_then(Value::as_str)
+    ["command", "file_path", "notebook_path", "path", "url", "pattern", "query", "prompt"]
+        .iter()
+        .find_map(|key| tool_input.get(*key).and_then(Value::as_str))
         .map(str::to_owned)
         .unwrap_or_else(|| tool_input.to_string())
 }
@@ -798,10 +791,14 @@ pub async fn post_hook_permission(
     }
 
     let ts = now_ms();
-    let tool_input = body.get("tool_input").unwrap_or(&Value::Null);
-    let summary = classify_tool(tool_name, tool_input);
-    let raw_detail = raw_perm_detail(tool_input);
-    let dk = danger_key(Some("perm"), Some(&summary.kind), Some(&raw_detail)).map(str::to_owned);
+    let (tool_name, tool_input) = crate::agent_events::normalize_tool(
+        &agent,
+        tool_name,
+        body.get("tool_input").cloned().unwrap_or(Value::Null),
+    );
+    let summary = classify_tool(&tool_name, &tool_input);
+    let raw_detail = raw_perm_detail(&tool_input);
+    let dk = tool_danger_key(&summary.kind, &tool_input, &raw_detail).map(str::to_owned);
     let detail = perm_detail_clipped(&raw_detail);
     let cwd_name = body
         .get("cwd")
@@ -946,7 +943,7 @@ pub async fn post_hook_denied(
     enforce_hook_loopback(peer, via_tunnel, &headers)?;
     let ts = now_ms();
     let (norm_sid, agent) = normalize_hook_sid(&body);
-    let sid = if norm_sid.is_empty() { agent } else { norm_sid };
+    let sid = if norm_sid.is_empty() { agent.clone() } else { norm_sid };
     let reason = body.get("reason").and_then(Value::as_str).unwrap_or("");
     let can_retry = !is_no_verdict_reason(reason);
     let hold = if can_retry {
@@ -970,10 +967,14 @@ pub async fn post_hook_denied(
     }
 
     let tool_name = body.get("tool_name").and_then(Value::as_str).unwrap_or("tool");
-    let tool_input = body.get("tool_input").unwrap_or(&Value::Null);
-    let summary = classify_tool(tool_name, tool_input);
-    let raw_detail = raw_perm_detail(tool_input);
-    let dk = danger_key(Some("perm"), Some(&summary.kind), Some(&raw_detail)).map(str::to_owned);
+    let (tool_name, tool_input) = crate::agent_events::normalize_tool(
+        &agent,
+        tool_name,
+        body.get("tool_input").cloned().unwrap_or(Value::Null),
+    );
+    let summary = classify_tool(&tool_name, &tool_input);
+    let raw_detail = raw_perm_detail(&tool_input);
+    let dk = tool_danger_key(&summary.kind, &tool_input, &raw_detail).map(str::to_owned);
     let detail = perm_detail_clipped(&raw_detail);
 
     let hold_rx = {
@@ -1028,6 +1029,50 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn hook_permission_and_denied_normalize_aliases_and_check_every_edit() {
+        use crate::auth::COOKIE_NAME;
+        use axum::extract::ConnectInfo;
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        state.office.lock().unwrap().presence_focused = true;
+        state.prefs.lock().unwrap().set("phoneApprove", Some(json!(true))).unwrap();
+        let cookie = format!("{COOKIE_NAME}={}", state.auth.sign_cookie(false));
+        let app = build_router(state.clone());
+        for route in ["permission", "denied"] {
+            for (agent, tool, input, expected) in [
+                ("codex", "exec_command", json!({ "command": null, "cmd": ["rm", "-rf", "./cache"] }), "rmRf"),
+                ("antigravity", "write_to_file", json!({ "AbsolutePath": null, "TargetFile": ".env" }), "sensitiveFile"),
+                ("claude", "Write", json!({ "command": null, "file_path": null, "path": ".env" }), "sensitiveFile"),
+                ("claude", "Write", json!({ "command": "echo safe", "file_path": ".env" }), "sensitiveFile"),
+                ("claude", "MultiEdit", json!({ "file_path": "src/lib.rs", "edits": [{ "file_path": "src/lib.rs" }, { "file_path": "secrets/.env" }] }), "sensitiveFile"),
+                ("claude", "MultiEdit", json!({ "command": "echo safe", "file_path": "src/lib.rs", "edits": [{ "file_path": "src/lib.rs" }, { "file_path": null, "path": ".env" }] }), "sensitiveFile"),
+            ] {
+                let payload = json!({ "agent": agent, "session_id": "alias-check", "tool_name": tool, "tool_input": input, "reason": "Blocked unsafe tool" });
+                let hook_app = app.clone();
+                let task = tokio::spawn(async move {
+                    hook_app.oneshot(Request::builder()
+                        .method("POST").uri(format!("/hook/{route}"))
+                        .header("host", "127.0.0.1:4310").header("content-type", "application/json")
+                        .header("x-office-wait", "5")
+                        .body(Body::from(payload.to_string())).unwrap()).await.unwrap()
+                });
+                let id = wait_for_pending_id(&state).await;
+                let perm = state.office.lock().unwrap().pending_perms[&id].clone();
+                assert_eq!(perm.danger.as_deref(), Some(expected), "{route}: {tool} {input}");
+                let mut req = Request::builder().method("POST")
+                    .uri(if route == "permission" { "/api/perm" } else { "/api/denied" })
+                    .header("host", "192.168.1.20:4310").header("cookie", &cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "id": id, "choice": "allow", "op": "retry" }).to_string())).unwrap();
+                req.extensions_mut().insert(ConnectInfo("192.168.1.50:52000".parse::<std::net::SocketAddr>().unwrap()));
+                assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+                state.office.lock().unwrap().cancel_hold(&id);
+                assert_eq!(task.await.unwrap().status(), StatusCode::OK);
+            }
+        }
+    }
 
     #[tokio::test]
     async fn post_hook_denied_recursively_redacts_secrets_before_deny_card() {

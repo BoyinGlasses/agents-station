@@ -1,4 +1,5 @@
 use regex::Regex;
+use serde_json::Value;
 use std::sync::OnceLock;
 
 struct DangerPatterns {
@@ -50,6 +51,14 @@ fn is_sensitive_file(raw: &str) -> bool {
     if norm.is_empty() {
         return false;
     }
+    let norm = if norm.len() >= 2
+        && norm.as_bytes()[0].is_ascii_alphabetic()
+        && norm.as_bytes()[1] == b':'
+    {
+        &norm[2..]
+    } else {
+        norm.as_str()
+    };
     const PATH_MARKERS: &[&str] = &[
         "/.claude/",
         ".claude/settings",
@@ -58,6 +67,8 @@ fn is_sensitive_file(raw: &str) -> bool {
         "/.git/hooks/",
         "/.git/config",
         "/.ssh/",
+        "/windows/system32/",
+        "/start menu/programs/startup/",
     ];
     for pat in PATH_MARKERS {
         let rel = pat.strip_prefix('/').unwrap_or(pat);
@@ -65,18 +76,7 @@ fn is_sensitive_file(raw: &str) -> bool {
             return true;
         }
     }
-    if norm.contains("/windows/system32/") || norm.contains("/start menu/programs/startup/") {
-        return true;
-    }
-    let raw_base = norm.rsplit('/').next().unwrap_or(&norm);
-    let base = if raw_base.len() >= 2
-        && raw_base.as_bytes()[0].is_ascii_alphabetic()
-        && raw_base.as_bytes()[1] == b':'
-    {
-        &raw_base[2..]
-    } else {
-        raw_base
-    };
+    let base = norm.rsplit('/').next().unwrap_or(norm);
     if matches!(
         base,
         "authorized_keys" | ".bashrc" | ".zshrc" | ".bash_profile" | ".profile"
@@ -118,9 +118,61 @@ pub fn danger_key(kind: Option<&str>, tool_type: Option<&str>, detail: Option<&s
     None
 }
 
+pub(crate) fn tool_danger_key(tool_type: &str, input: &Value, detail: &str) -> Option<&'static str> {
+    let check = |path| danger_key(Some("perm"), Some(tool_type), Some(path));
+    if let Some(danger) = check(detail) {
+        return Some(danger);
+    }
+    if matches!(tool_type, "write" | "edit") {
+        for key in ["file_path", "notebook_path", "path"] {
+            if let Some(danger) = input.get(key).and_then(Value::as_str).and_then(check) {
+                return Some(danger);
+            }
+        }
+        if let Some(edits) = input.get("edits").and_then(Value::as_array) {
+            for edit in edits {
+                for key in ["file_path", "path"] {
+                    if let Some(danger) = edit.get(key).and_then(Value::as_str).and_then(check) {
+                        return Some(danger);
+                    }
+                }
+            }
+        }
+        for key in ["changes", "fileChanges"] {
+            if let Some(changes) = input.get(key).and_then(Value::as_object) {
+                for (path, change) in changes {
+                    if let Some(danger) = check(path).or_else(|| {
+                        change.get("move_path").and_then(Value::as_str).and_then(check)
+                    }) {
+                        return Some(danger);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sensitive_files_include_drive_relative_directory_markers() {
+        for path in [
+            r"C:.codex/auth.json",
+            r"C:.codex/config.toml",
+            r"C:.claude/settings.json",
+            r"C:.git/hooks/pre-commit",
+            r"C:.git/config",
+            r"C:.ssh/id_ed25519",
+            r"C:.ssh/id_rsa",
+            r"C:Windows\System32\drivers\etc\hosts",
+        ] {
+            assert_eq!(danger_key(Some("perm"), Some("edit"), Some(path)), Some("sensitiveFile"), "{path}");
+        }
+        assert_eq!(danger_key(None, Some("edit"), Some("src/C:.env")), None);
+    }
 
     #[test]
     fn detects_all_dangerous_shell_patterns() {

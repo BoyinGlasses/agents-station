@@ -40,26 +40,31 @@ fn antigravity_tool(name: &str) -> Option<&'static str> {
     }
 }
 
+fn first_non_null<'a>(map: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|key| map.get(*key).filter(|value| !value.is_null()))
+}
+
 pub fn normalize_tool(agent: &str, name: &str, input: Value) -> (String, Value) {
     let mut map = match input {
         Value::Object(m) => m,
         _ => Map::new(),
     };
-    let command = map
-        .get("command")
-        .or_else(|| map.get("cmd"))
-        .or_else(|| map.get("CommandLine"))
-        .cloned();
-    let mapped_name = if command.is_some() {
+    let command = first_non_null(&map, &["command", "cmd", "CommandLine"]).cloned();
+    let mapped = match agent {
+        "codex" => codex_tool(name),
+        "opencode" => opencode_tool(name),
+        "antigravity" => antigravity_tool(name),
+        _ => None,
+    };
+    let mapped = mapped.unwrap_or(name);
+    let lower = mapped.to_ascii_lowercase();
+    let mapped_name = if command.is_some()
+        && !lower.starts_with("mcp__")
+        && !matches!(lower.as_str(), "edit" | "multiedit" | "write" | "notebookedit")
+    {
         "Bash".to_owned()
     } else {
-        let m = match agent {
-            "codex" => codex_tool(name),
-            "opencode" => opencode_tool(name),
-            "antigravity" => antigravity_tool(name),
-            _ => None,
-        };
-        m.unwrap_or(name).to_owned()
+        mapped.to_owned()
     };
     if let Some(cmd_val) = command {
         let cmd_str = match cmd_val {
@@ -73,10 +78,7 @@ pub fn normalize_tool(agent: &str, name: &str, input: Value) -> (String, Value) 
         };
         map.insert("command".to_owned(), Value::String(cmd_str));
     }
-    let file_path = map
-        .get("filePath")
-        .or_else(|| map.get("AbsolutePath"))
-        .or_else(|| map.get("TargetFile"))
+    let file_path = first_non_null(&map, &["file_path", "filePath", "AbsolutePath", "TargetFile"])
         .cloned();
     if let Some(fp) = file_path {
         map.insert("file_path".to_owned(), fp);
@@ -282,6 +284,48 @@ pub fn normalize_agent_event(mut payload: Value) -> Option<NormalizedEvent> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn normalize_tool_skips_null_aliases_and_preserves_canonical_paths() {
+        let (name, input) = normalize_tool(
+            "codex",
+            "exec_command",
+            json!({ "command": null, "cmd": ["rm", "-rf", "./cache"] }),
+        );
+        assert_eq!(name, "Bash");
+        assert_eq!(input["command"], "rm -rf ./cache");
+        let (_, input) = normalize_tool(
+            "antigravity",
+            "write_to_file",
+            json!({ "file_path": null, "filePath": null, "AbsolutePath": null, "TargetFile": ".env" }),
+        );
+        assert_eq!(input["file_path"], ".env");
+        let (_, input) = normalize_tool(
+            "opencode",
+            "edit",
+            json!({ "file_path": "src/lib.rs", "filePath": ".env" }),
+        );
+        assert_eq!(input["file_path"], "src/lib.rs");
+    }
+
+    #[test]
+    fn normalize_tool_preserves_mcp_policy_with_command_input() {
+        let (name, _) = normalize_tool("codex", "mcp__shell__run", json!({ "command": "echo safe" }));
+        assert_eq!(name, "mcp__shell__run");
+    }
+
+    #[test]
+    fn normalize_tool_preserves_file_tool_policy_with_command_input() {
+        for (agent, tool, expected) in [
+            ("claude", "MultiEdit", "MultiEdit"),
+            ("claude", "NotebookEdit", "NotebookEdit"),
+            ("opencode", "write", "Write"),
+            ("antigravity", "replace_file_content", "Edit"),
+        ] {
+            let (name, _) = normalize_tool(agent, tool, json!({ "command": "echo safe" }));
+            assert_eq!(name, expected);
+        }
+    }
 
     #[test]
     fn normalizes_all_five_agents_and_rejects_unknown() {

@@ -11,10 +11,9 @@ pub fn is_edit_tool(name: &str) -> bool {
 }
 
 pub fn file_of(input: &Value, cwd: &str) -> String {
-    let f = input
-        .get("file_path")
-        .or_else(|| input.get("notebook_path"))
-        .and_then(Value::as_str)
+    let f = ["file_path", "notebook_path", "path"]
+        .iter()
+        .find_map(|key| input.get(*key).and_then(Value::as_str))
         .unwrap_or("");
     if f.is_empty() {
         return String::new();
@@ -175,6 +174,13 @@ impl OverlapTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_of_skips_null_path_aliases() {
+        let cwd = std::env::temp_dir();
+        let input = serde_json::json!({ "file_path": null, "notebook_path": null, "path": "book.ipynb" });
+        assert_eq!(file_of(&input, &cwd.to_string_lossy()), normalize_path(&cwd.join("book.ipynb")));
+    }
 
     #[test]
     fn detects_file_overlap_and_port_in_use_once_per_window() {

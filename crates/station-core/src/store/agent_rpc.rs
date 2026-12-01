@@ -254,20 +254,32 @@ async fn dispatch_incoming_message(
                 Some((normalize_tool_label(kind_s, title_s), input, options))
             }
             "item/commandExecution/requestApproval" | "execCommandApproval" => {
-                let cmd = params
+                let (_, input) = crate::agent_events::normalize_tool("codex", "exec_command", params.clone());
+                let cmd = input
                     .get("command")
-                    .or_else(|| params.get("reason"))
                     .and_then(Value::as_str)
-                    .unwrap_or("");
+                    .filter(|command| !command.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        params.get("parsedCmd").and_then(Value::as_array).map(|commands| {
+                            commands.iter()
+                                .filter_map(|command| ["cmd", "command"].iter().find_map(|key| command.get(*key).and_then(Value::as_str)))
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        }).filter(|command| !command.is_empty())
+                    })
+                    .or_else(|| params.get("reason").and_then(Value::as_str).map(str::to_owned))
+                    .unwrap_or_default();
                 Some(("bash".to_owned(), json!({ "command": cmd }), Vec::new()))
             }
             "item/fileChange/requestApproval" | "applyPatchApproval" => {
-                let fp = params
-                    .get("grantRoot")
-                    .or_else(|| params.get("file"))
-                    .and_then(Value::as_str)
+                let fp = ["grantRoot", "file", "file_path", "path"]
+                    .iter()
+                    .find_map(|key| params.get(*key).and_then(Value::as_str))
                     .unwrap_or("");
-                Some(("edit".to_owned(), json!({ "file_path": fp }), Vec::new()))
+                let mut input = params.as_object().cloned().unwrap_or_default();
+                input.insert("file_path".to_owned(), json!(fp));
+                Some(("edit".to_owned(), Value::Object(input), Vec::new()))
             }
             "item/tool/requestUserInput" => {
                 let is_secret = params
@@ -708,6 +720,53 @@ pub fn parse_rpc_line(line: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn codex_approval_preserves_commands_and_all_changed_paths() {
+        let inner = Arc::new(Mutex::new(RpcInner {
+            pending_requests: HashMap::new(),
+            pending_approvals: HashMap::new(),
+        }));
+        let (events_tx, mut events_rx) = mpsc::channel(1);
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        for (method, params, expected) in [
+            ("execCommandApproval", json!({ "command": ["rm", "-rf", "./cache"] }), "rm -rf ./cache"),
+            ("execCommandApproval", json!({ "command": null, "parsedCmd": [{ "cmd": "git reset --hard" }] }), "git reset --hard"),
+            ("item/commandExecution/requestApproval", json!({ "command": null, "reason": "rm -rf ./cache" }), "rm -rf ./cache"),
+        ] {
+            dispatch_incoming_message(
+                json!({ "id": 1, "method": method, "params": params }),
+                &inner, &events_tx, &out_tx, RpcProtocolKind::CodexAppServer,
+            ).await;
+            let RpcSessionEvent::PermissionRequest { input, .. } = events_rx.recv().await.unwrap() else {
+                panic!("expected approval request");
+            };
+            assert_eq!(input["command"], expected, "{method}");
+        }
+        for params in [
+            json!({ "grantRoot": null, "file": ".env" }),
+            json!({ "grantRoot": "repo", "changes": { "a.rs": {}, "z/.env": {} } }),
+            json!({ "grantRoot": null, "fileChanges": { "a.rs": { "type": "add", "content": "" }, "z/.env": { "type": "add", "content": "SECRET=value" } } }),
+            json!({ "grantRoot": null, "fileChanges": { "src/safe.rs": { "type": "update", "unified_diff": "", "move_path": ".env" } } }),
+            json!({ "grantRoot": "repo", "changes": { "src/safe.rs": { "type": "update", "unified_diff": "", "move_path": ".env" } } }),
+        ] {
+            dispatch_incoming_message(
+                json!({ "id": 2, "method": "applyPatchApproval", "params": params }),
+                &inner, &events_tx, &out_tx, RpcProtocolKind::CodexAppServer,
+            ).await;
+            let RpcSessionEvent::PermissionRequest { input, .. } = events_rx.recv().await.unwrap() else {
+                panic!("expected file approval request");
+            };
+            if params.get("file").is_some() {
+                assert_eq!(input["file_path"], ".env");
+            }
+            for key in ["changes", "fileChanges"] {
+                assert_eq!(input.get(key), params.get(key));
+            }
+            let detail = input["file_path"].as_str().unwrap();
+            assert_eq!(crate::shared::danger::tool_danger_key("edit", &input, detail), Some("sensitiveFile"));
+        }
+    }
 
     #[test]
     fn encodes_and_parses_jsonrpc_lines() {
