@@ -2484,7 +2484,9 @@ pub async fn get_models(
         if headers
             .get("sec-fetch-site")
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.eq_ignore_ascii_case("cross-site"))
+            .is_some_and(|v| {
+                !v.eq_ignore_ascii_case("same-origin") && !v.eq_ignore_ascii_case("none")
+            })
         {
             return Err(StatusCode::FORBIDDEN);
         }
@@ -2507,6 +2509,7 @@ pub async fn post_models(
     headers: HeaderMap,
     OptionalPeer(peer): OptionalPeer,
     ViaTunnel(via_tunnel): ViaTunnel,
+    Query(q): Query<HashMap<String, String>>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
     if body.get("op").and_then(Value::as_str) == Some("probe") {
@@ -2515,7 +2518,7 @@ pub async fn post_models(
             state.allowed_tunnel_host().as_deref(),
             via_tunnel,
         )?;
-        let local = require_auth(&state, peer, via_tunnel, &headers, &HashMap::new())?;
+        let local = require_auth(&state, peer, via_tunnel, &headers, &q)?;
         let agent = body.get("agent").and_then(Value::as_str).unwrap_or("claude");
         let dir = body.get("dir").and_then(Value::as_str);
         return probe_agent_models(&state, local, agent, dir).await;
@@ -7405,6 +7408,101 @@ mod tests {
             log_json["items"].as_array().unwrap().len(),
             2,
             "GET /api/log must honor CODEX_HOME for Codex transcripts"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_models_rejects_same_site_and_mixed_slash_unc() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let app = build_router(state);
+
+        let same_site_req = Request::builder()
+            .uri("/api/models?agent=codex")
+            .header("host", "127.0.0.1:4310")
+            .header("sec-fetch-site", "same-site")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(same_site_req).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let mixed_unc_req = Request::builder()
+            .uri("/api/models?agent=codex&dir=%2F%5Cattacker.example%5Cshare")
+            .header("host", "127.0.0.1:4310")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(mixed_unc_req).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn post_models_probe_works_over_tunnel_and_lan_qr_key() {
+        use crate::auth::COOKIE_NAME;
+        use crate::http::guard::ViaTunnel;
+        use axum::extract::ConnectInfo;
+        use serde_json::json;
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        {
+            let mut prefs = state.prefs.lock().unwrap();
+            prefs
+                .set("tunnelDomain", Some(json!("demo-box.trycloudflare.com")))
+                .unwrap();
+            prefs.set("phoneTasks", Some(json!(true))).unwrap();
+        }
+        let cookie = format!("{COOKIE_NAME}={}", state.auth.sign_cookie(false));
+        let tok = state.auth.token().to_owned();
+        let app = build_router(state);
+
+        let mut tunnel_probe = Request::builder()
+            .method("POST")
+            .uri("/api/models")
+            .header("host", "demo-box.trycloudflare.com")
+            .header("origin", "https://demo-box.trycloudflare.com")
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "op": "probe", "agent": "claude" }).to_string()))
+            .unwrap();
+        tunnel_probe.extensions_mut().insert(ViaTunnel(true));
+        assert_eq!(
+            app.clone().oneshot(tunnel_probe).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        let lan_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)), 52102);
+        let mut lan_probe = Request::builder()
+            .method("POST")
+            .uri(format!("/api/models?k={tok}"))
+            .header("host", "192.168.1.20:4310")
+            .header("origin", "http://192.168.1.20:4310")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "op": "probe", "agent": "claude" }).to_string()))
+            .unwrap();
+        lan_probe.extensions_mut().insert(ConnectInfo(lan_peer));
+        assert_eq!(
+            app.clone().oneshot(lan_probe).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        let mut tunnel_mutate = Request::builder()
+            .method("POST")
+            .uri("/api/models")
+            .header("host", "demo-box.trycloudflare.com")
+            .header("origin", "https://demo-box.trycloudflare.com")
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "main": "sonnet" }).to_string()))
+            .unwrap();
+        tunnel_mutate.extensions_mut().insert(ViaTunnel(true));
+        assert_eq!(
+            app.oneshot(tunnel_mutate).await.unwrap().status(),
+            StatusCode::FORBIDDEN
         );
     }
 }

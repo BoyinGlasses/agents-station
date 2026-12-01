@@ -180,8 +180,25 @@ pub fn parse_codex_model_list(result: &Value) -> Vec<Value> {
 }
 
 pub fn is_unc_or_network_path(p: &str) -> bool {
-    let s = p.trim();
-    s.starts_with("\\\\") || s.starts_with("//") || s.starts_with("\\??\\")
+    use std::path::{Component, Path, Prefix};
+    let trimmed = p.trim();
+    let norm: String = trimmed.chars().map(|c| if c == '/' { '\\' } else { c }).collect();
+    let low = norm.to_ascii_lowercase();
+    if norm.starts_with("\\\\")
+        || low.starts_with("\\??\\")
+        || low.starts_with("\\?\\")
+        || low.starts_with("\\device\\")
+    {
+        return true;
+    }
+    matches!(
+        Path::new(trimmed).components().next(),
+        Some(Component::Prefix(pr))
+            if matches!(
+                pr.kind(),
+                Prefix::UNC(_, _) | Prefix::VerbatimUNC(_, _) | Prefix::DeviceNS(_)
+            )
+    )
 }
 
 /// Queries live model list for `codex` (`codex app-server` `model/list`) or `opencode` (`opencode models`).
@@ -334,5 +351,16 @@ mod tests {
         assert!(!is_unc_or_network_path(r"D:\mystation\agents-station"));
         let out = fetch_live_agent_models("codex", Some(std::path::Path::new(r"\\attacker\share"))).await;
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn is_unc_rejects_mixed_slash_and_nt_prefixes() {
+        assert!(is_unc_or_network_path(r"/\attacker.example\share"));
+        assert!(is_unc_or_network_path(r"\/attacker.example/share"));
+        assert!(is_unc_or_network_path("/??/UNC/attacker.example/share"));
+        assert!(is_unc_or_network_path(r"\?\UNC\attacker\share"));
+        assert!(is_unc_or_network_path(r"\Device\Mup\attacker\share"));
+        assert!(!is_unc_or_network_path(r"D:\mystation\agents-station"));
+        assert!(!is_unc_or_network_path("/tmp/work"));
     }
 }

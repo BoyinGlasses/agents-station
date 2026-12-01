@@ -420,6 +420,7 @@ const TUNNEL_POST_ALLOWLIST: &[&str] = &[
     "/api/push",
     "/api/presence",
     "/api/quick",
+    "/api/models",
 ];
 
 async fn enforce_host_middleware(
