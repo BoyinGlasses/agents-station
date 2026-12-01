@@ -63,9 +63,20 @@ pub fn run_claude_cli_transport(
     sys_prompt: &str,
     photos: usize,
 ) -> anyhow::Result<String> {
+    run_claude_cli_transport_with_args(bin, &[], dir, redacted, sys_prompt, photos)
+}
+
+pub fn run_claude_cli_transport_with_args(
+    bin: &Path,
+    prefix_args: &[String],
+    dir: &Path,
+    redacted: &str,
+    sys_prompt: &str,
+    photos: usize,
+) -> anyhow::Result<String> {
     let _ = std::fs::create_dir_all(dir);
     let mut cmd = Command::new(bin);
-    cmd.args([
+    cmd.args(prefix_args).args([
         "-p",
         &wrap_prompt(redacted, photos),
         "--model",
@@ -279,9 +290,9 @@ impl Rewriter {
             let g = rewriter.lock().unwrap_or_else(|e| e.into_inner());
             g.transport.clone()
         };
-        let resolved_bin = if custom_transport.is_none() {
+        let resolved_cli = if custom_transport.is_none() {
             match resolve_agent_cli("claude") {
-                Some(cli) => Some(cli.file),
+                Some(cli) => Some(cli),
                 None => return RewriteResult { ok: false, text: None, code: Some("noClaude") },
             }
         } else {
@@ -313,8 +324,15 @@ impl Rewriter {
 
         let result = if let Some(t) = custom_transport {
             t(&redacted, &sys_prompt, clamped_photos)
-        } else if let Some(bin) = resolved_bin {
-            run_claude_cli_transport(&bin, &work_dir, &redacted, &sys_prompt, clamped_photos)
+        } else if let Some(cli) = resolved_cli {
+            run_claude_cli_transport_with_args(
+                &cli.file,
+                &cli.args,
+                &work_dir,
+                &redacted,
+                &sys_prompt,
+                clamped_photos,
+            )
         } else {
             Err(anyhow::anyhow!("noClaude"))
         };

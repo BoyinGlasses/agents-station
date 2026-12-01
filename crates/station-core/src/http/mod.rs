@@ -690,7 +690,11 @@ fn spawn_maintenance_loop_with_intervals(
                         if has_bg
                             && let Some(cli) = crate::state::tasks::resolve_agent_cli("claude")
                         {
-                            let rows = crate::state::bg_sessions::list_claude_bg(&cli.file, &[]);
+                            let rows = crate::state::bg_sessions::list_claude_bg_with_args(
+                                &cli.file,
+                                &cli.args,
+                                &[],
+                            );
                             let (_, completions) = st_bg
                                 .tasks
                                 .lock()

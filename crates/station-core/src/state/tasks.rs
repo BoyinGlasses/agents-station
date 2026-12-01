@@ -1,7 +1,9 @@
 use crate::atomic::{write_bytes_atomic, write_json_atomic};
 use crate::redact::redact;
 use crate::shared::quick_choices::{QuickChoice, quick_choices};
-use crate::state::bg_sessions::{BgProbeResult, BgSessionWatcher, BgWatcherEvent, print_settings, probe_claude_bg};
+use crate::state::bg_sessions::{
+    BgProbeResult, BgSessionWatcher, BgWatcherEvent, print_settings, probe_claude_bg_with_args,
+};
 use crate::state::git::CREATE_NO_WINDOW;
 use crate::store::agent_rpc::{
     AgentRpcClient, ApprovalReply, RpcProtocolKind, RpcSessionEvent, build_acp_prompt_sequence,
@@ -749,7 +751,7 @@ impl TaskManager {
 
     pub fn probe_bg(&mut self) -> BgProbeResult {
         if let Some(cli) = resolve_agent_cli("claude") {
-            self.bg_probe = probe_claude_bg(&cli.file);
+            self.bg_probe = probe_claude_bg_with_args(&cli.file, &cli.args);
         } else {
             self.bg_probe = BgProbeResult::default();
         }
@@ -1396,7 +1398,12 @@ impl TaskManager {
                         if !marked {
                             tokio::task::spawn_blocking(move || {
                                 if let Some(cli) = resolve_agent_cli("claude") {
-                                    crate::state::bg_sessions::stop_claude_bg(&cli.file, &jid, &[]);
+                                    crate::state::bg_sessions::stop_claude_bg_with_args(
+                                        &cli.file,
+                                        &cli.args,
+                                        &jid,
+                                        &[],
+                                    );
                                 }
                             });
                             let (stopped_rec, stopped_cb) = {

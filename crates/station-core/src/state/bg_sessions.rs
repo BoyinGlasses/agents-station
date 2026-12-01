@@ -17,9 +17,10 @@ pub struct BgProbeResult {
     pub version: Option<String>,
 }
 
-fn run_claude_probe(bin: &Path, arg: &str) -> String {
+fn run_claude_probe(bin: &Path, prefix_args: &[String], arg: &str) -> String {
     let mut cmd = Command::new(bin);
-    cmd.arg(arg)
+    cmd.args(prefix_args)
+        .arg(arg)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -78,8 +79,12 @@ fn run_claude_probe(bin: &Path, arg: &str) -> String {
 }
 
 pub fn probe_claude_bg(bin: &Path) -> BgProbeResult {
-    let help = run_claude_probe(bin, "--help");
-    let ver_out = run_claude_probe(bin, "--version");
+    probe_claude_bg_with_args(bin, &[])
+}
+
+pub fn probe_claude_bg_with_args(bin: &Path, prefix_args: &[String]) -> BgProbeResult {
+    let help = run_claude_probe(bin, prefix_args, "--help");
+    let ver_out = run_claude_probe(bin, prefix_args, "--version");
     BgProbeResult {
         supported: has_bg(&help),
         version: version_of(&ver_out),
@@ -268,7 +273,16 @@ pub fn run_claude_cmd(
 }
 
 pub fn list_claude_bg(bin: &Path, env: &[(String, String)]) -> Vec<Value> {
-    let args = vec!["agents".into(), "--json".into(), "--all".into()];
+    list_claude_bg_with_args(bin, &[], env)
+}
+
+pub fn list_claude_bg_with_args(
+    bin: &Path,
+    prefix_args: &[String],
+    env: &[(String, String)],
+) -> Vec<Value> {
+    let mut args = prefix_args.to_vec();
+    args.extend(["agents".into(), "--json".into(), "--all".into()]);
     let (code, out, _) = run_claude_cmd(bin, &args, None, env, Duration::from_secs(20));
     if code != 0 {
         return Vec::new();
@@ -277,10 +291,20 @@ pub fn list_claude_bg(bin: &Path, env: &[(String, String)]) -> Vec<Value> {
 }
 
 pub fn stop_claude_bg(bin: &Path, job_id: &str, env: &[(String, String)]) -> bool {
+    stop_claude_bg_with_args(bin, &[], job_id, env)
+}
+
+pub fn stop_claude_bg_with_args(
+    bin: &Path,
+    prefix_args: &[String],
+    job_id: &str,
+    env: &[(String, String)],
+) -> bool {
     if !is_valid_job_id(job_id) {
         return false;
     }
-    let args = vec!["stop".into(), job_id.to_owned()];
+    let mut args = prefix_args.to_vec();
+    args.extend(["stop".into(), job_id.to_owned()]);
     let (code, _, _) = run_claude_cmd(bin, &args, None, env, Duration::from_secs(15));
     code == 0
 }
@@ -526,5 +550,48 @@ mod tests {
         assert_eq!(bg_phase(Some(&json!({ "state": "blocked", "waitingFor": "permission" }))).phase, "wait");
         assert_eq!(parse_agents("noise [{\"id\":\"a1\"}] tail").len(), 1);
         assert!(bg_settings(4310, "agents-station hook").contains("/hook/bind"));
+    }
+
+    #[test]
+    fn bg_with_args_helpers_prepend_script_arg_for_resolved_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let js_path = dir.path().join("fake-claude.js");
+        let log_path = dir.path().join("invocations.log");
+        std::fs::write(
+            &js_path,
+            format!(
+                "const fs = require('fs');\n\
+                 fs.appendFileSync({}, process.argv.slice(2).join(' ') + '\\n');\n\
+                 const cmd = process.argv[2] || '';\n\
+                 if (cmd === '--help') console.log('--bg\\n  agents');\n\
+                 else if (cmd === '--version') console.log('2.1.316');\n\
+                 else if (cmd === 'agents') console.log(JSON.stringify([{{ id: 'ab12cd' }}]));\n",
+                serde_json::to_string(&log_path.to_string_lossy().into_owned()).unwrap()
+            ),
+        )
+        .unwrap();
+
+        #[cfg(windows)]
+        let node_names = ["node.exe"];
+        #[cfg(not(windows))]
+        let node_names = ["node"];
+        let Some(node) = crate::store::cli_command::find_in_path(&node_names) else {
+            return;
+        };
+        let prefix = vec![js_path.to_string_lossy().into_owned()];
+        let probe = probe_claude_bg_with_args(&node.file, &prefix);
+        assert!(probe.supported, "probe via node + script.js must succeed");
+        assert_eq!(probe.version.as_deref(), Some("2.1.316"));
+
+        let listed = list_claude_bg_with_args(&node.file, &prefix, &[]);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["id"], "ab12cd");
+
+        assert!(stop_claude_bg_with_args(&node.file, &prefix, "ab12cd", &[]));
+        let log = std::fs::read_to_string(&log_path).unwrap();
+        assert!(log.contains("--help"));
+        assert!(log.contains("--version"));
+        assert!(log.contains("agents --json --all"));
+        assert!(log.contains("stop ab12cd"));
     }
 }

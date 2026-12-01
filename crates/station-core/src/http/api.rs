@@ -2259,7 +2259,7 @@ pub async fn post_tasks_bg(
     }
     let probe = tokio::task::spawn_blocking(|| {
         if let Some(cli) = crate::state::tasks::resolve_agent_cli("claude") {
-            crate::state::bg_sessions::probe_claude_bg(&cli.file)
+            crate::state::bg_sessions::probe_claude_bg_with_args(&cli.file, &cli.args)
         } else {
             crate::state::bg_sessions::BgProbeResult::default()
         }
@@ -2301,7 +2301,12 @@ pub async fn post_tasks_stop(
     if let Some(jid) = bg_job_id {
         let _ = tokio::task::spawn_blocking(move || {
             if let Some(cli) = crate::state::tasks::resolve_agent_cli("claude") {
-                crate::state::bg_sessions::stop_claude_bg(&cli.file, &jid, &[]);
+                crate::state::bg_sessions::stop_claude_bg_with_args(
+                    &cli.file,
+                    &cli.args,
+                    &jid,
+                    &[],
+                );
             }
         })
         .await;
