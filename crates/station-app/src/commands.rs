@@ -231,7 +231,11 @@ async fn run_cli_async(cli: &Cli, harnesses: Option<Arc<dyn HarnessApi>>) -> Res
             Ok(())
         }
         Some(Command::Service { action, lan }) => {
-            let host = if *lan { "0.0.0.0" } else { cli.host.as_str() };
+            let host = if *lan || cli.lan {
+                "0.0.0.0"
+            } else {
+                cli.host.as_str()
+            };
             let log_path = data_dir.join("server.log");
             match action.as_str() {
                 "install" => {
@@ -256,6 +260,7 @@ async fn run_cli_async(cli: &Cli, harnesses: Option<Arc<dyn HarnessApi>>) -> Res
             println!("Agents Station Doctor (port {})", cli.port);
             let url = format!("http://127.0.0.1:{}/api/doctor", cli.port);
             let live_doc = reqwest::Client::builder()
+                .no_proxy()
                 .timeout(std::time::Duration::from_secs(2))
                 .build()
                 .ok()
@@ -350,6 +355,7 @@ async fn run_cli_async(cli: &Cli, harnesses: Option<Arc<dyn HarnessApi>>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
     use std::sync::Mutex;
 
     static ENV_CWD_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -359,6 +365,136 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::env::set_current_dir(&self.0);
         }
+    }
+
+    fn run_cli_test_child() -> bool {
+        let Ok(raw) = std::env::var("STATION_TEST_CLI_ARGS") else {
+            return false;
+        };
+        let args: Vec<String> = serde_json::from_str(&raw).unwrap();
+        run_cli_command(&Cli::parse_from(args), None).unwrap();
+        true
+    }
+
+    fn cli_test_child_command(test: &str, args: &[&str], dir: &Path) -> std::process::Command {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", test, "--nocapture"])
+            .env(
+                "STATION_TEST_CLI_ARGS",
+                serde_json::to_string(args).unwrap(),
+            )
+            .env("OFFICE_DATA_DIR", dir.join("data"))
+            .env("APPDATA", dir);
+        command
+    }
+
+    #[test]
+    fn service_install_honors_global_and_subcommand_lan_flags() {
+        if run_cli_test_child() {
+            return;
+        }
+        for (global_lan, service_lan) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut args = vec!["agents-station", "--host", "localhost"];
+            if global_lan {
+                args.push("--lan");
+            }
+            args.extend(["service", "install"]);
+            if service_lan {
+                args.push("--lan");
+            }
+            let output = cli_test_child_command(
+                "commands::tests::service_install_honors_global_and_subcommand_lan_flags",
+                &args,
+                tmp.path(),
+            )
+            .output()
+            .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let script = std::fs::read_to_string(
+                tmp.path()
+                    .join("Microsoft/Windows/Start Menu/Programs/Startup/Agents Station.vbs"),
+            )
+            .unwrap();
+            let host = if global_lan || service_lan {
+                "0.0.0.0"
+            } else {
+                "localhost"
+            };
+            assert!(script.contains(&format!("env(\"OFFICE_HOST\") = \"{host}\"")));
+        }
+    }
+
+    #[test]
+    fn doctor_ignores_proxy_for_local_server() {
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+
+        if run_cli_test_child() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .unwrap();
+                        let mut request = [0u8; 2048];
+                        stream.read(&mut request).unwrap();
+                        let body = r#"{"platform":"proxy-free"}"#;
+                        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                        return true;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("doctor fixture failed: {error}"),
+                }
+            }
+            false
+        });
+        let mut command = cli_test_child_command(
+            "commands::tests::doctor_ignores_proxy_for_local_server",
+            &["agents-station", "--port", &port, "doctor"],
+            tmp.path(),
+        );
+        for name in [
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ] {
+            command.env(name, "http://127.0.0.1:1");
+        }
+        command.env("NO_PROXY", "").env("no_proxy", "");
+        let output = command.output().unwrap();
+        let reached_server = server.join().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            reached_server,
+            "doctor must connect directly to the local server: {stdout}"
+        );
+        assert!(stdout.contains("online (proxy-free)"), "{stdout}");
     }
 
     #[test]
