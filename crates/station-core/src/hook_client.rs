@@ -89,7 +89,7 @@ pub async fn run_hook_client(
         }
     }
 
-    if args.response_json {
+    if args.response_json && out.trim().is_empty() {
         match args.event.as_deref() {
             Some("Stop") => out.push_str(r#"{"decision":""}"#),
             Some("PreToolUse") => {}
@@ -282,6 +282,40 @@ mod tests {
     use axum::routing::post;
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
+
+    #[tokio::test]
+    async fn response_json_fallback_only_fills_empty_server_replies() {
+        let app = Router::new()
+            .route("/reply", post(|| async { r#"{"decision":"block"}"# }))
+            .route("/empty", post(|| async { " \n\t" }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        for (event, fallback) in [
+            ("Stop", r#"{"decision":""}"#),
+            ("Notification", "{}"),
+            ("PreToolUse", ""),
+        ] {
+            for (route, expected) in [("reply", r#"{"decision":"block"}"#), ("empty", fallback)] {
+                let out = run_hook_client(
+                    &HookArgs {
+                        url: format!("http://{addr}/{route}"),
+                        event: Some(event.to_owned()),
+                        response_json: true,
+                        ..Default::default()
+                    },
+                    b"{}",
+                    &HashMap::new(),
+                )
+                .await;
+                assert_eq!(out.trim(), expected, "{event} {route}");
+            }
+        }
+        server.abort();
+    }
 
     #[tokio::test]
     async fn closed_port_fast_and_response_json_contracts() {
