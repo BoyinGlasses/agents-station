@@ -115,37 +115,78 @@ Final pre-audit closure plan (**Tasks 1–8**, 14 re-review findings closed acro
 
 ---
 
-## 8. v0.1.0 Release Gate & Standalone Binary Verification (2026-12-01)
+## 8. v0.1.0 Re-Deep-Review Release Gate & Standalone Verification (2026-12-01)
 
-Release hardening & post-review fixes (**Tasks 1–10** + review fixes `cbce87a..4188d35`, building on `c8e79ba..b9e448f`) verified sequentially across all 6 workspace crates + `capture_smoke` (`-j 1`, `--test-threads=1`, `$env:CARGO_TARGET_DIR="D:/mystation/cargo-target"`):
+All **11 Must-Fix findings** and **all three accompanying Should-Fix groups** are closed on top of `cfa06e8`; executable source ends at `5076cfd`. A follow-up test-only commit explicitly exercises Codex `shell_command` and `apply_patch` on both permission/denied HTTP routes, including null command/path aliases, and the full core gate was rerun afterward. The changes preserve the existing architecture and add no dependencies. Independent core/app review findings were fixed and their scoped re-reviews passed.
+
+- Permission policy now normalizes hook/RPC aliases, skips null aliases, preserves MCP/file-tool classification, checks every MultiEdit path and Codex `changes`/`fileChanges` source plus `move_path` destination, and catches Windows drive-relative sensitive paths.
+- Successful PIN changes durably rotate pairing tokens and invalidate cookies, including independently loaded CLI/server stores. Token-storage errors fail closed; QR exchanges set a cookie then redirect to a clean URL.
+- Relative CLI discovery paths are ignored; blocked loops cannot create undo snapshots or consume overlap warnings; malformed hook arrays return errors without writes; Antigravity upgrades/uninstalls recognize owned hooks at any port.
+- Task-thread read/modify/write operations are serialized and timestamped at completion; failed registration/spawn rollback removes the matching reservation.
+- Tray worker handles/PIDs clear on minimize and close, language reaches child workers, badge IPC releases the mutable controller borrow, and parent HTTP startup distinguishes started/attached/failed and exits on failure.
+- MP4 creation/frame/audio/finalization errors cancel capture, release the encoder, remove partial output and report failure. Native prompts use the shared work-card/permission path with resume/account config, while steering uses the shared busy guard and chat audit. Remote action toasts follow HTTP/JSON results; successful presence/preferences remain silent.
+- Quick-list writes require remote task permission; Service honors global/subcommand LAN flags; Doctor bypasses proxies; fallback hook JSON is emitted only for empty replies.
+
+### Fresh Sequential Test Gate
+
+Every coordinator Cargo invocation used `$env:CARGO_TARGET_DIR="D:/mystation/cargo-target"` and `-j 1`; test runners used `--test-threads=1`. No workspace Cargo command was used and the coordinator never launched overlapping Cargo commands. An externally started `cargo test --release -j 1 --locked` appeared during release optimization; the owned build was stopped and resumed only after external Cargo exited.
 
 | # | Crate | Command | Result |
 |---|---|---|---|
-| 1 | `station-core` | `cargo test -j 1 -p station-core --lib -- --test-threads=1` | **311 / 311 PASS** (`0` failed, `0` ignored) |
-| 2 | `station-launcher` | `cargo test -j 1 -p station-launcher --lib -- --test-threads=1` | **15 / 15 PASS** (`0` failed, `0` ignored) |
-| 3 | `station-canvas2d` | `cargo test -j 1 -p station-canvas2d --lib -- --test-threads=1` | **28 / 28 PASS** (`0` failed, `0` ignored) |
-| 4 | `station-3d` | `cargo check -j 1 -p station-3d --lib` + `cargo rustc -j 1 -p station-3d --lib --profile test -- -C codegen-units=64` + `station_3d-9f80379af7e830fb.exe --test-threads=1` | **194 / 194 PASS** (`0` failed, `0` ignored) |
-| 5 | `station-ui` | `cargo test -j 1 -p station-ui --lib -- --test-threads=1` | **103 / 103 PASS** (`0` failed, `0` ignored) |
-| 6 | `station-app` (bin) | `cargo test -j 1 -p station-app --bin agents-station -- --test-threads=1` | **101 / 101 PASS** (`0` failed, `0` ignored) |
-| 7 | `station-app` (integration) | `cargo test -j 1 -p station-app --test capture_smoke -- --test-threads=1` | **2 / 2 PASS** (`capture_scene_smoke` + `587/587` ledger gate; `0` failed, `0` ignored) |
-| **Total** | **All 6 crates** | Sequential single-crate gates (`0` failed, `0` ignored) | **752 / 752 unit + 2 / 2 smoke PASS (754 total)** |
+| 1 | `station-core` | `cargo test -j 1 -p station-core --lib -- --test-threads=1` | **335 / 335 PASS** |
+| 2 | `station-launcher` | `cargo test -j 1 -p station-launcher --lib -- --test-threads=1` | **15 / 15 PASS** |
+| 3 | `station-canvas2d` | `cargo test -j 1 -p station-canvas2d --lib -- --test-threads=1` | **28 / 28 PASS** |
+| 4 | `station-3d` | `cargo check -j 1 -p station-3d --lib` + `cargo rustc -j 1 -p station-3d --lib --profile test -- -C codegen-units=64` + `station_3d-9f80379af7e830fb.exe --test-threads=1` | **194 / 194 PASS** |
+| 5 | `station-ui` | `cargo test -j 1 -p station-ui --lib -- --test-threads=1` | **103 / 103 PASS** |
+| 6 | `station-app` (bin) | `cargo test -j 1 -p station-app --bin agents-station -- --test-threads=1` | **114 / 114 PASS** |
+| 7 | `station-app` (integration) | `cargo test -j 1 -p station-app --test capture_smoke -- --test-threads=1` | **2 / 2 PASS** (`capture_scene_smoke` + `587/587` parity ledger) |
+| **Total** | **All 6 crates** | Final source, `0` failed, `0` ignored, `0` filtered | **789 unit + 2 smoke PASS (791 total)** |
 
-### Release Binary PE & Standalone Staging Verification (`v0.1.0`)
+Baseline regression runs observed **23 core failures** and **6 desktop failures** before their fixes. The additional real Codex `fileChanges`/rename bypass also failed a focused Cargo regression before remediation. All final gates above pass. An early RTK-filtered run was excluded; `rtk proxy cargo` preserved the exact requested test arguments for certification.
 
-- **Release Build:** `cargo build -j 1 --release -p station-app --bin agents-station` (`FreeSwap_MB = 18,972 MB`) -> `D:/mystation/cargo-target/release/agents-station.exe` (**69,884,928 bytes**).
-- **PE Header & Import Table (`DataDirectory[1]` `IMAGE_IMPORT_DESCRIPTOR`):**
-  - Magic `0x20B` (PE32+ x64), `Subsystem = 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI)`.
-  - `33` static DLL imports; **0** `mfplat.dll` or `mfreadwrite.dll` static imports (`LoadLibraryExW` dynamic load only).
-  - `.rsrc` section present (embedded Win32 `ICON` + `VERSIONINFO` for `0.1.0`).
-- **Standalone Staging Package (external to repo):**
-  - Staging dir: `D:/mystation/release-v0.1.0/agents-station-v0.1.0-windows-x86_64/` (`agents-station.exe`, `assets/`, `README.md`, `LICENSE`).
-  - Release zip: `D:/mystation/release-v0.1.0/agents-station-v0.1.0-windows-x86_64.zip` (**25,022,402 bytes**).
-  - SHA-256 (`D:/mystation/release-v0.1.0/SHA256SUMS.txt`):
-    - `agents-station-v0.1.0-windows-x86_64.zip`: `8fa105306be8bd52af267407eaafce876ba0ecdcd99c937ab7b320acb77d5b56`
-    - `agents-station.exe`: `c882ac1272ca61f82903520b28292ea6c977ed0b7b39431780ed1e22649f8b04`
-- **Standalone Smoke Tests (executed with CWD = `$env:TEMP`):**
-  - `agents-station.exe --version` -> exit `0`, piped stdout `agents-station 0.1.0`.
-  - `agents-station.exe gui --help` -> exit `0`, piped stdout `Usage: agents-station.exe gui [OPTIONS]`.
-  - `agents-station.exe doctor` -> exit `0`, piped diagnostics (`Agents Station Doctor (port 4310)` + all 4 agent hook statuses).
-  - `agents-station.exe --capture-scene smoke --out "$env:TEMP\release-smoke.png"` -> exit `0`, valid `1280x720` PNG (**588,510 bytes**, `921600 / 921600` non-black pixels).
-  - Missing-assets check (isolated `agents-station.exe --capture-scene timelapse-mp4 --out "$env:TEMP\no-assets.mp4"` without `assets/`): exit `1`, printed clear missing-assets error message and created no MP4.
+No `station-3d` source changed; its check, fresh constrained test build and all 194 tests were nevertheless rerun. The earlier 11-scene visual matrix remains historical; this refresh reran the requested 3D/HUD capture smoke.
+
+### Release Build, Package & Standalone Smoke
+
+- `cargo build -j 1 --release -p station-app --bin agents-station` -> **PASS**, `D:/mystation/cargo-target/release/agents-station.exe` (**69,905,920 bytes**).
+- Staged EXE is byte-identical to the release build: `D:/mystation/release-v0.1.0/agents-station-v0.1.0-windows-x86_64/agents-station.exe`.
+- PE: x64 (`0x8664`), PE32+ (`0x20B`), GUI subsystem `2`, `.rsrc` present; **33** static DLL imports, **0** static `mfplat.dll`/`mfreadwrite.dll` imports.
+- ZIP: `D:/mystation/release-v0.1.0/agents-station-v0.1.0-windows-x86_64.zip` (**24,005,278 bytes**), CRC-verified; includes EXE, README, LICENSE and **44** asset files matching the repository. Runtime `data/` is excluded.
+- SHA-256, also recorded in `D:/mystation/release-v0.1.0/SHA256SUMS.txt`:
+  - ZIP: `088f697f9ac73824e17cbd4b6a8b9f3bdf0431ede2ffd5315123bf4e58efc81f`
+  - EXE: `68f6319061213e986208c57eb1d71f268a0ce9c08cede590906dafb99ae39c1a`
+
+Standalone checks used CWD `%TEMP%`, isolated temporary `OFFICE_DATA_DIR`, and the staged release EXE:
+
+| Check | Result |
+|---|---|
+| `--version` | Exit `0`, `agents-station 0.1.0` |
+| `gui --help` | Exit `0`, GUI usage text |
+| `doctor` | Exit `0`, doctor diagnostics |
+| `--capture-scene smoke --out <temp>/release-smoke.png` | Exit `0`, valid **1280x720** PNG, **590,239 bytes**, **921,600 / 921,600** non-black pixels |
+| Isolated EXE without assets, `--capture-scene timelapse-mp4` | Exit `1`, clear required-assets error, no MP4 created |
+
+### Concern Commits
+
+Each code commit includes regression coverage. The following commits precede this certification update:
+
+| Commit | Concern |
+|---|---|
+| `c7d3d39` | docs(plan): scope re-deep-review fixes and release verification |
+| `07e6141` | fix(core): close hook and Codex approval danger bypasses |
+| `1f6a448` | fix(core): revoke pairing credentials on PIN changes |
+| `1a73d85` | fix(core): ignore relative CLI search directories |
+| `de1f97e` | fix(core): reject blocked tools before undo snapshots |
+| `4fa5190` | fix(core): reject malformed hook arrays without panicking |
+| `aad0044` | fix(core): migrate Antigravity hooks across ports |
+| `3192723` | fix(core): serialize task threads and target spawn rollback |
+| `d6c4d4e` | fix(core): require remote task permission for quick writes |
+| `bb29620` | fix(core): emit fallback JSON only for empty hook replies |
+| `3879ae3` | fix(app): clear hidden workers and forward tray language |
+| `22a7a57` | fix(app): exit tray parent on HTTP startup failure |
+| `4289060` | fix(app): cancel and clean up failed MP4 captures |
+| `cc0e3b4` | fix(app): honor global LAN and bypass doctor proxies |
+| `5076cfd` | fix(app): align prompt steering and remote action results |
+| `3127639` | test(core): cover Codex hook approval aliases |
+
+**Release verdict:** requested fixes, automated gates, release build and standalone checks **PASS**. Local work is ready for `git push` and `git tag v0.1.0`; neither operation was performed as part of this refresh.
