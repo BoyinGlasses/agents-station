@@ -808,6 +808,10 @@ impl Drop for PolyphonicMixer {
     }
 }
 
+fn sanitize_gain(g: f32, max: f32) -> f32 {
+    if g.is_finite() { g.clamp(0.0, max) } else { 0.0 }
+}
+
 impl PolyphonicMixer {
     pub fn new_headless(sample_rate: u32) -> Self {
         Self {
@@ -836,7 +840,7 @@ impl PolyphonicMixer {
             guard.push_voice(ActiveVoice {
                 source,
                 cursor: 0,
-                gain: gain.clamp(0.0, 2.0),
+                gain: sanitize_gain(gain, 2.0),
             });
         }
     }
@@ -849,7 +853,7 @@ impl PolyphonicMixer {
             guard.push_voice(ActiveVoice {
                 source: VoiceSource::Stereo(buf),
                 cursor: 0,
-                gain: gain.clamp(0.0, 2.0),
+                gain: sanitize_gain(gain, 2.0),
             });
         }
     }
@@ -878,15 +882,27 @@ impl PolyphonicMixer {
             }
             let inner = Arc::clone(&self.inner);
             let stop = Arc::clone(&self.stop_flag);
-            let _ = std::thread::Builder::new()
+            let started = Arc::clone(&self.stream_started);
+            if std::thread::Builder::new()
                 .name("station-waveout".to_owned())
-                .spawn(move || run_win32_waveout_loop(inner, stop));
+                .spawn(move || run_win32_waveout_loop(inner, stop, started))
+                .is_err()
+            {
+                self.stream_started.store(false, Ordering::Release);
+                if let Ok(mut guard) = self.inner.lock() {
+                    guard.voices.clear();
+                }
+            }
         }
     }
 }
 
 #[cfg(all(windows, not(test)))]
-fn run_win32_waveout_loop(inner: Arc<Mutex<MixerInner>>, stop: Arc<AtomicBool>) {
+fn run_win32_waveout_loop(
+    inner: Arc<Mutex<MixerInner>>,
+    stop: Arc<AtomicBool>,
+    stream_started: Arc<AtomicBool>,
+) {
     use windows_sys::Win32::Media::Audio::{
         CALLBACK_NULL, HWAVEOUT, WAVE_FORMAT_PCM, WAVE_MAPPER, WAVEFORMATEX, WAVEHDR, WHDR_DONE,
         waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader,
@@ -909,6 +925,10 @@ fn run_win32_waveout_loop(inner: Arc<Mutex<MixerInner>>, stop: Arc<AtomicBool>) 
     let mut hwo: HWAVEOUT = std::ptr::null_mut();
     let res = unsafe { waveOutOpen(&mut hwo, WAVE_MAPPER, &wfx, 0, 0, CALLBACK_NULL) };
     if res != 0 || hwo.is_null() {
+        stream_started.store(false, Ordering::Release);
+        if let Ok(mut guard) = inner.lock() {
+            guard.voices.clear();
+        }
         return;
     }
 
@@ -942,7 +962,8 @@ fn run_win32_waveout_loop(inner: Arc<Mutex<MixerInner>>, stop: Arc<AtomicBool>) 
     while !stop.load(Ordering::Acquire) {
         let mut submitted_any = false;
         for slot in &mut slots {
-            let flags = unsafe { std::ptr::read_unaligned(std::ptr::addr_of!(slot.hdr.dwFlags)) };
+            let flags = unsafe { std::ptr::read_volatile(std::ptr::addr_of!(slot.hdr.dwFlags)) };
+            std::sync::atomic::fence(Ordering::Acquire);
             if slot.submitted && (flags & WHDR_DONE) == 0 {
                 continue;
             }
@@ -1057,7 +1078,7 @@ impl SfxEngine {
         }
         self.mixer.ensure_win32_stream();
         self.mixer
-            .trigger_sfx_with_gain(kind, self.volume.clamp(0.0, 1.0));
+            .trigger_sfx_with_gain(kind, sanitize_gain(self.volume, 1.0));
         true
     }
 
@@ -1068,7 +1089,7 @@ impl SfxEngine {
 
     pub fn play_karaoke_phrase(&mut self, song: &KaraokeSong, elapsed_secs: f32, loud: bool) -> bool {
         let now_secs = self.epoch.elapsed().as_secs_f64();
-        if !self.enabled {
+        if !self.enabled || self.replay_muted {
             return false;
         }
         if let Some(&prev) = self.last_played.get("karaoke_phrase")
@@ -1077,7 +1098,7 @@ impl SfxEngine {
             return false;
         }
         self.last_played.insert("karaoke_phrase".to_owned(), now_secs);
-        let gain = (if loud { 0.45 } else { 0.16 }) * self.volume.clamp(0.0, 1.0);
+        let gain = (if loud { 0.45 } else { 0.16 }) * sanitize_gain(self.volume, 1.0);
         let phrase = synth_karaoke_phrase(song, elapsed_secs);
         self.mixer.ensure_win32_stream();
         self.mixer.trigger_stereo(phrase, gain);
@@ -1239,5 +1260,25 @@ mod tests {
         let peak_full = full.mixer.render_block(4_000).iter().map(|s| s.abs()).max().unwrap_or(0);
 
         assert!(peak_quarter > 0 && peak_full > peak_quarter * 2);
+    }
+
+    #[test]
+    fn nan_volume_does_not_poison_mixer_and_karaoke_respects_replay_muted() {
+        let mut eng = SfxEngine::new(true);
+        eng.volume = f32::NAN;
+        assert!(eng.play_sfx_at(SfxKind::Perm, 1.0));
+        eng.volume = 1.0;
+        assert!(eng.play_sfx_at(SfxKind::Ding, 5.0));
+        let pcm = eng.mixer.render_block(4_000);
+        assert!(
+            pcm.iter().any(|&s| s.abs() > 100),
+            "NaN voice gain must not poison concurrent valid voices"
+        );
+
+        eng.replay_muted = true;
+        assert!(
+            !eng.play_karaoke_phrase(&crate::cast::KARAOKE_SONGS[0], 1.0, true),
+            "play_karaoke_phrase must respect replay_muted"
+        );
     }
 }

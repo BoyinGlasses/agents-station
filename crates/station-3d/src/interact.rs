@@ -67,7 +67,7 @@ impl PlaceCardState {
             commands.entity(sh).try_despawn();
         }
         for (ent, orig) in self.boosted_mats.drain(..) {
-            commands.entity(ent).insert(MeshMaterial3d(orig));
+            commands.entity(ent).try_insert(MeshMaterial3d(orig));
         }
         if let Some(mats) = mat_assets {
             for h in self.temp_boost_mats.drain(..) {
@@ -933,5 +933,20 @@ mod tests {
                 .is_some_and(|l| l.contains("Explore")),
             "hovering SubagentWorker must resolve hovered_label"
         );
+    }
+
+    #[test]
+    fn clear_prop_outline_does_not_panic_on_despawned_entity() {
+        let mut world = World::new();
+        let mut mats = Assets::<StandardMaterial>::default();
+        let orig = mats.add(StandardMaterial::default());
+        let ent = world.spawn(MeshMaterial3d(orig.clone())).id();
+        world.despawn(ent);
+
+        let mut pcs = PlaceCardState::default();
+        pcs.boosted_mats.push((ent, orig));
+        let mut cmds = world.commands();
+        pcs.clear_prop_outline(&mut cmds, Some(&mut mats));
+        world.flush();
     }
 }
