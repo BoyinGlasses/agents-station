@@ -182,7 +182,7 @@ fn is_our_zcode_hook(h: &Value, port: u16) -> bool {
         })
 }
 
-fn is_our_agy_block(block: &Value, port: u16) -> bool {
+fn is_our_agy_block(block: &Value, expected_port: Option<u16>) -> bool {
     let Some(obj) = block.as_object() else {
         return false;
     };
@@ -200,17 +200,27 @@ fn is_our_agy_block(block: &Value, port: u16) -> bool {
             if handlers[0].get("matcher").and_then(Value::as_str) != Some("*") {
                 return false;
             }
-            handlers[0]
+            let hooks = handlers[0]
                 .get("hooks")
-                .and_then(Value::as_array)
-                .and_then(|a| a.first())
+                .and_then(Value::as_array);
+            if !hooks.is_some_and(|a| a.len() == 1) {
+                return false;
+            }
+            hooks.and_then(|a| a.first())
         } else {
             handlers.first()
         };
         h.and_then(|x| x.get("command"))
             .and_then(Value::as_str)
             .is_some_and(|c| {
-                is_our_cmd(c, port)
+                c.split_whitespace().any(|arg| {
+                    reqwest::Url::parse(arg.trim_matches(['\'', '"'])).is_ok_and(|url| {
+                        url.scheme() == "http"
+                            && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+                            && url.path() == "/event"
+                            && expected_port.is_none_or(|port| url.port_or_known_default() == Some(port))
+                    })
+                })
                     && c.contains("--agent=antigravity")
                     && c.contains(&format!("--event={ev}"))
                     && c.contains("--response-json")
@@ -694,7 +704,7 @@ fn install_antigravity(settings_path: &Path, bin_path: &Path, port: u16) -> Resu
         .context("antigravity hooks.json must be JSON object")?;
 
     if let Some(existing) = root.get("my-office")
-        && !is_our_agy_block(existing, port)
+        && !is_our_agy_block(existing, None)
     {
         bail!(
             "Refusing to overwrite existing my-office hook in {}",
@@ -797,7 +807,7 @@ pub fn is_agent_hooked(agent: &str, settings_override: Option<&Path>, port: u16)
         }
         "antigravity" => cfg
             .get("my-office")
-            .is_some_and(|b| is_our_agy_block(b, port)),
+            .is_some_and(|b| is_our_agy_block(b, Some(port))),
         _ => false,
     }
 }
@@ -945,7 +955,7 @@ pub fn uninstall_agent_hooks_with_data_dir(
             if let Some(obj) = cfg.as_object_mut()
                 && obj
                     .get("my-office")
-                    .is_some_and(|b| is_our_agy_block(b, port))
+                    .is_some_and(|b| is_our_agy_block(b, None))
             {
                 obj.remove("my-office");
                 removed = AGY_EVENTS.len();
@@ -1087,6 +1097,65 @@ mod tests {
                 assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
             }
         }
+    }
+
+    #[test]
+    fn antigravity_port_upgrade_and_uninstall_preserve_unrelated_content() {
+        let bin = Path::new("D:/app/agents-station.exe");
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("hooks.json");
+        let unrelated = json!({ "another-office": { "Stop": [{ "command": "echo keep" }] }, "enabled": true });
+        std::fs::write(&settings, unrelated.to_string()).unwrap();
+
+        install_agent_hooks("antigravity", Some(&settings), bin, 4310).unwrap();
+        assert!(is_agent_hooked("antigravity", Some(&settings), 4310));
+        assert!(!is_agent_hooked("antigravity", Some(&settings), 4311));
+        let upgraded = install_agent_hooks("antigravity", Some(&settings), bin, 4311).unwrap();
+        assert!(upgraded.added > 0);
+        assert!(!is_agent_hooked("antigravity", Some(&settings), 4310));
+        assert!(is_agent_hooked("antigravity", Some(&settings), 4311));
+        let saved = read_json_or_empty(&settings).unwrap();
+        assert!(!saved["my-office"].to_string().contains(":4310/"));
+        assert_eq!(saved["another-office"], unrelated["another-office"]);
+        assert_eq!(saved["enabled"], unrelated["enabled"]);
+
+        // The requested uninstall port need not match any installed port.
+        for installed_port in [4310, 4311] {
+            install_agent_hooks("antigravity", Some(&settings), bin, installed_port).unwrap();
+            assert!(uninstall_agent_hooks("antigravity", Some(&settings), 4312).unwrap());
+            assert_eq!(read_json_or_empty(&settings).unwrap(), unrelated);
+        }
+
+        install_agent_hooks("antigravity", Some(&settings), bin, 4310).unwrap();
+        let mut mixed_ports = read_json_or_empty(&settings).unwrap();
+        let cmd = mixed_ports["my-office"]["SessionStart"][0]["command"]
+            .as_str()
+            .unwrap()
+            .replace(":4310/", ":4311/");
+        mixed_ports["my-office"]["SessionStart"][0]["command"] = json!(cmd);
+        std::fs::write(&settings, mixed_ports.to_string()).unwrap();
+        assert!(uninstall_agent_hooks("antigravity", Some(&settings), 4312).unwrap());
+        assert_eq!(read_json_or_empty(&settings).unwrap(), unrelated);
+    }
+
+    #[test]
+    fn antigravity_preserves_foreign_handlers_inside_my_office() {
+        let bin = Path::new("D:/app/agents-station.exe");
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("hooks.json");
+        install_agent_hooks("antigravity", Some(&settings), bin, 4310).unwrap();
+        let mut cfg = read_json_or_empty(&settings).unwrap();
+        cfg["my-office"]["PreToolUse"][0]["hooks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "type": "command", "command": "echo keep" }));
+        let original = cfg.to_string();
+        std::fs::write(&settings, &original).unwrap();
+
+        assert!(install_agent_hooks("antigravity", Some(&settings), bin, 4311).is_err());
+        assert!(!uninstall_agent_hooks("antigravity", Some(&settings), 4310).unwrap());
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), original);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
