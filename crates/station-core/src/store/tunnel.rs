@@ -25,6 +25,7 @@ pub struct TunnelSnapshot {
 
 struct TunnelInner {
     generation: u64,
+    revoke_restarts: u32,
     state: String,
     url: Option<String>,
     host: Option<String>,
@@ -38,6 +39,7 @@ impl TunnelInner {
     fn new() -> Self {
         Self {
             generation: 0,
+            revoke_restarts: 0,
             state: "off".to_owned(),
             url: None,
             host: None,
@@ -322,13 +324,31 @@ impl TunnelManager {
         &'a self,
         state: Arc<AppState>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = TunnelSnapshot> + Send + 'a>> {
-        Box::pin(self.start_with_command(state, None))
+        Box::pin(self.start_inner(state, None, true, false))
     }
 
     pub async fn start_with_command(
         &self,
         state: Arc<AppState>,
         cmd_override: Option<(PathBuf, Vec<String>)>,
+    ) -> TunnelSnapshot {
+        let allow_auto = cmd_override.is_none();
+        self.start_inner(state, cmd_override, allow_auto, false).await
+    }
+
+    fn restart_after_revoke<'a>(
+        &'a self,
+        state: Arc<AppState>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = TunnelSnapshot> + Send + 'a>> {
+        Box::pin(self.start_inner(state, None, true, true))
+    }
+
+    async fn start_inner(
+        &self,
+        state: Arc<AppState>,
+        cmd_override: Option<(PathBuf, Vec<String>)>,
+        auto_restart_on_revoke: bool,
+        from_revoke: bool,
     ) -> TunnelSnapshot {
         // Reserve `"starting"` and a fresh monotonic generation BEFORE any `.await` so
         // concurrent `start()` calls coalesce and interleaved `stop()` calls invalidate us.
@@ -338,6 +358,9 @@ impl TunnelManager {
                 return guard.snapshot();
             }
             guard.teardown_locked();
+            if !from_revoke {
+                guard.revoke_restarts = 0;
+            }
             guard.generation = guard.generation.wrapping_add(1);
             guard.state = "starting".to_owned();
             guard.url = None;
@@ -361,7 +384,6 @@ impl TunnelManager {
         } else {
             None
         };
-        let auto_restart_on_revoke = cmd_override.is_none();
 
         let handle = match start_tunnel_http_server(state, 0).await {
             Ok(h) => h,
@@ -517,10 +539,28 @@ impl TunnelManager {
                     }
                 }
                 if revoked {
-                    if auto_restart_on_revoke && let Some(st) = st_weak.upgrade() {
+                    let restart_delay = if auto_restart_on_revoke {
+                        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.generation == my_gen && guard.revoke_restarts < 3 {
+                            let delay = std::time::Duration::from_secs(2u64 << guard.revoke_restarts);
+                            guard.revoke_restarts += 1;
+                            Some(delay)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let (Some(delay), Some(st)) = (restart_delay, st_weak.upgrade()) {
                         tokio::spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                            let _ = Box::pin(st.tunnel.start(Arc::clone(&st))).await;
+                            tokio::time::sleep(delay).await;
+                            {
+                                let guard = st.tunnel.inner.lock().unwrap_or_else(|e| e.into_inner());
+                                if guard.generation != my_gen {
+                                    return;
+                                }
+                            }
+                            let _ = st.tunnel.restart_after_revoke(Arc::clone(&st)).await;
                         });
                     }
                     return;
@@ -581,6 +621,7 @@ impl TunnelManager {
     pub fn stop(&self) -> TunnelSnapshot {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.generation = guard.generation.wrapping_add(1);
+        guard.revoke_restarts = 0;
         guard.teardown_locked();
         guard.state = "off".to_owned();
         guard.url = None;
@@ -962,6 +1003,56 @@ mod tests {
         assert!(
             revoked,
             "TunnelManager must detect 'Tunnel not found' after 'Registered tunnel connection' even while child stays alive"
+        );
+    }
+
+    #[tokio::test]
+    async fn tunnel_revoked_does_not_restart_after_explicit_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+
+        #[cfg(windows)]
+        let cmd = (
+            PathBuf::from("cmd.exe"),
+            vec![
+                "/C".to_owned(),
+                "echo INF https://revoked-test-100.trycloudflare.com 1>&2 & echo INF Registered tunnel connection connIndex=0 1>&2 & echo ERR Tunnel not found 1>&2 & ping -n 4 127.0.0.1 >nul".to_owned(),
+            ],
+        );
+        #[cfg(not(windows))]
+        let cmd = (
+            PathBuf::from("sh"),
+            vec![
+                "-c".to_owned(),
+                "echo 'INF https://revoked-test-100.trycloudflare.com' >&2; echo 'INF Registered tunnel connection connIndex=0' >&2; echo 'ERR Tunnel not found' >&2; sleep 4".to_owned(),
+            ],
+        );
+
+        let _ = state
+            .tunnel
+            .start_inner(Arc::clone(&state), Some(cmd), true, false)
+            .await;
+
+        let mut saw_revoked = false;
+        for _ in 0..60 {
+            let snap = state.tunnel.snapshot();
+            if snap.error.as_deref().is_some_and(|e| e.contains("revoked")) {
+                saw_revoked = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(saw_revoked, "revoked state must trigger auto-restart timer");
+
+        let stopped = state.tunnel.stop();
+        assert_eq!(stopped.state, "off");
+
+        // Wait past the 2s initial revoke backoff and ensure stop() cancelled the restart task.
+        tokio::time::sleep(Duration::from_millis(2300)).await;
+        let final_snap = state.tunnel.snapshot();
+        assert_eq!(
+            final_snap.state, "off",
+            "explicit stop() during revoke backoff must prevent tunnel restart: {final_snap:?}"
         );
     }
 }

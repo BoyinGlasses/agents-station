@@ -29,36 +29,38 @@ pub fn escape_html(s: &str) -> String {
 }
 
 fn render_phone_html(state: &AppState) -> String {
-    let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
-    let mut sessions: Vec<_> = office.sessions.values().collect();
-    sessions.sort_by(|a, b| a.desk.cmp(&b.desk).then_with(|| a.id.cmp(&b.id)));
-    let mut perms: Vec<_> = office.pending_perms.values().collect();
-    perms.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
-
     let mut cards = String::new();
-    for s in sessions {
-        cards.push_str("<div class=\"card\"><b>");
-        cards.push_str(&escape_html(&s.name));
-        cards.push_str("</b> · ");
-        cards.push_str(&escape_html(&s.status));
-        if let Some(prompt) = s.last_prompt.as_deref().filter(|p| !p.is_empty()) {
-            cards.push_str("<div class=\"prompt\">");
-            cards.push_str(&escape_html(prompt));
+    {
+        let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sessions: Vec<_> = office.sessions.values().collect();
+        sessions.sort_by(|a, b| a.desk.cmp(&b.desk).then_with(|| a.id.cmp(&b.id)));
+        let mut perms: Vec<_> = office.pending_perms.values().collect();
+        perms.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+
+        for s in sessions {
+            cards.push_str("<div class=\"card\"><b>");
+            cards.push_str(&escape_html(&s.name));
+            cards.push_str("</b> · ");
+            cards.push_str(&escape_html(&s.status));
+            if let Some(prompt) = s.last_prompt.as_deref().filter(|p| !p.is_empty()) {
+                cards.push_str("<div class=\"prompt\">");
+                cards.push_str(&escape_html(prompt));
+                cards.push_str("</div>");
+            }
             cards.push_str("</div>");
         }
-        cards.push_str("</div>");
-    }
-    for p in perms {
-        cards.push_str("<div class=\"card perm\"><b>");
-        cards.push_str(&escape_html(&p.name));
-        cards.push_str("</b> · ");
-        cards.push_str(&escape_html(&p.label));
-        if !p.detail.is_empty() {
-            cards.push_str("<div class=\"detail\">");
-            cards.push_str(&escape_html(&p.detail));
+        for p in perms {
+            cards.push_str("<div class=\"card perm\"><b>");
+            cards.push_str(&escape_html(&p.name));
+            cards.push_str("</b> · ");
+            cards.push_str(&escape_html(&p.label));
+            if !p.detail.is_empty() {
+                cards.push_str("<div class=\"detail\">");
+                cards.push_str(&escape_html(&p.detail));
+                cards.push_str("</div>");
+            }
             cards.push_str("</div>");
         }
-        cards.push_str("</div>");
     }
     let lang = state.prefs.lock().unwrap_or_else(|e| e.into_inner()).lang();
     if cards.is_empty() {
@@ -90,7 +92,14 @@ pub async fn get_panel_html(
     let html = PANEL_HTML_TEMPLATE
         .replace("<!--LANG-->", lang)
         .replace("<!--EMBED-->", &escape_html(embed));
-    Html(html).into_response()
+    maybe_attach_qr_cookie(
+        Html(html).into_response(),
+        &state,
+        &headers,
+        peer,
+        via_tunnel,
+        &q,
+    )
 }
 
 pub async fn get_demo_html() -> Html<&'static str> {
@@ -910,6 +919,9 @@ textarea{min-height:84px;resize:vertical}
         const res = await apiJson('/api/live?since=' + encodeURIComponent(String(state.seq || 0)));
         if (res.ok && res.data) {
           if (typeof res.data.seq === 'number') state.seq = res.data.seq;
+          if (Array.isArray(res.data.events) && res.data.events.some(ev => ev && ev.k === 'chat')) {
+            await loadChat();
+          }
           if (res.data.reset || (Array.isArray(res.data.events) && res.data.events.length)) {
             await refreshLive();
           }
@@ -979,10 +991,13 @@ body{margin:0;padding:12px;background:#14161e;color:#f5f0e8;font-family:system-u
 <div id="p-sessions"></div>
 <script>
 (() => {
+  const qs = new URLSearchParams(location.search);
+  const kParam = qs.get('k');
+  const withKey = (p) => kParam ? p + (p.includes('?') ? '&' : '?') + 'k=' + encodeURIComponent(kParam) : p;
   const el = (t, c, txt) => { const n = document.createElement(t); if (c) n.className = c; if (txt != null) n.textContent = String(txt); return n; };
   async function load() {
     try {
-      const r = await fetch('/api/panel');
+      const r = await fetch(withKey('/api/panel'), { credentials: 'same-origin' });
       if (!r.ok) return;
       const d = await r.json();
       const pr = document.getElementById('p-perms');
@@ -992,7 +1007,7 @@ body{margin:0;padding:12px;background:#14161e;color:#f5f0e8;font-family:system-u
     } catch {}
   }
   load();
-  try { const es = new EventSource('/stream'); es.onmessage = () => load(); } catch {}
+  try { const es = new EventSource(withKey('/stream')); es.onmessage = () => load(); } catch {}
 })();
 </script></body></html>"##;
 
@@ -1452,6 +1467,49 @@ mod tests {
             app.oneshot(client_b).await.unwrap().status(),
             StatusCode::OK,
             "distinct cf-connecting-ip must have its own rate-limit bucket"
+        );
+    }
+
+    #[tokio::test]
+    async fn panel_html_with_qr_key_attaches_session_cookie() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let tok = state.auth.token().to_owned();
+        let app = build_router(state);
+        let lan_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 55)), 51000);
+
+        let mut req = Request::builder()
+            .method("GET")
+            .uri(format!("/panel?k={tok}"))
+            .header("host", "192.168.1.10:4310")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(lan_peer));
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(
+            resp.headers().contains_key(axum::http::header::SET_COOKIE),
+            "GET /panel?k=<token> from LAN client must attach Set-Cookie session header"
+        );
+        let html = String::from_utf8(
+            axum::body::to_bytes(resp.into_body(), 128 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(
+            html.contains("withKey('/api/panel')") && html.contains("withKey('/stream')"),
+            "PANEL_HTML_TEMPLATE must wrap /api/panel and /stream with withKey()"
+        );
+    }
+
+    #[test]
+    fn phone_long_poll_triggers_load_chat_on_chat_event() {
+        assert!(
+            super::PHONE_HTML_TEMPLATE.contains("ev.k === 'chat'")
+                || super::PHONE_HTML_TEMPLATE.contains("ev.k==='chat'"),
+            "startLongPoll must check for ev.k === 'chat' and trigger loadChat()"
         );
     }
 }

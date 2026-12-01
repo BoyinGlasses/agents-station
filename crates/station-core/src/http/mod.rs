@@ -46,7 +46,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -96,6 +96,7 @@ pub struct AppState {
     pub harnesses: Option<Arc<dyn HarnessApi>>,
     pub bound_port: AtomicU16,
     pub lan_fixed: AtomicBool,
+    pub lan_gen: AtomicU64,
     pub lan_listeners: Mutex<HashMap<String, watch::Sender<bool>>>,
 }
 
@@ -201,6 +202,7 @@ impl AppState {
             harnesses,
             bound_port: AtomicU16::new(crate::DEFAULT_PORT),
             lan_fixed: AtomicBool::new(false),
+            lan_gen: AtomicU64::new(0),
             lan_listeners: Mutex::new(HashMap::new()),
         })
     }
@@ -227,6 +229,7 @@ impl AppState {
     }
 
     pub fn stop_lan_listeners(&self) {
+        self.lan_gen.fetch_add(1, Ordering::SeqCst);
         let listeners: HashMap<String, watch::Sender<bool>> = {
             let mut guard = self.lan_listeners.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut *guard)
@@ -242,6 +245,7 @@ impl AppState {
         if self.lan_fixed.load(Ordering::Relaxed) {
             return self.lan_bound_addrs();
         }
+        let my_gen = self.lan_gen.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         let mut targets: Vec<String> = Vec::new();
         if want_on {
             if let Ok(override_ip) = std::env::var("OFFICE_LAN_BIND_ADDR") {
@@ -275,6 +279,9 @@ impl AppState {
 
         let port = self.bound_port.load(Ordering::Relaxed);
         for ip in targets {
+            if self.lan_gen.load(Ordering::SeqCst) != my_gen {
+                break;
+            }
             let already = self
                 .lan_listeners
                 .lock()
@@ -287,6 +294,10 @@ impl AppState {
                 continue;
             };
             let (tx, mut rx) = watch::channel(false);
+            if self.lan_gen.load(Ordering::SeqCst) != my_gen {
+                let _ = tx.send(true);
+                continue;
+            }
             let router = build_router(self.clone());
             tokio::spawn(async move {
                 let svc = router.into_make_service_with_connect_info::<SocketAddr>();
@@ -296,10 +307,18 @@ impl AppState {
                     })
                     .await;
             });
-            self.lan_listeners
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(ip, tx);
+            let stale_after_lock = {
+                let mut guard = self.lan_listeners.lock().unwrap_or_else(|e| e.into_inner());
+                if self.lan_gen.load(Ordering::SeqCst) != my_gen {
+                    true
+                } else {
+                    guard.insert(ip, tx.clone());
+                    false
+                }
+            };
+            if stale_after_lock {
+                let _ = tx.send(true);
+            }
         }
 
         self.lan_bound_addrs()
@@ -395,6 +414,7 @@ const TUNNEL_POST_ALLOWLIST: &[&str] = &[
     "/api/denied",
     "/api/chat",
     "/api/tasks",
+    "/api/tasks/stop",
     "/api/tasks/steer",
     "/api/steer",
     "/api/push",
@@ -1230,5 +1250,33 @@ mod tests {
         let got = read_claude_session_files(dir.path(), |pid| pid == 11111);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].0, "live-1");
+    }
+
+    #[tokio::test]
+    async fn tunnel_allowlist_permits_post_tasks_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        {
+            let mut prefs = state.prefs.lock().unwrap();
+            prefs.set("tunnelDomain", Some(json!("demo-box.trycloudflare.com"))).unwrap();
+            prefs.set("phoneTasks", Some(json!(true))).unwrap();
+        }
+        let tok = state.auth.token().to_owned();
+        let app = build_router(state);
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/tasks/stop?k={tok}"))
+            .header("host", "demo-box.trycloudflare.com")
+            .header("origin", "https://demo-box.trycloudflare.com")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "id": "nonexistent-task" }).to_string()))
+            .unwrap();
+        req.extensions_mut().insert(guard::ViaTunnel(true));
+        let resp = app.oneshot(req).await.unwrap();
+        assert_ne!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "TUNNEL_POST_ALLOWLIST must permit POST /api/tasks/stop over tunnel"
+        );
     }
 }
