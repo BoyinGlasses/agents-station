@@ -292,7 +292,12 @@ pub fn step_portrait_studio_system(
         let done = studio.active.take().unwrap();
         match done.kind {
             PortraitJobKind::Headshot(k, done_gen) => {
-                if done_gen == studio.headshot_gen && studio.headshots.contains_key(&k) {
+                if done_gen == studio.headshot_gen
+                    && studio
+                        .headshots
+                        .get(&k)
+                        .is_some_and(|h| h.id() == done.target_handle.id())
+                {
                     studio.ready_headshots.insert(k);
                 }
             }
@@ -852,5 +857,56 @@ mod tests {
         assert!(imgs.get(&h_drop).is_none());
         assert!(studio.get_headshot("Pixar|s1").is_some());
         assert!(studio.get_headshot("Pixar|s2").is_none());
+    }
+
+    #[test]
+    fn prune_and_requeue_during_active_render_does_not_mark_new_blank_handle_ready() {
+        let mut app = App::new();
+        let mut imgs = Assets::<Image>::default();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut mats = Assets::<StandardMaterial>::default();
+        let pal = WorldPalette::new(&mut meshes);
+        let cache = ChibiMeshCache::build(&mut meshes, &mut mats, &mut imgs);
+
+        let mut studio = PortraitStudio::default();
+        let mut cfg = ChibiConfig::for_agent("claude", "Alice", 0);
+        cfg.look = ChibiLook::Pixar;
+        let h_old = studio.queue_headshot(&mut imgs, "Pixar|s1".to_owned(), cfg.clone(), 0);
+
+        app.insert_resource(imgs)
+            .insert_resource(meshes)
+            .insert_resource(mats)
+            .insert_resource(pal)
+            .insert_resource(cache)
+            .insert_resource(studio)
+            .add_systems(Update, step_portrait_studio_system);
+
+        // Tick 1 pops Pixar|s1 (h_old) into studio.active.
+        app.update();
+        assert!(app.world().resource::<PortraitStudio>().active.is_some());
+
+        // Prune s1 while active, then immediately re-queue s1 with a fresh blank h_new.
+        let h_new = app.world_mut().resource_scope(|world, mut studio: Mut<PortraitStudio>| {
+            let mut imgs = world.resource_mut::<Assets<Image>>();
+            studio.prune_headshots(&mut imgs, &HashSet::new());
+            studio.queue_headshot(&mut imgs, "Pixar|s1".to_owned(), cfg, 0)
+        });
+        assert_ne!(h_old.id(), h_new.id());
+
+        // Drive 3 ticks to finish active h_old and dequeue h_new (frames_left starts at 2: 2->1->0->finish).
+        for _ in 0..3 {
+            app.update();
+            assert!(
+                !app.world().resource::<PortraitStudio>().is_headshot_ready("Pixar|s1"),
+                "completing pruned active stage must not mark new handle ready"
+            );
+        }
+        assert!(app.world().resource::<Assets<Image>>().get(&h_old).is_none());
+
+        // Drive 3 more ticks until h_new finishes rendering cleanly.
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(app.world().resource::<PortraitStudio>().is_headshot_ready("Pixar|s1"));
     }
 }
