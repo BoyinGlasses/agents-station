@@ -289,6 +289,33 @@ pub(super) fn write_headless_timelapse_gif(
 }
 
 #[cfg(windows)]
+fn complete_timelapse_encoding(
+    result: anyhow::Result<()>,
+    mp4_path: &std::path::Path,
+    title: String,
+    toast_tx: &mpsc::Sender<(String, String)>,
+    cancel_flag: &std::sync::atomic::AtomicBool,
+) {
+    let error = result.err();
+    if error.is_some() {
+        cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+    }
+    if cancel_flag.load(std::sync::atomic::Ordering::Acquire) {
+        // The Result closure drops the encoder so Windows can delete the partial file.
+        let _ = std::fs::remove_file(mp4_path);
+        if let Some(error) = error {
+            let _ = toast_tx.try_send((title, format!("Capture failed: {error:#}")));
+        }
+        return;
+    }
+    let name = mp4_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("timelapse.mp4");
+    let _ = toast_tx.try_send((title, format!("shots/{name}")));
+}
+
+#[cfg(windows)]
 pub(super) fn spawn_timelapse_encoder_worker(
     shape: ClipShape,
     music: bool,
@@ -300,54 +327,51 @@ pub(super) fn spawn_timelapse_encoder_worker(
 ) -> Option<std::sync::mpsc::SyncSender<Image>> {
     let (tx, rx) = std::sync::mpsc::sync_channel::<Image>(2);
     let (tw, th) = timelapse_dimensions(shape);
-    std::thread::Builder::new()
+    let spawn_cancel = Arc::clone(&cancel_flag);
+    let spawn_toast = toast_tx.clone();
+    let spawn_title = title.clone();
+    if let Err(error) = std::thread::Builder::new()
         .name("station-timelapse-mp4-encoder".to_owned())
         .spawn(move || {
-            let Ok(mut enc) = crate::mp4_mux::MfMp4Encoder::create(
-                &mp4_path,
-                tw,
-                th,
-                30,
-                station_3d::audio::SAMPLE_RATE,
-            ) else {
-                return;
-            };
-            let mut frame_idx = 0u64;
-            for raw_img in rx {
-                if cancel_flag.load(std::sync::atomic::Ordering::Acquire) {
-                    break;
-                }
-                if let Ok(dyn_img) = raw_img.try_into_dynamic() {
+            let result = (|| -> anyhow::Result<()> {
+                let mut enc = crate::mp4_mux::MfMp4Encoder::create(
+                    &mp4_path,
+                    tw,
+                    th,
+                    30,
+                    station_3d::audio::SAMPLE_RATE,
+                )?;
+                let mut frame_idx = 0u64;
+                for raw_img in rx {
+                    if cancel_flag.load(std::sync::atomic::Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    let dyn_img = raw_img.try_into_dynamic()?;
                     let resized =
                         dyn_img.resize_to_fill(tw, th, image::imageops::FilterType::Triangle);
                     let rgba = resized.to_rgba8();
-                    let _ = enc.write_rgba_frame(rgba.as_raw(), frame_idx);
+                    enc.write_rgba_frame(rgba.as_raw(), frame_idx)?;
                     frame_idx += 1;
                 }
-            }
-            if cancel_flag.load(std::sync::atomic::Ordering::Acquire) {
-                drop(enc);
-                let _ = std::fs::remove_file(&mp4_path);
-                return;
-            }
-            let dur_secs = (frame_idx.max(1) as f32 / 30.0).max(0.5);
-            let pcm = if music {
-                crate::clip_music::synthesize_lofi_stereo_48k(dur_secs, 7)
-            } else {
-                vec![0i16; (dur_secs * 48_000.0).round() as usize * 2]
-            };
-            let _ = enc.write_audio_pcm_i16(&pcm, 0);
-            let ok = enc.finish().is_ok();
-            if ok {
-                let name = mp4_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("timelapse.mp4")
-                    .to_owned();
-                let _ = toast_tx.try_send((title, format!("shots/{name}")));
-            }
+                if cancel_flag.load(std::sync::atomic::Ordering::Acquire) {
+                    return Ok(());
+                }
+                let dur_secs = (frame_idx.max(1) as f32 / 30.0).max(0.5);
+                let pcm = if music {
+                    crate::clip_music::synthesize_lofi_stereo_48k(dur_secs, 7)
+                } else {
+                    vec![0i16; (dur_secs * 48_000.0).round() as usize * 2]
+                };
+                enc.write_audio_pcm_i16(&pcm, 0)?;
+                enc.finish()
+            })();
+            complete_timelapse_encoding(result, &mp4_path, title, &toast_tx, &cancel_flag);
         })
-        .ok()?;
+    {
+        spawn_cancel.store(true, std::sync::atomic::Ordering::Release);
+        let _ = spawn_toast.try_send((spawn_title, format!("Capture failed: {error}")));
+        return None;
+    }
     Some(tx)
 }
 
@@ -423,6 +447,15 @@ pub(super) fn drive_pending_timelapse_capture(
     let Some(job) = pending.0.as_mut() else {
         return;
     };
+
+    if job.cancel_flag.load(std::sync::atomic::Ordering::Acquire) {
+        pending.0.take();
+        ui.timelapse_recording = false;
+        ui.replay_recording = false;
+        ui.timelapse_progress = 0.0;
+        ui.timelapse_elapsed_sec = 0;
+        return;
+    }
 
     if job.captured_frames >= job.total_frames {
         // Dropping `frame_tx` closes the bounded channel so the MP4 encoder flushes cleanly.
@@ -725,5 +758,112 @@ pub(super) fn save_photostrip_png(
     image::RgbaImage::from_raw(surf.width, surf.height, surf.rgba)
         .and_then(|img| img.save(shot_path).ok())
         .is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[cfg(windows)]
+    #[test]
+    fn timelapse_worker_create_failure_cancels_and_reports_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked_parent = dir.path().join("parent-is-a-file");
+        std::fs::write(&blocked_parent, b"keep").unwrap();
+        let out = blocked_parent.join("missing").join("capture.mp4");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (toast_tx, mut toast_rx) = mpsc::channel(2);
+        let frames = spawn_timelapse_encoder_worker(
+            ClipShape::Square,
+            false,
+            out.clone(),
+            None,
+            "Capture".to_owned(),
+            toast_tx,
+            Arc::clone(&cancel),
+        );
+        drop(frames);
+
+        let notice = toast_rx.blocking_recv();
+        assert!(cancel.load(Ordering::Acquire), "encoder failure must stop capture");
+        let (title, detail) = notice.expect("encoder failure must emit an error toast");
+        assert_eq!(title, "Capture");
+        assert!(detail.contains("failed"), "unexpected notice: {detail}");
+        assert!(!out.exists());
+        assert_eq!(std::fs::read(blocked_parent).unwrap(), b"keep");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn timelapse_worker_invalid_frame_removes_partial_mp4() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("partial.mp4");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (toast_tx, mut toast_rx) = mpsc::channel(2);
+        let frames = spawn_timelapse_encoder_worker(
+            ClipShape::Square,
+            false,
+            out.clone(),
+            None,
+            "Capture".to_owned(),
+            toast_tx,
+            Arc::clone(&cancel),
+        )
+        .expect("encoder thread must start");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !out.exists() {
+            assert!(!cancel.load(Ordering::Acquire), "encoder creation failed");
+            assert!(std::time::Instant::now() < deadline, "encoder did not create output");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut invalid_frame = Image::default();
+        invalid_frame.texture_descriptor.format = bevy::render::render_resource::TextureFormat::R32Float;
+        assert!(invalid_frame.clone().try_into_dynamic().is_err());
+        frames.send(invalid_frame).unwrap();
+        drop(frames);
+
+        let notice = toast_rx.blocking_recv();
+        assert!(cancel.load(Ordering::Acquire), "invalid frame must stop capture");
+        assert!(!out.exists(), "failed output must be deleted after releasing the encoder");
+        let (_, detail) = notice.expect("frame failure must emit an error toast");
+        assert!(detail.contains("failed"), "unexpected notice: {detail}");
+    }
+
+    #[test]
+    fn cancelled_timelapse_stops_before_screenshot_or_completion() {
+        for is_timelapse in [true, false] {
+            for captured_frames in [0, 1] {
+                let (frames, _rx) = std::sync::mpsc::sync_channel(2);
+                let mut ui = UiState::default();
+                ui.timelapse_recording = true;
+                ui.replay_recording = true;
+                ui.timelapse_progress = 0.25;
+                ui.timelapse_elapsed_sec = 2;
+                let mut app = App::new();
+                app.insert_resource(Time::<()>::default())
+                    .insert_resource(ui)
+                    .insert_resource(PendingTimelapseCapture(Some(PendingTimelapseJob {
+                        total_frames: 1,
+                        captured_frames,
+                        frame_interval_sec: 1.0,
+                        elapsed_since_last: 1.0,
+                        frame_tx: Some(frames),
+                        cancel_flag: Arc::new(AtomicBool::new(true)),
+                        is_timelapse,
+                    })))
+                    .add_systems(Update, drive_pending_timelapse_capture);
+
+                app.update();
+
+                assert!(app.world().resource::<PendingTimelapseCapture>().0.is_none());
+                let ui = app.world().resource::<UiState>();
+                assert!(!ui.timelapse_recording && !ui.replay_recording);
+                assert_eq!(ui.timelapse_progress, 0.0);
+                assert_eq!(ui.timelapse_elapsed_sec, 0);
+                assert_eq!(app.world_mut().query::<&Screenshot>().iter(app.world()).count(), 0);
+            }
+        }
+    }
 }
 
