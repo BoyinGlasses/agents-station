@@ -258,7 +258,16 @@ fn format_step_label(name: &str, input: &Value) -> String {
         let oneliner: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
         redact(&oneliner).chars().take(max).collect()
     };
-    match name {
+    let normalized = match name {
+        "read" => "Read",
+        "edit" => "Edit",
+        "write" => "Write",
+        "bash" => "Bash",
+        "grep" => "Grep",
+        "glob" => "Glob",
+        _ => name,
+    };
+    match normalized {
         "Read" => format!("📖 Read {}", base_of("file_path")),
         "Edit" | "MultiEdit" | "NotebookEdit" => {
             let f = if name == "NotebookEdit" {
@@ -417,6 +426,23 @@ pub(crate) fn is_valid_resume_sid(sid: &str) -> bool {
     }
 }
 
+fn prompt_with_saved_images(base_prompt: &str, saved_images: &[PathBuf]) -> String {
+    if saved_images.is_empty() {
+        return base_prompt.to_owned();
+    }
+    let noun = if saved_images.len() > 1 {
+        "Attached images (read them)"
+    } else {
+        "Attached image (read it)"
+    };
+    let list = saved_images
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{base_prompt}\n\n{noun}:\n{list}")
+}
+
 pub fn build_work_command(
     cli: &ResolvedCli,
     req: &WorkRequest,
@@ -426,18 +452,8 @@ pub fn build_work_command(
     if base_prompt.is_empty() {
         return None;
     }
-    let prompt = if !saved_images.is_empty() && req.agent != "zcode" {
-        let noun = if saved_images.len() > 1 {
-            "Attached images (read them)"
-        } else {
-            "Attached image (read it)"
-        };
-        let list = saved_images
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        format!("{base_prompt}\n\n{noun}:\n{list}")
+    let prompt = if req.agent != "zcode" {
+        prompt_with_saved_images(&base_prompt, saved_images)
     } else {
         base_prompt
     };
@@ -963,7 +979,7 @@ impl TaskManager {
             (has_ov, proto)
         };
         if let Some((proto_kind, rpc_subcmd)) = interactive_proto {
-            let (res, task_id, cli, dir, timeout, prompt, data_dir_opt, thread_key) = {
+            let (res, task_id, cli, dir, timeout, prompt, model, resume_sid, data_dir_opt, thread_key) = {
                 let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
                 let reg = guard.validate_and_register(simple.clone(), now_ms);
                 if reg.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -975,13 +991,25 @@ impl TaskManager {
                     guard.recent.pop_back();
                     return json!({ "ok": false, "code": "noAgent" });
                 };
+                let saved_imgs = req
+                    .data_dir
+                    .as_deref()
+                    .map(|dd| save_task_images(dd, &id, &req.images))
+                    .unwrap_or_default();
+                let full_prompt = prompt_with_saved_images(&req.text, &saved_imgs);
+                let valid_resume = req
+                    .resume_sid
+                    .clone()
+                    .filter(|s| !s.is_empty() && is_valid_resume_sid(s));
                 (
                     reg,
                     id,
                     cli,
                     req.dir.clone(),
                     guard.timeout,
-                    req.text.clone(),
+                    full_prompt,
+                    req.model.clone(),
+                    valid_resume,
                     req.data_dir.clone(),
                     req.thread_key.clone(),
                 )
@@ -1016,20 +1044,44 @@ impl TaskManager {
             }
             let tasks_bg = Arc::clone(&tasks);
             let id_bg = task_id.clone();
+            let tasks_sid = Arc::clone(&tasks);
+            let id_sid = task_id.clone();
+            let id_step = task_id.clone();
+            let step_cb = on_step.clone();
             let perm_cb = on_permission.expect("checked is_some");
             tokio::spawn(async move {
                 let id_perm = id_bg.clone();
+                let opts = InteractiveTurnOpts {
+                    kind: proto_kind,
+                    cwd: dir,
+                    prompt,
+                    model,
+                    resume_sid,
+                    timeout,
+                };
                 let outcome = tokio::select! {
                     r = run_interactive_rpc_turn(
                         &rpc,
-                        proto_kind,
-                        &dir,
-                        &prompt,
+                        opts,
                         &mut events_rx,
                         move |_req_id, method, tool, input, options| {
                             perm_cb(id_perm.clone(), method, tool, input, options)
                         },
-                        timeout,
+                        move |sid| {
+                            if let Some(rec) = tasks_sid
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .running
+                                .get_mut(&id_sid)
+                            {
+                                rec.sid = Some(sid);
+                            }
+                        },
+                        move |step| {
+                            if let Some(cb) = &step_cb {
+                                cb(id_step.clone(), step);
+                            }
+                        },
                     ) => Some(r),
                     _ = kill_rx => None,
                 };
@@ -1431,22 +1483,33 @@ pub fn capture_task_shots(urls: &[String]) -> Vec<String> {
         .collect()
 }
 
+#[derive(Debug, Clone)]
+pub struct InteractiveTurnOpts {
+    pub kind: RpcProtocolKind,
+    pub cwd: String,
+    pub prompt: String,
+    pub model: String,
+    pub resume_sid: Option<String>,
+    pub timeout: Duration,
+}
+
 /// Runs an interactive Codex (`app-server`) or ACP (`agy --acp`, `opencode acp`) turn
 /// over `AgentRpcClient`, bridging server permission requests through `on_permission`.
-pub async fn run_interactive_rpc_turn<F, Fut>(
+pub async fn run_interactive_rpc_turn<F, Fut, S, P>(
     rpc: &AgentRpcClient,
-    kind: RpcProtocolKind,
-    cwd: &str,
-    prompt: &str,
+    opts: InteractiveTurnOpts,
     events_rx: &mut tokio::sync::mpsc::Receiver<RpcSessionEvent>,
     mut on_permission: F,
-    timeout: Duration,
+    mut on_sid: S,
+    mut on_step: P,
 ) -> anyhow::Result<String>
 where
     F: FnMut(Value, String, String, Value, Vec<(String, String)>) -> Fut,
     Fut: std::future::Future<Output = ApprovalReply>,
+    S: FnMut(String),
+    P: FnMut(String),
 {
-    let init_params = match kind {
+    let init_params = match opts.kind {
         RpcProtocolKind::CodexAppServer => json!({
             "clientInfo": { "name": "agents-station", "version": "0.1.0" },
         }),
@@ -1457,66 +1520,185 @@ where
     };
     rpc.request("initialize", init_params, Some(Duration::from_secs(10)))
         .await?;
-    match kind {
+    let acp_session_id = match opts.kind {
         RpcProtocolKind::CodexAppServer => {
             let _ = rpc.notify("initialized", None).await;
-            let thread = rpc
-                .request("thread/start", json!({ "cwd": cwd }), Some(Duration::from_secs(10)))
-                .await?;
+            let bare_resume = opts
+                .resume_sid
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.strip_prefix("codex:").unwrap_or(s));
+            let thread = if let Some(rsid) = bare_resume {
+                match rpc
+                    .request(
+                        "thread/resume",
+                        json!({ "threadId": rsid, "cwd": opts.cwd }),
+                        Some(Duration::from_secs(10)),
+                    )
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(_) => {
+                        rpc.request(
+                            "thread/start",
+                            json!({ "cwd": opts.cwd }),
+                            Some(Duration::from_secs(10)),
+                        )
+                        .await?
+                    }
+                }
+            } else {
+                rpc.request(
+                    "thread/start",
+                    json!({ "cwd": opts.cwd }),
+                    Some(Duration::from_secs(10)),
+                )
+                .await?
+            };
             let thread_id = thread
                 .get("thread")
                 .and_then(|t| t.get("id"))
                 .or_else(|| thread.get("threadId"))
                 .and_then(Value::as_str)
+                .or(bare_resume)
                 .unwrap_or("")
                 .to_owned();
+            if !thread_id.is_empty() {
+                on_sid(thread_id.clone());
+            }
+            let mut turn_params = json!({
+                "threadId": thread_id,
+                "input": [{ "type": "text", "text": opts.prompt }],
+            });
+            if !opts.model.is_empty() {
+                turn_params["model"] = json!(opts.model);
+            }
             let _ = rpc
-                .request(
-                    "turn/start",
-                    json!({
-                        "threadId": thread_id,
-                        "input": [{ "type": "text", "text": prompt }],
-                    }),
-                    Some(Duration::from_secs(15)),
-                )
+                .request("turn/start", turn_params, Some(Duration::from_secs(15)))
                 .await?;
+            None
         }
         RpcProtocolKind::Acp => {
-            let sess = rpc
-                .request(
+            let bare_resume = opts
+                .resume_sid
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    s.strip_prefix("opencode:")
+                        .or_else(|| s.strip_prefix("antigravity:"))
+                        .unwrap_or(s)
+                });
+            let sess = if let Some(rsid) = bare_resume {
+                match rpc
+                    .request(
+                        "session/load",
+                        json!({ "sessionId": rsid, "cwd": opts.cwd, "mcpServers": [] }),
+                        Some(Duration::from_secs(10)),
+                    )
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(_) => {
+                        rpc.request(
+                            "session/new",
+                            json!({ "cwd": opts.cwd, "mcpServers": [] }),
+                            Some(Duration::from_secs(10)),
+                        )
+                        .await?
+                    }
+                }
+            } else {
+                rpc.request(
                     "session/new",
-                    json!({ "cwd": cwd, "mcpServers": [] }),
+                    json!({ "cwd": opts.cwd, "mcpServers": [] }),
                     Some(Duration::from_secs(10)),
                 )
-                .await?;
+                .await?
+            };
             let session_id = sess
                 .get("sessionId")
                 .and_then(Value::as_str)
+                .or(bare_resume)
                 .unwrap_or("")
                 .to_owned();
-            let _ = rpc
-                .notify(
-                    "session/prompt",
-                    Some(json!({
-                        "sessionId": session_id,
-                        "cwd": cwd,
-                        "prompt": [{ "type": "text", "text": prompt }],
-                    })),
-                )
-                .await;
+            if !session_id.is_empty() {
+                on_sid(session_id.clone());
+            }
+            Some(session_id)
         }
-    }
+    };
 
     let mut text = String::new();
-    let deadline = tokio::time::Instant::now() + timeout;
+    let deadline = tokio::time::Instant::now() + opts.timeout;
+    let prompt_fut = async {
+        if let Some(sid) = acp_session_id {
+            rpc.request(
+                "session/prompt",
+                json!({
+                    "sessionId": sid,
+                    "cwd": opts.cwd,
+                    "prompt": [{ "type": "text", "text": opts.prompt }],
+                }),
+                Some(opts.timeout),
+            )
+            .await
+        } else {
+            std::future::pending().await
+        }
+    };
+    tokio::pin!(prompt_fut);
+
     loop {
         let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
         if rem.is_zero() {
             anyhow::bail!("RPC turn timed out");
         }
-        match tokio::time::timeout(rem, events_rx.recv()).await {
-            Ok(Some(RpcSessionEvent::MessageChunk { text: chunk })) => text.push_str(&chunk),
-            Ok(Some(RpcSessionEvent::PermissionRequest {
+        enum NextItem {
+            PromptDone(anyhow::Result<Value>),
+            Event(Option<RpcSessionEvent>),
+            TimedOut,
+        }
+        let item = tokio::select! {
+            biased;
+            ev = tokio::time::timeout(rem, events_rx.recv()) => match ev {
+                Ok(e) => NextItem::Event(e),
+                Err(_) => NextItem::TimedOut,
+            },
+            res = &mut prompt_fut, if opts.kind == RpcProtocolKind::Acp => {
+                NextItem::PromptDone(res)
+            }
+        };
+        match item {
+            NextItem::PromptDone(res) => {
+                res?;
+                while let Ok(ev) = events_rx.try_recv() {
+                    match ev {
+                        RpcSessionEvent::MessageChunk { text: chunk } => text.push_str(&chunk),
+                        RpcSessionEvent::Step { tool, input, .. } => {
+                            on_step(format_step_label(&tool, &input));
+                        }
+                        RpcSessionEvent::StepDone { failed: true, .. } => {
+                            on_step("⚠️ Tool failed".to_owned());
+                        }
+                        _ => {}
+                    }
+                }
+                return Ok(text);
+            }
+            NextItem::Event(Some(RpcSessionEvent::MessageChunk { text: chunk })) => {
+                text.push_str(&chunk);
+            }
+            NextItem::Event(Some(RpcSessionEvent::Step { tool, input, .. })) => {
+                on_step(format_step_label(&tool, &input));
+            }
+            NextItem::Event(Some(RpcSessionEvent::StepDone { failed, .. })) => {
+                if failed {
+                    on_step("⚠️ Tool failed".to_owned());
+                }
+            }
+            NextItem::Event(Some(RpcSessionEvent::PermissionRequest {
                 req_id,
                 method,
                 tool,
@@ -1526,13 +1708,13 @@ where
                 let decision = on_permission(req_id.clone(), method, tool, input, options).await;
                 let _ = rpc.respond_approval(req_id, decision).await;
             }
-            Ok(Some(RpcSessionEvent::TurnCompleted { error, .. })) => {
+            NextItem::Event(Some(RpcSessionEvent::TurnCompleted { error, .. })) => {
                 if let Some(err) = error {
                     anyhow::bail!("{err}");
                 }
                 return Ok(text);
             }
-            Ok(Some(RpcSessionEvent::Closed { error })) => {
+            NextItem::Event(Some(RpcSessionEvent::Closed { error })) => {
                 if let Some(err) = error
                     && text.is_empty()
                 {
@@ -1540,9 +1722,8 @@ where
                 }
                 return Ok(text);
             }
-            Ok(Some(RpcSessionEvent::Step { .. } | RpcSessionEvent::StepDone { .. })) => {}
-            Ok(None) => return Ok(text),
-            Err(_) => anyhow::bail!("RPC turn timed out"),
+            NextItem::Event(None) => return Ok(text),
+            NextItem::TimedOut => anyhow::bail!("RPC turn timed out"),
         }
     }
 }
@@ -2075,15 +2256,21 @@ mod tests {
         let mut perm_tools = Vec::new();
         let text = run_interactive_rpc_turn(
             &rpc,
-            RpcProtocolKind::Acp,
-            "C:/repo",
-            "run test",
+            InteractiveTurnOpts {
+                kind: RpcProtocolKind::Acp,
+                cwd: "C:/repo".into(),
+                prompt: "run test".into(),
+                model: String::new(),
+                resume_sid: None,
+                timeout: Duration::from_secs(5),
+            },
             &mut rx,
             |_req_id, _method, tool, _input, _opts| {
                 perm_tools.push(tool);
                 async { ApprovalReply::Allow }
             },
-            Duration::from_secs(5),
+            |_| {},
+            |_| {},
         )
         .await
         .unwrap();
@@ -2286,5 +2473,87 @@ mod tests {
             ..Default::default()
         };
         assert!(build_work_command(&cli, &bad_sid_req, &[]).is_none());
+    }
+
+    #[tokio::test]
+    async fn acp_interactive_turn_completes_on_session_prompt_response_without_turn_completed() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let (client_in, mut server_out) = tokio::io::duplex(4096);
+        let (server_in, client_out) = tokio::io::duplex(4096);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let rpc = AgentRpcClient::from_streams(RpcProtocolKind::Acp, client_out, client_in, tx);
+
+        let peer = tokio::spawn(async move {
+            let mut reader = BufReader::new(server_in);
+            let mut line = String::new();
+
+            reader.read_line(&mut line).await.unwrap();
+            let init_req: Value = serde_json::from_str(line.trim()).unwrap();
+            server_out
+                .write_all(format!("{}\n", json!({ "jsonrpc": "2.0", "id": init_req["id"], "result": {} })).as_bytes())
+                .await
+                .unwrap();
+
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let sess_req: Value = serde_json::from_str(line.trim()).unwrap();
+            server_out
+                .write_all(format!("{}\n", json!({ "jsonrpc": "2.0", "id": sess_req["id"], "result": { "sessionId": "acp-resp-1" } })).as_bytes())
+                .await
+                .unwrap();
+
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let prompt_req: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(prompt_req["method"], "session/prompt");
+
+            let step = json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": { "update": { "sessionUpdate": "tool_call", "toolCallId": "tc1", "kind": "execute", "title": "Bash", "rawInput": { "command": "cargo test" } } }
+            });
+            let chunk = json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": { "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Done via response" } } }
+            });
+            let done_resp = json!({
+                "jsonrpc": "2.0",
+                "id": prompt_req["id"],
+                "result": { "stopReason": "end_turn" }
+            });
+            server_out
+                .write_all(format!("{step}\n{chunk}\n{done_resp}\n").as_bytes())
+                .await
+                .unwrap();
+            server_out.flush().await.unwrap();
+            // Keep stream open so Closed does not artificially unblock wait.
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        });
+
+        let mut got_sid = None;
+        let mut got_steps = Vec::new();
+        let text = run_interactive_rpc_turn(
+            &rpc,
+            InteractiveTurnOpts {
+                kind: RpcProtocolKind::Acp,
+                cwd: "C:/repo".into(),
+                prompt: "run check".into(),
+                model: String::new(),
+                resume_sid: None,
+                timeout: Duration::from_secs(2),
+            },
+            &mut rx,
+            |_req_id, _method, _tool, _input, _opts| async { ApprovalReply::Allow },
+            |sid| got_sid = Some(sid),
+            |step| got_steps.push(step),
+        )
+        .await
+        .expect("ACP turn must complete on session/prompt response");
+        assert_eq!(text, "Done via response");
+        assert_eq!(got_sid.as_deref(), Some("acp-resp-1"));
+        assert!(!got_steps.is_empty(), "on_step must receive RPC tool steps");
+        peer.abort();
     }
 }

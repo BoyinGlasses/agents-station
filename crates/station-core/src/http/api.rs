@@ -1527,6 +1527,141 @@ pub(crate) fn spawn_task_with_card(
     )
 }
 
+pub(crate) fn make_rpc_permission_handler(
+    state: &Arc<AppState>,
+    dir_name: String,
+    work_agent: String,
+) -> crate::state::tasks::RpcPermissionHandler {
+    let state_perm = Arc::clone(state);
+    Arc::new(move |task_id, method, tool, input, _options| {
+        let st = Arc::clone(&state_perm);
+        let proj_name = dir_name.clone();
+        let ag_name = work_agent.clone();
+        Box::pin(async move {
+            let ts = now_ms();
+            let is_ask = method == "item/tool/requestUserInput";
+            let summary = crate::state::sessions::classify_tool(&tool, &input);
+            let raw_detail = if is_ask {
+                input
+                    .pointer("/questions/0/question")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Question")
+                    .to_owned()
+            } else {
+                input
+                    .get("command")
+                    .or_else(|| input.get("file_path"))
+                    .or_else(|| input.get("url"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| input.to_string())
+            };
+            let danger = if is_ask {
+                None
+            } else {
+                crate::shared::danger::danger_key(
+                    Some("perm"),
+                    Some(&summary.kind),
+                    Some(&raw_detail),
+                )
+                .map(str::to_owned)
+            };
+            let detail: String = crate::redact::redact(&raw_detail).chars().take(400).collect();
+            let (kind, tool_type, label) = if is_ask {
+                ("ask".to_owned(), "ask".to_owned(), "Question".to_owned())
+            } else {
+                ("perm".to_owned(), summary.kind, summary.label.clone())
+            };
+            let hold = crate::http::hooks::compute_hold_plan(
+                &st,
+                &HeaderMap::new(),
+                crate::http::hooks::DEFAULT_HOLD_SECS * 1000,
+            );
+            let hold_ms = if hold.ms > 0 {
+                hold.ms
+            } else {
+                crate::http::hooks::DEFAULT_HOLD_SECS * 1000
+            };
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let perm_id = {
+                let mut office = st.office.lock().unwrap_or_else(|e| e.into_inner());
+                let id = format!("p_{}_{}", ts, office.next_seq());
+                office.register_hold_full(
+                    crate::state::sessions::PendingPerm {
+                        id: id.clone(),
+                        sess: format!("{ag_name}:{task_id}"),
+                        name: proj_name.clone(),
+                        kind,
+                        tool_type,
+                        label: label.clone(),
+                        detail: detail.clone(),
+                        danger,
+                        created_at: ts,
+                    },
+                    tx,
+                    Some(input),
+                    None,
+                );
+                id
+            };
+            if hold.by == Some("phone") {
+                crate::http::hooks::spawn_phone_push(
+                    &st,
+                    format!("{proj_name} wants {label}"),
+                    detail,
+                    format!("perm-{perm_id}"),
+                );
+            }
+            match tokio::time::timeout(std::time::Duration::from_millis(hold_ms), rx).await {
+                Ok(Ok(val)) => {
+                    if is_ask {
+                        let denied = val
+                            .pointer("/hookSpecificOutput/permissionDecision")
+                            .and_then(Value::as_str)
+                            == Some("deny")
+                            || val
+                                .pointer("/hookSpecificOutput/decision/behavior")
+                                .and_then(Value::as_str)
+                                == Some("deny");
+                        if denied {
+                            crate::store::agent_rpc::ApprovalReply::Answers(json!({}))
+                        } else {
+                            let answers = val
+                                .pointer("/hookSpecificOutput/updatedInput/answers")
+                                .cloned()
+                                .unwrap_or_else(|| json!({}));
+                            crate::store::agent_rpc::ApprovalReply::Answers(answers)
+                        }
+                    } else {
+                        let allowed = val
+                            .pointer("/hookSpecificOutput/permissionDecision")
+                            .and_then(Value::as_str)
+                            == Some("allow")
+                            || val
+                                .pointer("/hookSpecificOutput/decision/behavior")
+                                .and_then(Value::as_str)
+                                == Some("allow");
+                        if allowed {
+                            crate::store::agent_rpc::ApprovalReply::Allow
+                        } else {
+                            crate::store::agent_rpc::ApprovalReply::Deny
+                        }
+                    }
+                }
+                _ => {
+                    let mut office = st.office.lock().unwrap_or_else(|e| e.into_inner());
+                    office.cancel_hold(&perm_id);
+                    if is_ask {
+                        crate::store::agent_rpc::ApprovalReply::Answers(json!({}))
+                    } else {
+                        crate::store::agent_rpc::ApprovalReply::Deny
+                    }
+                }
+            }
+        })
+    })
+}
+
 pub(crate) fn spawn_work_with_card(
     state: &Arc<AppState>,
     req: crate::state::tasks::WorkRequest,
@@ -1715,96 +1850,7 @@ pub(crate) fn spawn_work_with_card(
             }
         });
 
-    let state_perm = Arc::clone(state);
-    let dir_name_perm = dir_name.clone();
-    let agent_perm = work_agent.clone();
-    let on_permission: crate::state::tasks::RpcPermissionHandler =
-        Arc::new(move |task_id, _method, tool, input, _options| {
-            let st = Arc::clone(&state_perm);
-            let proj_name = dir_name_perm.clone();
-            let ag_name = agent_perm.clone();
-            Box::pin(async move {
-                let ts = now_ms();
-                let summary = crate::state::sessions::classify_tool(&tool, &input);
-                let raw_detail = input
-                    .get("command")
-                    .or_else(|| input.get("file_path"))
-                    .or_else(|| input.get("url"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| input.to_string());
-                let danger = crate::shared::danger::danger_key(
-                    Some("perm"),
-                    Some(&summary.kind),
-                    Some(&raw_detail),
-                )
-                .map(str::to_owned);
-                let detail: String = crate::redact::redact(&raw_detail).chars().take(400).collect();
-                let hold = crate::http::hooks::compute_hold_plan(
-                    &st,
-                    &HeaderMap::new(),
-                    crate::http::hooks::DEFAULT_HOLD_SECS * 1000,
-                );
-                let hold_ms = if hold.ms > 0 {
-                    hold.ms
-                } else {
-                    crate::http::hooks::DEFAULT_HOLD_SECS * 1000
-                };
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                let perm_id = {
-                    let mut office = st.office.lock().unwrap_or_else(|e| e.into_inner());
-                    let id = format!("p_{}_{}", ts, office.next_seq());
-                    office.register_hold_full(
-                        crate::state::sessions::PendingPerm {
-                            id: id.clone(),
-                            sess: format!("{ag_name}:{task_id}"),
-                            name: proj_name.clone(),
-                            kind: "perm".to_owned(),
-                            tool_type: summary.kind,
-                            label: summary.label.clone(),
-                            detail: detail.clone(),
-                            danger,
-                            created_at: ts,
-                        },
-                        tx,
-                        Some(input),
-                        None,
-                    );
-                    id
-                };
-                if hold.by == Some("phone") {
-                    crate::http::hooks::spawn_phone_push(
-                        &st,
-                        format!("{proj_name} wants {}", summary.label),
-                        detail,
-                        format!("perm-{perm_id}"),
-                    );
-                }
-                match tokio::time::timeout(std::time::Duration::from_millis(hold_ms), rx).await
-                {
-                    Ok(Ok(val)) => {
-                        let allowed = val
-                            .pointer("/hookSpecificOutput/permissionDecision")
-                            .and_then(Value::as_str)
-                            == Some("allow")
-                            || val
-                                .pointer("/hookSpecificOutput/decision/behavior")
-                                .and_then(Value::as_str)
-                                == Some("allow");
-                        if allowed {
-                            crate::store::agent_rpc::ApprovalReply::Allow
-                        } else {
-                            crate::store::agent_rpc::ApprovalReply::Deny
-                        }
-                    }
-                    _ => {
-                        let mut office = st.office.lock().unwrap_or_else(|e| e.into_inner());
-                        office.cancel_hold(&perm_id);
-                        crate::store::agent_rpc::ApprovalReply::Deny
-                    }
-                }
-            })
-        });
+    let on_permission = make_rpc_permission_handler(state, dir_name.clone(), work_agent.clone());
 
     let res = crate::state::tasks::TaskManager::dispatch_work_with_permissions(
         Arc::clone(&state.tasks),
@@ -7129,6 +7175,74 @@ mod tests {
         assert_eq!(
             app.oneshot(ok_req).await.unwrap().status(),
             StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn codex_request_user_input_maps_to_ask_perm_and_returns_answers() {
+        use serde_json::json;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let app = build_router(state.clone());
+        let handler = super::make_rpc_permission_handler(&state, "repo".into(), "codex".into());
+
+        let input = json!({
+            "questions": [{
+                "question": "Which env?",
+                "options": [{ "label": "prod" }, { "label": "staging" }]
+            }]
+        });
+        let handle = tokio::spawn(handler(
+            "t_ask".into(),
+            "item/tool/requestUserInput".into(),
+            "ask".into(),
+            input,
+            Vec::new(),
+        ));
+
+        let perm = loop {
+            let found = state
+                .office
+                .lock()
+                .unwrap()
+                .pending_perms
+                .values()
+                .next()
+                .cloned();
+            if let Some(p) = found {
+                break p;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        assert_eq!(perm.kind, "ask");
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/perm")
+                    .header("host", "127.0.0.1:4310")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "id": perm.id,
+                            "choice": "answer",
+                            "answers": { "Which env?": "prod" }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let reply = handle.await.unwrap();
+        assert_eq!(
+            reply,
+            crate::store::agent_rpc::ApprovalReply::Answers(json!({ "Which env?": "prod" }))
         );
     }
 }
