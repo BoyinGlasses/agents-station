@@ -66,13 +66,14 @@ pub fn resolve_agent_cli(agent: &str) -> Option<ResolvedCli> {
     if let Some(k) = env_key
         && let Ok(v) = std::env::var(k)
     {
-        let p = PathBuf::from(v);
-        if p.is_file() {
-            return Some(ResolvedCli {
-                file: p,
-                args: Vec::new(),
-                protocol: (agent == "antigravity").then(|| "acp".to_owned()),
-            });
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            let mut resolved = crate::store::cli_command::resolve_cli_command(&p, 0)?;
+            if agent == "antigravity" {
+                resolved.protocol = Some("acp".to_owned());
+            }
+            return Some(resolved);
         }
     }
     if agent == "claude" {
@@ -81,7 +82,7 @@ pub fn resolve_agent_cli(agent: &str) -> Option<ResolvedCli> {
     let names: &[&str] = match agent {
         "codex" => &["codex.exe", "codex.cmd", "codex"],
         "opencode" => &["opencode.exe", "opencode.cmd", "opencode"],
-        "antigravity" => &["agy.exe", "agy"],
+        "antigravity" => &["agy.exe", "agy.cmd", "agy"],
         "zcode" => &["zcode.exe", "zcode"],
         _ => return None,
     };
@@ -3013,5 +3014,44 @@ mod tests {
         assert_eq!(normalize_task_sid("codex", "019c-abc"), "codex:019c-abc");
         assert_eq!(normalize_task_sid("codex", "codex:019c-abc"), "codex:019c-abc");
         assert_eq!(normalize_task_sid("claude", "uuid-1"), "uuid-1");
+    }
+
+    #[test]
+    fn resolve_agent_cli_resolves_env_cmd_shim_and_rejects_raw_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let node_bin = dir.path().join("node.exe");
+        #[cfg(not(windows))]
+        let node_bin = dir.path().join("node");
+        std::fs::write(&node_bin, b"MZ").unwrap();
+
+        let js = dir.path().join("codex.js");
+        std::fs::write(&js, b"console.log('hi');").unwrap();
+        let shim = dir.path().join("codex.cmd");
+        std::fs::write(&shim, "\"%_prog%\" \"%dp0%\\codex.js\" %*\r\n").unwrap();
+
+        // SAFETY: tests run with `--test-threads=1` and restore env before exit.
+        unsafe { std::env::set_var("OFFICE_CODEX_BIN", &shim) };
+        let resolved = resolve_agent_cli("codex").expect("shim override must resolve");
+        assert_eq!(resolved.file, node_bin);
+        assert_eq!(resolved.args, vec![js.to_string_lossy().into_owned()]);
+        assert_eq!(resolved.protocol, None);
+
+        let raw = dir.path().join("raw.cmd");
+        std::fs::write(&raw, "@echo off\r\necho nope\r\n").unwrap();
+        unsafe { std::env::set_var("OFFICE_CODEX_BIN", &raw) };
+        assert!(resolve_agent_cli("codex").is_none(), "raw batch must not resolve");
+        unsafe { std::env::remove_var("OFFICE_CODEX_BIN") };
+
+        let agy_js = dir.path().join("agy.js");
+        std::fs::write(&agy_js, b"console.log('acp');").unwrap();
+        let agy_shim = dir.path().join("agy.cmd");
+        std::fs::write(&agy_shim, "\"%_prog%\" \"%dp0%\\agy.js\" %*\r\n").unwrap();
+        unsafe { std::env::set_var("OFFICE_ANTIGRAVITY_BIN", &agy_shim) };
+        let agy = resolve_agent_cli("antigravity").expect("agy shim override must resolve");
+        assert_eq!(agy.file, node_bin);
+        assert_eq!(agy.args, vec![agy_js.to_string_lossy().into_owned()]);
+        assert_eq!(agy.protocol.as_deref(), Some("acp"));
+        unsafe { std::env::remove_var("OFFICE_ANTIGRAVITY_BIN") };
     }
 }

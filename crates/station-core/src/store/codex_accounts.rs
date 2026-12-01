@@ -613,7 +613,7 @@ impl CodexAccounts {
         if let Some(prev) = self.active_login.take() {
             prev.lock().unwrap_or_else(|e| e.into_inner()).teardown();
         }
-        let Some(bin) = find_cli_on_path("OFFICE_CODEX_BIN", &["codex.exe", "codex.cmd", "codex"])
+        let Some(cli) = find_cli_on_path("OFFICE_CODEX_BIN", &["codex.exe", "codex.cmd", "codex"])
         else {
             return json!({
                 "ok": false,
@@ -626,8 +626,9 @@ impl CodexAccounts {
         if std::fs::create_dir_all(&tmp_dir).is_err() {
             return json!({ "ok": false, "state": "failed", "code": "mkdirFailed" });
         }
-        let mut cmd = Command::new(&bin);
-        cmd.args(["app-server", "-c", r#"cli_auth_credentials_store="file""#])
+        let mut cmd = Command::new(&cli.file);
+        cmd.args(&cli.args)
+            .args(["app-server", "-c", r#"cli_auth_credentials_store="file""#])
             .env("CODEX_HOME", &tmp_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1000,16 +1001,32 @@ mod tests {
 
         #[cfg(windows)]
         let fake_codex = {
-            let p = dir.path().join("fake-codex.cmd");
+            let js = dir.path().join("fake-codex.js");
             std::fs::write(
-                &p,
-                "@echo off\r\n\
-echo {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\r\n\
-set /p RPC_IN=\r\n\
-echo {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"authUrl\":\"https://auth.openai.com/codex-test\",\"loginId\":\"lid-1\"}}\r\n\
-set /p WAIT_FOREVER=\r\n",
+                &js,
+                "const rl = require('readline');\n\
+const i = rl.createInterface({ input: process.stdin });\n\
+i.on('line', (line) => {\n\
+  let msg;\n\
+  try { msg = JSON.parse(line); } catch { return; }\n\
+  if (msg.id === 1) {\n\
+    process.stdout.write('{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\\n');\n\
+  } else if (msg.id === 2) {\n\
+    process.stdout.write('{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"authUrl\":\"https://auth.openai.com/codex-test\",\"loginId\":\"lid-1\"}}\\n');\n\
+  }\n\
+});\n",
             )
             .unwrap();
+            let p = dir.path().join("fake-codex.cmd");
+            std::fs::write(&p, "\"%_prog%\" \"%dp0%\\fake-codex.js\" %*\r\n").unwrap();
+            if crate::store::cli_command::find_in_path(&["node.exe"]).is_none() {
+                std::fs::write(dir.path().join("node.exe"), b"MZ").unwrap();
+                let resolved = crate::store::cli_command::resolve_cli_command(&p, 0)
+                    .expect("codex .cmd shim must resolve to node.exe + .js");
+                assert_eq!(resolved.file, dir.path().join("node.exe"));
+                assert_eq!(resolved.args, vec![js.to_string_lossy().into_owned()]);
+                return;
+            }
             p
         };
         #[cfg(not(windows))]

@@ -13,23 +13,17 @@ const CREDENTIALS_FILE: &str = ".credentials.json";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub(crate) fn find_cli_on_path(env_override: &str, candidates: &[&str]) -> Option<PathBuf> {
+pub(crate) fn find_cli_on_path(
+    env_override: &str,
+    candidates: &[&str],
+) -> Option<crate::store::cli_command::ResolvedCli> {
     if let Ok(explicit) = std::env::var(env_override) {
         let trimmed = explicit.trim();
         if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
+            return crate::store::cli_command::resolve_cli_command(Path::new(trimmed), 0);
         }
     }
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        for name in candidates {
-            let p = dir.join(name);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    None
+    crate::store::cli_command::find_in_path(candidates)
 }
 
 fn extract_visit_url(text: &str) -> Option<String> {
@@ -667,7 +661,7 @@ impl ClaudeAccounts {
             prev.lock().unwrap_or_else(|e| e.into_inner()).kill_child();
         }
 
-        let Some(bin) = find_cli_on_path("OFFICE_CLAUDE_BIN", &["claude.exe", "claude.cmd", "claude"])
+        let Some(cli) = find_cli_on_path("OFFICE_CLAUDE_BIN", &["claude.exe", "claude.cmd", "claude"])
         else {
             return json!({
                 "ok": false,
@@ -701,8 +695,9 @@ impl ClaudeAccounts {
             self.persist();
         }
 
-        let mut cmd = Command::new(&bin);
-        cmd.args(["auth", "login", "--claudeai"])
+        let mut cmd = Command::new(&cli.file);
+        cmd.args(&cli.args)
+            .args(["auth", "login", "--claudeai"])
             .env("CLAUDE_CONFIG_DIR", &dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -862,15 +857,16 @@ impl ClaudeAccounts {
             }
             s
         };
-        let Some(bin) = find_cli_on_path("OFFICE_CLAUDE_BIN", &["claude.exe", "claude.cmd", "claude"])
+        let Some(cli) = find_cli_on_path("OFFICE_CLAUDE_BIN", &["claude.exe", "claude.cmd", "claude"])
         else {
             return json!({ "ok": false, "name": slug, "code": "noCli" });
         };
         let dir = self.dir_for(&slug);
         let cwd = self.data_dir.join("renew");
         let _ = std::fs::create_dir_all(&cwd);
-        let mut cmd = Command::new(&bin);
-        cmd.args([
+        let mut cmd = Command::new(&cli.file);
+        cmd.args(&cli.args)
+            .args([
             "-p",
             "--model",
             "haiku",
@@ -1150,28 +1146,44 @@ mod tests {
         let renew_log = dir.path().join("renew-ran.txt");
         #[cfg(windows)]
         let fake_cli = {
-            let p = dir.path().join("fake-claude.cmd");
+            let js = dir.path().join("fake-claude.js");
+            let code_lit = serde_json::to_string(&code_log.to_string_lossy().into_owned()).unwrap();
+            let renew_lit = serde_json::to_string(&renew_log.to_string_lossy().into_owned()).unwrap();
             std::fs::write(
-                &p,
+                &js,
                 format!(
-                    "@echo off\r\n\
-if \"%1\"==\"auth\" goto do_auth\r\n\
-if \"%1\"==\"-p\" goto do_renew\r\n\
-exit /b 1\r\n\
-:do_auth\r\n\
-echo Please visit: https://claude.ai/oauth/test-authorize?state=xyz\r\n\
-set /p OAUTH_CODE=\r\n\
->\"{}\" echo %OAUTH_CODE%\r\n\
->\"%CLAUDE_CONFIG_DIR%\\.credentials.json\" echo {{\"claudeAiOauth\":{{\"accessToken\":\"tok-oauth-1\"}}}}\r\n\
-exit /b 0\r\n\
-:do_renew\r\n\
->\"{}\" echo renewed\r\n\
-exit /b 0\r\n",
-                    code_log.display(),
-                    renew_log.display()
+                    "const fs = require('fs');\n\
+const path = require('path');\n\
+const rl = require('readline');\n\
+const cmd = process.argv[2];\n\
+if (cmd === 'auth') {{\n\
+  console.log('Please visit: https://claude.ai/oauth/test-authorize?state=xyz');\n\
+  const i = rl.createInterface({{ input: process.stdin }});\n\
+  i.once('line', (line) => {{\n\
+    fs.writeFileSync({code_lit}, line + '\\n');\n\
+    fs.writeFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, '.credentials.json'), JSON.stringify({{ claudeAiOauth: {{ accessToken: 'tok-oauth-1' }} }}));\n\
+    i.close();\n\
+    process.exit(0);\n\
+  }});\n\
+}} else if (cmd === '-p') {{\n\
+  fs.writeFileSync({renew_lit}, 'renewed\\n');\n\
+  process.exit(0);\n\
+}} else {{\n\
+  process.exit(1);\n\
+}}\n"
                 ),
             )
             .unwrap();
+            let p = dir.path().join("fake-claude.cmd");
+            std::fs::write(&p, "\"%_prog%\" \"%dp0%\\fake-claude.js\" %*\r\n").unwrap();
+            if crate::store::cli_command::find_in_path(&["node.exe"]).is_none() {
+                std::fs::write(dir.path().join("node.exe"), b"MZ").unwrap();
+                let resolved = crate::store::cli_command::resolve_cli_command(&p, 0)
+                    .expect("claude .cmd shim must resolve to node.exe + .js");
+                assert_eq!(resolved.file, dir.path().join("node.exe"));
+                assert_eq!(resolved.args, vec![js.to_string_lossy().into_owned()]);
+                return;
+            }
             p
         };
         #[cfg(not(windows))]
