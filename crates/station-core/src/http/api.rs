@@ -1612,6 +1612,8 @@ pub(crate) fn make_rpc_permission_handler(
                 input
                     .get("command")
                     .or_else(|| input.get("file_path"))
+                    .or_else(|| input.get("notebook_path"))
+                    .or_else(|| input.get("path"))
                     .or_else(|| input.get("url"))
                     .and_then(Value::as_str)
                     .map(str::to_owned)
@@ -7473,6 +7475,103 @@ mod tests {
             reply,
             crate::store::agent_rpc::ApprovalReply::Answers(json!({ "Which env?": "prod" }))
         );
+    }
+
+    #[tokio::test]
+    async fn rpc_lowercase_bash_and_edit_path_marked_dangerous_and_blocked_remotely() {
+        use crate::auth::COOKIE_NAME;
+        use axum::extract::ConnectInfo;
+        use serde_json::{Value, json};
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        state
+            .prefs
+            .lock()
+            .unwrap()
+            .set("phoneApprove", Some(Value::Bool(true)))
+            .unwrap();
+        let cookie = format!("{COOKIE_NAME}={}", state.auth.sign_cookie(false));
+        let app = build_router(state.clone());
+        let handler = super::make_rpc_permission_handler(&state, "repo".into(), "codex".into());
+
+        let h_edit = tokio::spawn(handler(
+            "t_edit".into(),
+            "item/fileChange/requestApproval".into(),
+            "edit".into(),
+            json!({ "path": "/app/.env" }),
+            Vec::new(),
+        ));
+
+        let perm_edit = loop {
+            let found = state
+                .office
+                .lock()
+                .unwrap()
+                .pending_perms
+                .values()
+                .find(|p| p.sess == "codex:t_edit")
+                .cloned();
+            if let Some(p) = found {
+                break p;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        assert_eq!(perm_edit.tool_type, "edit");
+        assert_eq!(perm_edit.danger.as_deref(), Some("sensitiveFile"));
+
+        let lan_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)), 52002);
+        let mut remote_req = Request::builder()
+            .method("POST")
+            .uri("/api/perm")
+            .header("host", "192.168.1.20:4310")
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "id": perm_edit.id, "choice": "allow" }).to_string()))
+            .unwrap();
+        remote_req.extensions_mut().insert(ConnectInfo(lan_peer));
+        assert_eq!(
+            app.clone().oneshot(remote_req).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let local_deny = Request::builder()
+            .method("POST")
+            .uri("/api/perm")
+            .header("host", "127.0.0.1:4310")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "id": perm_edit.id, "choice": "deny" }).to_string()))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(local_deny).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(h_edit.await.unwrap(), crate::store::agent_rpc::ApprovalReply::Deny);
+
+        let h_bash = tokio::spawn(handler(
+            "t_bash".into(),
+            "item/commandExecution/requestApproval".into(),
+            "bash".into(),
+            json!({ "command": "pwsh -ec SQBFAFgA" }),
+            Vec::new(),
+        ));
+        let perm_bash = loop {
+            let found = state
+                .office
+                .lock()
+                .unwrap()
+                .pending_perms
+                .values()
+                .find(|p| p.sess == "codex:t_bash")
+                .cloned();
+            if let Some(p) = found {
+                break p;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        assert_eq!(perm_bash.tool_type, "bash");
+        assert_eq!(perm_bash.danger.as_deref(), Some("pipeSh"));
+        state.office.lock().unwrap().cancel_hold(&perm_bash.id);
+        let _ = h_bash.await;
     }
 
     #[test]

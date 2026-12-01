@@ -35,7 +35,7 @@ fn patterns() -> &'static DangerPatterns {
                 "pipeSh",
             ),
             (
-                Regex::new(r"(?i)\b(?:pwsh|powershell(?:\.exe)?)\b[^|;&\n]*\s-(?:e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\b").unwrap(),
+                Regex::new(r"(?i)\b(?:pwsh|powershell(?:\.exe)?)\b[^|;&\n]*\s[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\b").unwrap(),
                 "pipeSh",
             ),
             (Regex::new(r"(?i)\bchmod\s+-R\s+777\b|\bmkfs\b|\bdd\s+if=").unwrap(), "system"),
@@ -68,7 +68,15 @@ fn is_sensitive_file(raw: &str) -> bool {
     if norm.contains("/windows/system32/") || norm.contains("/start menu/programs/startup/") {
         return true;
     }
-    let base = norm.rsplit('/').next().unwrap_or(&norm);
+    let raw_base = norm.rsplit('/').next().unwrap_or(&norm);
+    let base = if raw_base.len() >= 2
+        && raw_base.as_bytes()[0].is_ascii_alphabetic()
+        && raw_base.as_bytes()[1] == b':'
+    {
+        &raw_base[2..]
+    } else {
+        raw_base
+    };
     if matches!(
         base,
         "authorized_keys" | ".bashrc" | ".zshrc" | ".bash_profile" | ".profile"
@@ -159,6 +167,9 @@ mod tests {
         );
         assert_eq!(danger_key(None, Some("bash"), Some("pwsh -e ZQBjAGgAbwA=")), Some("pipeSh"));
         assert_eq!(danger_key(None, Some("bash"), Some("pwsh -enc ZQBjAGgAbwA=")), Some("pipeSh"));
+        assert_eq!(danger_key(None, Some("bash"), Some("pwsh -ec ZQBjAGgAbwA=")), Some("pipeSh"));
+        assert_eq!(danger_key(None, Some("bash"), Some("powershell.exe /enc ZQBjAGgAbwA=")), Some("pipeSh"));
+        assert_eq!(danger_key(None, Some("bash"), Some("powershell /EncodedCommand SQBFAFgA")), Some("pipeSh"));
         assert_eq!(
             danger_key(None, Some("bash"), Some("pwsh -ExecutionPolicy Bypass -File build.ps1")),
             None
@@ -185,6 +196,8 @@ mod tests {
             "C:\\Users\\u\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\run.cmd",
             "/app/.env",
             "/app/.env.production",
+            "C:.env",
+            "C:.env.local",
         ] {
             assert_eq!(
                 danger_key(Some("perm"), Some("write"), Some(path)),
@@ -202,6 +215,7 @@ mod tests {
             "/app/.env.example",
             "/app/.env.sample",
             "/app/.env.template",
+            "C:.env.example",
             "src/main.rs",
             "rm -rf /",
         ] {

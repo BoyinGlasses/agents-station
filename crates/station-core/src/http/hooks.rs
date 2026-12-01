@@ -725,6 +725,8 @@ fn raw_perm_detail(tool_input: &Value) -> String {
     tool_input
         .get("command")
         .or_else(|| tool_input.get("file_path"))
+        .or_else(|| tool_input.get("notebook_path"))
+        .or_else(|| tool_input.get("path"))
         .or_else(|| tool_input.get("url"))
         .or_else(|| tool_input.get("pattern"))
         .or_else(|| tool_input.get("query"))

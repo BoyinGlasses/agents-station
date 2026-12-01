@@ -1224,42 +1224,56 @@ impl OfficeState {
 }
 
 pub(crate) fn classify_tool(name: &str, input: &Value) -> ToolSummary {
-    let base_of = |key: &str| {
-        input
-            .get(key)
-            .and_then(Value::as_str)
+    let first_str = |keys: &[&str]| -> Option<String> {
+        keys.iter()
+            .find_map(|k| input.get(*k).and_then(Value::as_str))
+            .map(str::to_owned)
+    };
+    let base_from = |keys: &[&str]| -> String {
+        first_str(keys)
+            .as_deref()
             .and_then(|p| Path::new(p).file_name())
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_owned()
     };
-    match name {
-        "Read" => ToolSummary {
-            kind: "read".into(),
-            label: base_of("file_path"),
-            file: input.get("file_path").and_then(Value::as_str).map(str::to_owned),
-        },
-        "Edit" | "MultiEdit" => ToolSummary {
-            kind: "edit".into(),
-            label: base_of("file_path"),
-            file: input.get("file_path").and_then(Value::as_str).map(str::to_owned),
-        },
-        "Write" => ToolSummary {
-            kind: "write".into(),
-            label: base_of("file_path"),
-            file: input.get("file_path").and_then(Value::as_str).map(str::to_owned),
-        },
-        "Grep" => ToolSummary {
+    let lower = name.to_ascii_lowercase();
+    match lower.as_str() {
+        "read" => {
+            let file = first_str(&["file_path", "path"]);
+            ToolSummary {
+                kind: "read".into(),
+                label: base_from(&["file_path", "path"]),
+                file,
+            }
+        }
+        "edit" | "multiedit" | "notebookedit" => {
+            let file = first_str(&["file_path", "notebook_path", "path"]);
+            ToolSummary {
+                kind: "edit".into(),
+                label: base_from(&["file_path", "notebook_path", "path"]),
+                file,
+            }
+        }
+        "write" => {
+            let file = first_str(&["file_path", "path"]);
+            ToolSummary {
+                kind: "write".into(),
+                label: base_from(&["file_path", "path"]),
+                file,
+            }
+        }
+        "grep" => ToolSummary {
             kind: "grep".into(),
             label: clip(&redact(&one_line(input.get("pattern").and_then(Value::as_str).unwrap_or(""))), 40),
             file: None,
         },
-        "Glob" => ToolSummary {
+        "glob" => ToolSummary {
             kind: "glob".into(),
             label: clip(&one_line(input.get("pattern").and_then(Value::as_str).unwrap_or("")), 40),
             file: None,
         },
-        "Bash" => {
+        "bash" => {
             let desc = input.get("description").and_then(Value::as_str);
             let cmd = input.get("command").and_then(Value::as_str).unwrap_or("");
             let label = match desc {
@@ -1268,24 +1282,24 @@ pub(crate) fn classify_tool(name: &str, input: &Value) -> ToolSummary {
             };
             ToolSummary { kind: "bash".into(), label, file: None }
         }
-        "WebSearch" => ToolSummary {
+        "websearch" => ToolSummary {
             kind: "web".into(),
             label: clip(&redact(&one_line(input.get("query").and_then(Value::as_str).unwrap_or(""))), 48),
             file: None,
         },
-        "WebFetch" => ToolSummary {
+        "webfetch" => ToolSummary {
             kind: "fetch".into(),
             label: clip(&redact(input.get("url").and_then(Value::as_str).unwrap_or("web")), 48),
             file: None,
         },
-        "Agent" | "Task" => ToolSummary {
+        "agent" | "task" => ToolSummary {
             kind: "agent".into(),
             label: input.get("subagent_type").and_then(Value::as_str).unwrap_or("agent").to_owned(),
             file: None,
         },
         n if n.starts_with("mcp__") => ToolSummary {
             kind: "mcp".into(),
-            label: n.to_owned(),
+            label: name.to_owned(),
             file: None,
         },
         _ => ToolSummary {
@@ -1899,5 +1913,23 @@ mod tests {
         assert_eq!(s.kind, "mcp");
         assert_eq!(s.label, "mcp__filesystem__write_file");
         assert_eq!(s.file, None);
+    }
+
+    #[test]
+    fn classify_tool_handles_lowercase_rpc_notebookedit_and_upper_mcp() {
+        let b = classify_tool("bash", &json!({ "command": "rm -rf /tmp/x" }));
+        assert_eq!(b.kind, "bash");
+        let e = classify_tool("edit", &json!({ "path": "/repo/.env" }));
+        assert_eq!(e.kind, "edit");
+        assert_eq!(e.file.as_deref(), Some("/repo/.env"));
+        let w = classify_tool("write", &json!({ "path": ".ssh/authorized_keys" }));
+        assert_eq!(w.kind, "write");
+        assert_eq!(w.file.as_deref(), Some(".ssh/authorized_keys"));
+        let nb = classify_tool("NotebookEdit", &json!({ "notebook_path": ".claude/analysis.ipynb" }));
+        assert_eq!(nb.kind, "edit");
+        assert_eq!(nb.file.as_deref(), Some(".claude/analysis.ipynb"));
+        let mcp = classify_tool("MCP__fs_write", &json!({ "path": "a" }));
+        assert_eq!(mcp.kind, "mcp");
+        assert_eq!(mcp.label, "MCP__fs_write");
     }
 }
