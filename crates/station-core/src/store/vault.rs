@@ -40,10 +40,11 @@ fn is_zero(n: &usize) -> bool {
 
 pub fn is_valid_sid(sid: &str) -> bool {
     !sid.is_empty()
-        && sid.len() <= 80
+        && sid.len() <= 120
+        && !sid.contains("..")
         && sid
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b':')
 }
 
 /// Lowercase, accent-insensitive Vietnamese/Latin folding for search:
@@ -385,7 +386,10 @@ impl VaultStore {
     }
 
     pub fn archive_path(&self, sid: &str) -> Option<PathBuf> {
-        is_valid_sid(sid).then(|| self.archive_dir.join(format!("{sid}.jsonl.gz")))
+        is_valid_sid(sid).then(|| {
+            let safe_stem = sid.replace(':', "_");
+            self.archive_dir.join(format!("{safe_stem}.jsonl.gz"))
+        })
     }
 
     pub fn record_prompt(
@@ -976,5 +980,19 @@ mod tests {
         assert_eq!(hits.len(), 1, "must search assistant replies too");
         assert_eq!(hits[0].snip_by.as_deref(), Some("c"));
         assert!(hits[0].snip.as_deref().unwrap_or("").contains("Charlie velvet"));
+    }
+
+    #[test]
+    fn vault_accepts_prefixed_codex_sid_and_sanitizes_archive_filename() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = VaultStore::load(dir.path());
+        let sid = "codex:019c0a8b-7a10-7b22-a333-112233445566";
+        assert!(is_valid_sid(sid), "vault must accept prefixed sid '{sid}'");
+        let path = vault
+            .archive_path(sid)
+            .expect("archive_path must succeed for valid prefixed sid");
+        let fname = path.file_name().unwrap().to_string_lossy();
+        assert!(!fname.contains(':'), "archive filename must sanitize ':' -> '_': {fname}");
+        assert_eq!(fname, "codex_019c0a8b-7a10-7b22-a333-112233445566.jsonl.gz");
     }
 }

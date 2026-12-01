@@ -33,10 +33,10 @@ pub fn effective_bar_hold_ms() -> u64 {
         .unwrap_or(BAR_HOLD_MS)
 }
 
-/// Parses `X-Office-Wait` header (in seconds) into a capped millisecond hold ceiling.
-/// For hook waits > 10s, subtracts a 5s safety margin (matching `hookLimit` in `server/index.mjs`)
-/// and clamps at `PHONE_HOLD_MS`; for shorter waits (<= 10s), uses the exact millisecond duration.
-pub fn wait_header_ms(wait_header: Option<&str>) -> Option<u64> {
+/// Parses `X-Office-Wait` header (in seconds) into a clamped millisecond ceiling capped at `max_ms`.
+/// For hook waits > 10s, subtracts a 5s safety margin (matching `hookLimit` in `server/index.mjs`);
+/// for shorter waits (<= 10s), uses the exact millisecond duration.
+pub fn wait_header_ms_with_cap(wait_header: Option<&str>, max_ms: u64) -> Option<u64> {
     let raw = wait_header?.trim();
     let secs = raw.parse::<f64>().ok()?;
     if !secs.is_finite() || secs < 0.0 {
@@ -47,7 +47,12 @@ pub fn wait_header_ms(wait_header: Option<&str>) -> Option<u64> {
     } else {
         (secs * 1000.0).round() as u64
     };
-    Some(ms.min(PHONE_HOLD_MS))
+    Some(ms.min(max_ms))
+}
+
+/// Parses `X-Office-Wait` header (in seconds) into a capped millisecond hold ceiling (`PHONE_HOLD_MS`).
+pub fn wait_header_ms(wait_header: Option<&str>) -> Option<u64> {
+    wait_header_ms_with_cap(wait_header, PHONE_HOLD_MS)
 }
 
 #[derive(Debug, Clone, Copy)]

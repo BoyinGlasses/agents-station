@@ -237,6 +237,7 @@ struct HoldEntry {
     sess: String,
     tool_input: Option<Value>,
     permission_suggestions: Option<Value>,
+    expires_at: u64,
 }
 
 fn build_decision_payload(
@@ -556,8 +557,20 @@ impl OfficeState {
         tool_input: Option<Value>,
         permission_suggestions: Option<Value>,
     ) {
+        self.register_hold_with_ttl(perm, tx, tool_input, permission_suggestions, PERM_TTL_MS);
+    }
+
+    pub fn register_hold_with_ttl(
+        &mut self,
+        perm: PendingPerm,
+        tx: oneshot::Sender<Value>,
+        tool_input: Option<Value>,
+        permission_suggestions: Option<Value>,
+        hold_ms: u64,
+    ) {
         let id = perm.id.clone();
         let sess_id = perm.sess.clone();
+        let expires_at = perm.created_at.saturating_add(hold_ms.max(PERM_TTL_MS));
         let deny_meta = if perm.kind == "denied" {
             self.chat.by_id(&id).and_then(|m| m.deny.as_ref())
         } else {
@@ -570,6 +583,7 @@ impl OfficeState {
             sess: sess_id.clone(),
             tool_input,
             permission_suggestions,
+            expires_at,
         };
         self.holds.insert(id.clone(), entry);
         self.pending_perms.insert(id, perm);
@@ -1186,10 +1200,16 @@ impl OfficeState {
         }
 
         let perms_before = self.pending_perms.len();
-        self.pending_perms.retain(|_, p| {
-            now.saturating_sub(p.created_at) < PERM_TTL_MS && !reaped_sids.contains(&p.sess)
+        self.pending_perms.retain(|id, p| {
+            let exp = self
+                .holds
+                .get(id)
+                .map(|h| h.expires_at)
+                .unwrap_or_else(|| p.created_at.saturating_add(PERM_TTL_MS));
+            now < exp && !reaped_sids.contains(&p.sess)
         });
-        self.holds.retain(|id, _| self.pending_perms.contains_key(id));
+        self.holds
+            .retain(|id, h| now < h.expires_at && self.pending_perms.contains_key(id));
         let reaped_perms = perms_before - self.pending_perms.len();
         let reaped_undo_dirs = self.undo.prune_stale_disk();
 
