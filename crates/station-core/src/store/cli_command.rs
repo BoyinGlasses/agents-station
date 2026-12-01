@@ -220,6 +220,9 @@ pub fn find_claude_bin_in(search_dirs: &[PathBuf], appdata: Option<&Path>) -> Op
         .join("bin")
         .join("claude.exe");
     for dir in search_dirs {
+        if !dir.is_absolute() {
+            continue;
+        }
         for candidate in [
             dir.join("claude.exe"),
             dir.join(&npm_rel),
@@ -231,7 +234,7 @@ pub fn find_claude_bin_in(search_dirs: &[PathBuf], appdata: Option<&Path>) -> Op
             }
         }
     }
-    if let Some(ad) = appdata {
+    if let Some(ad) = appdata.filter(|ad| ad.is_absolute()) {
         let npm_dir = ad.join("npm");
         for candidate in [
             npm_dir.join("claude.exe"),
@@ -261,6 +264,29 @@ pub fn find_claude_bin() -> Option<ResolvedCli> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_discovery_ignores_relative_path_and_appdata() {
+        let cwd = std::env::current_dir().unwrap();
+        let dir = tempfile::tempdir_in(&cwd).unwrap();
+        let relative = dir.path().strip_prefix(&cwd).unwrap().to_path_buf();
+        std::fs::write(dir.path().join("claude.exe"), b"MZ").unwrap();
+        std::fs::create_dir(dir.path().join("npm")).unwrap();
+        std::fs::write(dir.path().join("npm/claude.exe"), b"MZ").unwrap();
+
+        assert!(find_claude_bin_in(&[relative.clone()], None).is_none());
+        assert!(find_claude_bin_in(&[], Some(&relative)).is_none());
+        assert_eq!(
+            find_claude_bin_in(&[dir.path().to_path_buf()], None)
+                .unwrap()
+                .file,
+            dir.path().join("claude.exe")
+        );
+        assert_eq!(
+            find_claude_bin_in(&[], Some(dir.path())).unwrap().file,
+            dir.path().join("npm/claude.exe")
+        );
+    }
 
     #[test]
     fn finds_windows_npm_claude_exe() {
