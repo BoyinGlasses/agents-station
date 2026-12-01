@@ -348,6 +348,10 @@ struct RemoteSnapshot {
     sessions: Vec<SessionCard>,
     pending_perms: Vec<PendingPermCard>,
     feed: Vec<FeedEntry>,
+    kpi_tasks: u64,
+    kpi_edits: u64,
+    kpi_cmds: u64,
+    kpi_reads: u64,
     harnesses: Vec<HarnessDockItem>,
     pairing_pin: Option<String>,
     sys: Option<SysSnapshot>,
@@ -1074,7 +1078,31 @@ enum PendingWorldOp {
     SwapBackdrop(station_3d::BackdropKind),
 }
 
-fn unload_world_if_possible(commands: &mut Commands, wp: &mut WorldActionParams<'_, '_>) {
+fn purge_portraits_and_textures(
+    commands: &mut Commands,
+    ps: Option<&mut station_3d::PortraitStudio>,
+    imgs: &mut Assets<Image>,
+    ut: Option<&mut bevy_egui::EguiUserTextures>,
+    ui: &mut UiState,
+) {
+    if let Some(ps) = ps {
+        let removed = ps.purge(commands, imgs);
+        if let Some(ut) = ut {
+            for h in &removed {
+                ut.remove_image(h);
+            }
+        }
+        ui.portraits.headshots.clear();
+        ui.portraits.pixar_card = None;
+        ui.portraits.toy_card = None;
+    }
+}
+
+fn unload_world_if_possible(
+    commands: &mut Commands,
+    wp: &mut WorldActionParams<'_, '_>,
+    ui: &mut UiState,
+) {
     if let (Some(meshes), Some(mats), Some(imgs)) = (
         wp.meshes.as_deref_mut(),
         wp.materials.as_deref_mut(),
@@ -1091,9 +1119,13 @@ fn unload_world_if_possible(commands: &mut Commands, wp: &mut WorldActionParams<
             mats,
             imgs,
         );
-        if let Some(ps) = wp.portrait_studio.as_deref_mut() {
-            ps.purge(commands, imgs);
-        }
+        purge_portraits_and_textures(
+            commands,
+            wp.portrait_studio.as_deref_mut(),
+            imgs,
+            wp.user_textures.as_deref_mut(),
+            ui,
+        );
     } else {
         for ent in &wp.world_q {
             commands.entity(ent).try_despawn();
@@ -1105,7 +1137,7 @@ fn rebuild_3d_office_world(
     commands: &mut Commands,
     wp: &mut WorldActionParams<'_, '_>,
     assets_dir: &std::path::Path,
-    ui: &UiState,
+    ui: &mut UiState,
     life: Option<&station_3d::life::OfficeLifeState>,
     eff_quality: station_3d::EffectiveQuality,
     has_world: bool,
@@ -1132,9 +1164,13 @@ fn rebuild_3d_office_world(
                 mats,
                 imgs,
             );
-            if let Some(ps) = wp.portrait_studio.as_deref_mut() {
-                ps.purge(commands, imgs);
-            }
+            purge_portraits_and_textures(
+                commands,
+                wp.portrait_studio.as_deref_mut(),
+                imgs,
+                wp.user_textures.as_deref_mut(),
+                ui,
+            );
         }
         let fonts = shared_fonts.get_or_init();
         let fallback_life = station_3d::life::OfficeLifeState::default();
@@ -1319,12 +1355,12 @@ fn process_ui_actions(
         PendingWorldOp::None => {}
         PendingWorldOp::UnloadForTray => {
             if has_world {
-                unload_world_if_possible(&mut commands, &mut world_params);
+                unload_world_if_possible(&mut commands, &mut world_params, &mut ui);
             }
         }
         PendingWorldOp::UnloadToLite => {
             if has_world {
-                unload_world_if_possible(&mut commands, &mut world_params);
+                unload_world_if_possible(&mut commands, &mut world_params, &mut ui);
             }
             if !has_lite_cam {
                 station_3d::camera::spawn_lite_2d_camera(&mut commands);
@@ -1344,7 +1380,7 @@ fn process_ui_actions(
                         &mut commands,
                         &mut world_params,
                         &bridge.assets_dir,
-                        &ui,
+                        &mut ui,
                         aux.life.as_deref(),
                         eff_q,
                         false,
@@ -1368,7 +1404,7 @@ fn process_ui_actions(
                     &mut commands,
                     &mut world_params,
                     &bridge.assets_dir,
-                    &ui,
+                    &mut ui,
                     aux.life.as_deref(),
                     eff_q,
                     has_world,

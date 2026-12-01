@@ -762,7 +762,9 @@ pub(super) fn sync_live_state_to_ui(
     while let Ok(res) = bridge.async_rx.try_recv() {
         match res {
             BridgeAsyncResult::SessionLog { session_id, items } => {
-                ui.session_logs.insert(session_id, items);
+                if ui.sessions.iter().any(|s| s.id == session_id) {
+                    ui.session_logs.insert(session_id, items);
+                }
             }
             BridgeAsyncResult::SessionUndo(view) => {
                 ui.session_undo = Some(view);
@@ -1405,6 +1407,10 @@ pub(super) fn sync_portraits_to_ui_system(
         }
     }
 
+    let live_ids: HashSet<String> = ui.sessions.iter().map(|s| s.id.clone()).collect();
+    ui.session_logs.retain(|sid, _| live_ids.contains(sid));
+    ui.portraits.headshots.retain(|sid, _| live_ids.contains(sid));
+
     let (Some(ut), Some(ps), Some(imgs)) = (
         user_textures.as_deref_mut(),
         studio.as_deref_mut(),
@@ -1416,8 +1422,16 @@ pub(super) fn sync_portraits_to_ui_system(
         return;
     }
 
-    ps.queue_duo_cards(imgs);
     let look = ui.chibi_look;
+    let live_keys: HashSet<String> = live_ids
+        .iter()
+        .map(|id| station_3d::portrait_headshot_key(look, id))
+        .collect();
+    for h in ps.prune_headshots(imgs, &live_keys) {
+        ut.remove_image(&h);
+    }
+
+    ps.queue_duo_cards(imgs);
     let sess_meta: Vec<(String, String, String)> = ui
         .sessions
         .iter()

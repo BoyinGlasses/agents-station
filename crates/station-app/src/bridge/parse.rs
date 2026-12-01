@@ -61,7 +61,11 @@ pub(super) fn parse_sessions_from_json(val: &Value) -> Vec<SessionCard> {
             let cost_usd = s.get("cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
             let in_tok = s.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
             let out_tok = s.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
-            let tool_calls = s.get("tool_calls").and_then(Value::as_u64).unwrap_or(0);
+            let tool_calls = s
+                .get("tool_calls")
+                .or_else(|| s.get("toolCalls"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             let tokens = if in_tok + out_tok > 0 {
                 in_tok + out_tok
             } else {
@@ -172,6 +176,11 @@ pub(super) fn parse_sessions_from_json(val: &Value) -> Vec<SessionCard> {
                     }
                 }
             }
+            let pinned = val
+                .get("pins")
+                .and_then(|p| p.get(&id))
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty());
             Some(SessionCard {
                 id,
                 agent,
@@ -194,7 +203,7 @@ pub(super) fn parse_sessions_from_json(val: &Value) -> Vec<SessionCard> {
                 ram_mb,
                 activity_bars,
                 whereabouts,
-                pinned: false,
+                pinned,
                 age_label: String::new(),
                 ctx_pct,
                 subagents,
@@ -851,6 +860,39 @@ pub(super) fn apply_snapshot_to_remote(snap_lock: &Arc<Mutex<RemoteSnapshot>>, v
     let session_todo_lists = parse_session_todo_lists_from_json(val);
     let pending_perms = parse_perms_from_json(val);
     let feed = parse_feed_from_json(val);
+    let (kpi_tasks, kpi_edits) = val
+        .get("sessions")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter().fold((0_u64, 0_u64), |(tasks, edits), s| {
+                let tc = s
+                    .get("tool_calls")
+                    .or_else(|| s.get("toolCalls"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ed = s.get("edits").and_then(Value::as_u64).unwrap_or(0);
+                (tasks.saturating_add(tc), edits.saturating_add(ed))
+            })
+        })
+        .unwrap_or((0, 0));
+    let (kpi_cmds, kpi_reads) = val
+        .get("feed")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter().fold((0_u64, 0_u64), |(cmds, reads), f| {
+                let kind = f
+                    .get("type")
+                    .or_else(|| f.get("kind"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match normalize_feed_kind(kind) {
+                    "cmd" => (cmds + 1, reads),
+                    "read" => (cmds, reads + 1),
+                    _ => (cmds, reads),
+                }
+            })
+        })
+        .unwrap_or((0, 0));
     let pin = val
         .get("pin")
         .and_then(Value::as_str)
@@ -869,6 +911,10 @@ pub(super) fn apply_snapshot_to_remote(snap_lock: &Arc<Mutex<RemoteSnapshot>>, v
     snap.session_todo_lists = session_todo_lists;
     snap.pending_perms = pending_perms;
     snap.feed = feed;
+    snap.kpi_tasks = kpi_tasks;
+    snap.kpi_edits = kpi_edits;
+    snap.kpi_cmds = kpi_cmds;
+    snap.kpi_reads = kpi_reads;
     if let Some(p) = pin {
         snap.pairing_pin = Some(p);
     }

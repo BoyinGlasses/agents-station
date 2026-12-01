@@ -2778,3 +2778,221 @@ fn in_process_start_task_sheet_rejects_unc_path() {
         "UNC StartTaskSheet must surface an error toast"
     );
 }
+
+#[test]
+fn attached_http_snapshot_populates_kpis_and_session_pinned() {
+    let snap_lock = Arc::new(Mutex::new(RemoteSnapshot::default()));
+    let mut feed = Vec::new();
+    for i in 0..12 {
+        feed.push(json!({ "ts": 1000 + i, "sess": "s1", "name": "claude", "type": "bash", "label": "cargo test" }));
+    }
+    for i in 0..10 {
+        feed.push(json!({ "ts": 2000 + i, "sess": "s2", "name": "codex", "type": "read", "label": "main.rs" }));
+    }
+    for i in 0..13 {
+        feed.push(json!({ "ts": 3000 + i, "sess": "s1", "name": "claude", "type": "edit", "label": "lib.rs" }));
+    }
+    let val = json!({
+        "sessions": [
+            { "id": "s1", "agent": "claude", "name": "app", "status": "work", "tool_calls": 5, "edits": 2 },
+            { "id": "s2", "agent": "codex", "name": "core", "status": "rest", "toolCalls": 3, "edits": 4 }
+        ],
+        "pins": { "s1": ["keep clean"], "s2": [] },
+        "feed": feed
+    });
+
+    apply_snapshot_to_remote(&snap_lock, &val);
+    let snap = snap_lock.lock().unwrap().clone();
+    let mut ui = UiState::default();
+    apply_remote_snapshot_to_ui(&snap, &mut ui);
+
+    assert_eq!(ui.kpi_tasks, 8);
+    assert_eq!(ui.kpi_edits, 6);
+    assert_eq!(ui.kpi_cmds, 12);
+    assert_eq!(ui.kpi_reads, 10);
+    assert!(ui.sessions.iter().find(|s| s.id == "s1").unwrap().pinned);
+    assert!(!ui.sessions.iter().find(|s| s.id == "s2").unwrap().pinned);
+}
+
+#[test]
+fn attached_http_ci_dismiss_posts_dismiss_op_to_api_ci() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let (action_tx, mut action_rx) = mpsc::channel(REMOTE_ACTION_QUEUE_CAP);
+    let (query_tx, _query_rx) = mpsc::channel(REMOTE_ACTION_QUEUE_CAP);
+    let (shutdown, _) = watch::channel(false);
+    let (toast_tx, toast_rx) = mpsc::channel(TOAST_QUEUE_CAP);
+    let (async_tx, async_rx) = mpsc::channel(TOAST_QUEUE_CAP);
+    let bridge = LiveServerBridge {
+        backend: BridgeBackend::AttachedHttp {
+            snapshot: Arc::new(Mutex::new(RemoteSnapshot::default())),
+            action_tx,
+            query_tx,
+            _shutdown: shutdown,
+        },
+        data_dir: dir.path().to_path_buf(),
+        assets_dir: assets_dir.clone(),
+        port: 4310,
+        sync_timer: Timer::from_seconds(1.0, TimerMode::Repeating),
+        sys_sync_timer: Timer::from_seconds(4.0, TimerMode::Repeating),
+        sys_refresh_due: false,
+        banner_pushed: true,
+        seen_perm_ids: HashSet::new(),
+        dismissed_ci_ids: HashSet::new(),
+        last_window_focused: None,
+        feed_watermark_seeded: false,
+        last_seen_feed_id: 0,
+        last_remote_feed_sig: None,
+        last_session_statuses: HashMap::new(),
+        weather_fetch_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        toast_tx,
+        toast_rx,
+        async_tx,
+        async_rx,
+    };
+
+    let mut ui = UiState::default();
+    ui.push_action(UiAction::CiDismiss {
+        id: "ci-42".to_owned(),
+    });
+
+    let mut app = App::new();
+    app.insert_resource(Time::<()>::default())
+        .insert_resource(ClearColor::default())
+        .insert_resource(I18nStore::load_from_assets(&assets_dir, "en"))
+        .insert_resource(ui)
+        .insert_resource(bridge)
+        .add_event::<AppExit>()
+        .add_systems(Update, process_ui_actions);
+    app.update();
+
+    assert!(
+        app.world()
+            .resource::<LiveServerBridge>()
+            .dismissed_ci_ids
+            .contains("ci-42")
+    );
+    let cmd = action_rx
+        .try_recv()
+        .expect("AttachedHttp CiDismiss must send /api/ci dismiss command");
+    assert_eq!(cmd.path, "/api/ci");
+    assert_eq!(cmd.body, json!({ "id": "ci-42", "op": "dismiss" }));
+    assert_eq!(cmd.refresh, RefreshKind::Chat);
+}
+
+#[test]
+fn sync_portraits_and_world_unload_prune_user_textures_and_session_logs() {
+    let mut app = App::new();
+    let mut imgs = Assets::<Image>::default();
+    let mut studio = station_3d::PortraitStudio::default();
+    let mut user_textures = bevy_egui::EguiUserTextures::default();
+
+    let mut cfg1 = station_3d::chibi::ChibiConfig::for_agent("claude", "App", 0);
+    cfg1.look = station_3d::ChibiLook::Pixar;
+    let mut cfg2 = station_3d::chibi::ChibiConfig::for_agent("codex", "Core", 1);
+    cfg2.look = station_3d::ChibiLook::Pixar;
+    let h1 = studio.queue_headshot(
+        &mut imgs,
+        station_3d::portrait_headshot_key(station_3d::ChibiLook::Pixar, "s1"),
+        cfg1,
+        0,
+    );
+    let h2 = studio.queue_headshot(
+        &mut imgs,
+        station_3d::portrait_headshot_key(station_3d::ChibiLook::Pixar, "s2"),
+        cfg2,
+        1,
+    );
+    let tex1 = user_textures.add_image(h1.clone());
+    let tex2 = user_textures.add_image(h2.clone());
+
+    let mut ui = UiState::new_live(
+        station_3d::OfficeLayout::Pro,
+        station_3d::BackdropKind::City,
+        false,
+    );
+    ui.sessions = vec![SessionCard {
+        id: "s1".to_owned(),
+        agent: "claude".to_owned(),
+        project: "App".to_owned(),
+        ..Default::default()
+    }];
+    ui.portraits.headshots.insert("s1".to_owned(), tex1);
+    ui.portraits.headshots.insert("s2".to_owned(), tex2);
+    ui.portraits.pixar_card = Some(tex1);
+    ui.session_logs.insert(
+        "s1".to_owned(),
+        vec![SessionLogItem {
+            role: "user".to_owned(),
+            text: "keep".to_owned(),
+            ts: "10:00".to_owned(),
+            tool_type: None,
+        }],
+    );
+    ui.session_logs.insert(
+        "s2".to_owned(),
+        vec![SessionLogItem {
+            role: "user".to_owned(),
+            text: "drop".to_owned(),
+            ts: "10:01".to_owned(),
+            tool_type: None,
+        }],
+    );
+
+    app.insert_resource(imgs)
+        .insert_resource(studio)
+        .insert_resource(user_textures)
+        .insert_resource(ui)
+        .add_systems(Update, sync_portraits_to_ui_system);
+    app.update();
+
+    let ui_res = app.world().resource::<UiState>();
+    assert!(ui_res.session_logs.contains_key("s1"));
+    assert!(!ui_res.session_logs.contains_key("s2"));
+    assert!(ui_res.portraits.headshots.contains_key("s1"));
+    assert!(!ui_res.portraits.headshots.contains_key("s2"));
+
+    let ut_res = app.world().resource::<bevy_egui::EguiUserTextures>();
+    assert!(ut_res.image_id(&h1).is_some());
+    assert!(
+        ut_res.image_id(&h2).is_none(),
+        "disappeared session texture must be removed from EguiUserTextures"
+    );
+    assert!(
+        app.world().resource::<Assets<Image>>().get(&h2).is_none(),
+        "disappeared session portrait image must be freed from Assets<Image>"
+    );
+
+    // World purge helper must also unregister remaining handles from EguiUserTextures and clear UiPortraitCache.
+    app.world_mut()
+        .resource_scope(|world, mut studio: Mut<station_3d::PortraitStudio>| {
+            world.resource_scope(|world, mut imgs: Mut<Assets<Image>>| {
+                world.resource_scope(|world, mut ut: Mut<bevy_egui::EguiUserTextures>| {
+                    world.resource_scope(|world, mut ui: Mut<UiState>| {
+                        let mut cmds = world.commands();
+                        purge_portraits_and_textures(
+                            &mut cmds,
+                            Some(&mut studio),
+                            &mut imgs,
+                            Some(&mut ut),
+                            &mut ui,
+                        );
+                    });
+                });
+            });
+        });
+    app.world_mut().flush();
+
+    let ui_after_purge = app.world().resource::<UiState>();
+    assert!(ui_after_purge.portraits.headshots.is_empty());
+    assert!(ui_after_purge.portraits.pixar_card.is_none());
+    assert!(ui_after_purge.portraits.toy_card.is_none());
+    assert!(
+        app.world()
+            .resource::<bevy_egui::EguiUserTextures>()
+            .image_id(&h1)
+            .is_none(),
+        "world purge must remove remaining portrait handles from EguiUserTextures"
+    );
+    assert_eq!(app.world().resource::<Assets<Image>>().len(), 0);
+}

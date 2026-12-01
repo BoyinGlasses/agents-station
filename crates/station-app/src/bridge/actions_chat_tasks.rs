@@ -332,11 +332,18 @@ pub(super) fn try_handle(
             }
             UiAction::CiDismiss { id } => {
                 bridge.dismissed_ci_ids.insert(id.clone());
-                if let BridgeBackend::InProcess { app_state, .. } = &bridge.backend
-                    && let Ok(mut office) = app_state.office.lock()
-                {
-                    office.chat.set_ci(&id, json!({ "state": "over" }));
-                    let _ = office.save_chat();
+                if let BridgeBackend::InProcess { app_state, .. } = &bridge.backend {
+                    if let Ok(mut office) = app_state.office.lock() {
+                        office.chat.set_ci(&id, json!({ "state": "over" }));
+                        let _ = office.save_chat();
+                    }
+                } else if let BridgeBackend::AttachedHttp { action_tx, .. } = &bridge.backend {
+                    let _ = action_tx.try_send(RemoteActionCmd {
+                        path: "/api/ci",
+                        body: json!({ "id": id, "op": "dismiss" }),
+                        refresh: RefreshKind::Chat,
+                        launch_toast_label: None,
+                    });
                 }
             }
             UiAction::FetchSessionLog(session_id) => match &bridge.backend {

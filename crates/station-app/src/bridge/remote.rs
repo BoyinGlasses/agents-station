@@ -27,6 +27,10 @@ pub(super) fn apply_remote_snapshot_to_ui(snap: &RemoteSnapshot, ui: &mut UiStat
         }
         ui.pending_perms = perms;
         ui.feed = snap.feed.clone();
+        ui.kpi_tasks = snap.kpi_tasks;
+        ui.kpi_edits = snap.kpi_edits;
+        ui.kpi_cmds = snap.kpi_cmds;
+        ui.kpi_reads = snap.kpi_reads;
         if let Some(sel) = ui.selected_session.as_deref()
             && !ui.sessions.iter().any(|s| s.id == sel)
         {
@@ -35,6 +39,9 @@ pub(super) fn apply_remote_snapshot_to_ui(snap: &RemoteSnapshot, ui: &mut UiStat
     }
     if snap.has_pins {
         ui.session_pins = snap.pins.clone();
+    }
+    for s in &mut ui.sessions {
+        s.pinned = ui.session_pins.get(&s.id).is_some_and(|v| !v.is_empty());
     }
     if snap.has_todos {
         ui.session_todos = snap.todos.clone();
