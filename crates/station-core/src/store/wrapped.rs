@@ -56,7 +56,8 @@ pub fn week_summary(replay_dir: &Path, days: usize, now_ms: u64) -> Value {
         .flatten()
         .filter_map(|e| {
             let n = e.file_name().to_string_lossy().into_owned();
-            if n.len() == 16 && n.ends_with(".jsonl") {
+            let day = n.strip_suffix(".jsonl")?;
+            if day.len() == 10 && day.is_ascii() && NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok() {
                 Some(n)
             } else {
                 None
@@ -84,7 +85,12 @@ pub fn week_summary(replay_dir: &Path, days: usize, now_ms: u64) -> Value {
     let mut per_day: Vec<WrappedDay> = Vec::new();
 
     for f in &files {
-        let day = &f[..10];
+        let Some(day) = f.strip_suffix(".jsonl") else {
+            continue;
+        };
+        if day.len() != 10 || !day.is_ascii() {
+            continue;
+        }
         let Ok(nd) = NaiveDate::parse_from_str(day, "%Y-%m-%d") else {
             continue;
         };
@@ -329,5 +335,15 @@ mod tests {
             assert!(obj.contains_key(key), "wrapped missing Oracle key `{key}`");
         }
         assert!(obj["stats"].get("prompts").is_some());
+    }
+
+    #[test]
+    fn wrapped_ignores_non_ascii_16byte_jsonl_filename() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad_name = "tếtt1234.jsonl";
+        assert_eq!(bad_name.len(), 16);
+        std::fs::write(dir.path().join(bad_name), "{}\n").unwrap();
+        let w = week_summary(dir.path(), 7, 1_800_000_000_000);
+        assert_eq!(w["days"], 0);
     }
 }

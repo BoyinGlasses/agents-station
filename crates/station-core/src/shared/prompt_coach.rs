@@ -283,11 +283,15 @@ pub fn split_tasks(text: &str) -> Vec<TaskSlice> {
         let mut reverse = false;
 
         let mut cut = |end_tok: usize, to: usize, next_from: usize, next_tok: usize, rev: bool| {
-            let raw = &sent[from..to];
+            let raw = if from <= to && sent.is_char_boundary(from) && sent.is_char_boundary(to) {
+                &sent[from..to]
+            } else {
+                ""
+            };
             let piece = raw.trim_matches(|c: char| {
                 c.is_whitespace() || matches!(c, ',' | '…' | ':' | '–' | '-')
             });
-            if !piece.is_empty() {
+            if !piece.is_empty() && start_tok <= end_tok && end_tok <= toks.len() {
                 out.push(Piece {
                     text: piece.to_owned(),
                     reverse,
@@ -309,6 +313,9 @@ pub fn split_tasks(text: &str) -> Vec<TaskSlice> {
             };
             let comma = strong.is_none()
                 && weak.is_none()
+                && toks[i - 1].end <= toks[i].at
+                && sent.is_char_boundary(toks[i - 1].end)
+                && sent.is_char_boundary(toks[i].at)
                 && d.comma_re.is_match(&sent[toks[i - 1].end..toks[i].at])
                 && starts_job(&toks, i);
             let ph = strong.or(weak);
@@ -593,5 +600,13 @@ mod tests {
         }
         assert_eq!(ids("cái này khác đi", 0, false), vec!["dangling", "vague"]);
         assert_eq!(ids("khác đi", 1, false), vec!["photoBare", "vague"]);
+    }
+
+    #[test]
+    fn split_tasks_does_not_panic_on_vietnamese_shorthand_mn_ntn() {
+        let hints = coach("mn fix bug, ntn rồi", 0, false);
+        let _ = hints;
+        let slices = split_tasks("mn fix bug, và ntn rồi");
+        assert!(!slices.is_empty());
     }
 }
