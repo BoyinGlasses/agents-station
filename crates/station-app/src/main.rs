@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
+
 pub mod bridge;
 pub mod capture;
 pub mod cli;
@@ -1091,7 +1093,85 @@ fn fetch_local_live_json(port: u16) -> Option<serde_json::Value> {
     serde_json::from_slice(&raw[split + 4..]).ok()
 }
 
+#[cfg(any(all(windows, not(debug_assertions), not(test)), test))]
+fn is_cli_invocation_args<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut skip_next_value = false;
+    let mut saw_cli_subcommand = false;
+    for raw in args {
+        let s = raw.as_ref().to_string_lossy();
+        if skip_next_value {
+            skip_next_value = false;
+            continue;
+        }
+        if s == "--gui-worker" {
+            return false;
+        }
+        if matches!(s.as_ref(), "--help" | "-h" | "--version" | "-V")
+            || s == "--capture-scene"
+            || s.starts_with("--capture-scene=")
+        {
+            saw_cli_subcommand = true;
+            continue;
+        }
+        if matches!(s.as_ref(), "--port" | "--host" | "--gpu" | "--lang" | "--out") {
+            skip_next_value = true;
+            continue;
+        }
+        if s.starts_with('-') {
+            continue;
+        }
+        if matches!(
+            s.as_ref(),
+            "doctor"
+                | "hooks"
+                | "hook"
+                | "status-line"
+                | "service"
+                | "serve"
+                | "install"
+                | "uninstall"
+                | "pin"
+                | "reset-pin"
+                | "stop"
+                | "open"
+                | "panel"
+                | "help"
+        ) {
+            saw_cli_subcommand = true;
+        } else if s == "gui" {
+            return false;
+        }
+    }
+    saw_cli_subcommand
+}
+
+#[cfg(all(windows, not(debug_assertions), not(test)))]
+fn attach_parent_console_if_cli() {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    if !is_cli_invocation_args(std::env::args_os().skip(1)) {
+        return;
+    }
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        let err = GetStdHandle(STD_ERROR_HANDLE);
+        let out_missing = out.is_null() || out == INVALID_HANDLE_VALUE;
+        let err_missing = err.is_null() || err == INVALID_HANDLE_VALUE;
+        if out_missing && err_missing {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 fn main() -> anyhow::Result<()> {
+    #[cfg(all(windows, not(debug_assertions), not(test)))]
+    attach_parent_console_if_cli();
     let cli = cli::Cli::parse();
     let is_gui = matches!(cli.command, None | Some(cli::Command::Gui))
         && cli.capture_scene.is_none();
@@ -1376,5 +1456,19 @@ mod tests {
 
         let repo_assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         assert!(validate_assets_dir(&repo_assets).is_ok());
+    }
+
+    #[test]
+    fn cli_invocation_detection_separates_cli_from_gui_and_worker() {
+        assert!(!is_cli_invocation_args::<_, &str>([]));
+        assert!(!is_cli_invocation_args(["--gui-worker", "--lite"]));
+        assert!(!is_cli_invocation_args(["--panel"]));
+        assert!(!is_cli_invocation_args(["gui"]));
+        assert!(is_cli_invocation_args(["--help"]));
+        assert!(is_cli_invocation_args(["-V"]));
+        assert!(is_cli_invocation_args(["doctor"]));
+        assert!(is_cli_invocation_args(["--port", "4311", "hooks", "status"]));
+        assert!(is_cli_invocation_args(["--capture-scene", "smoke"]));
+        assert!(is_cli_invocation_args(["status-line"]));
     }
 }

@@ -91,6 +91,11 @@ mod imp {
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use std::ptr::null_mut;
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
 
     const MF_VERSION: u32 = 0x0002_0070;
     const MFSTARTUP_NOSOCKET: u32 = 1;
@@ -142,24 +147,92 @@ mod imp {
     const MF_SINK_WRITER_DISABLE_THROTTLING: Guid = guid(0x08b845d8, 0x2b74, 0x4afe, [0x9d, 0x53, 0xbe, 0x16, 0xd2, 0xd5, 0xae, 0x4f]);
     const MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS: Guid = guid(0xa634a91c, 0x822b, 0x41b9, [0xa4, 0x94, 0x4d, 0xe4, 0x64, 0x36, 0x12, 0xb0]);
 
-    #[link(name = "mfplat")]
-    unsafe extern "system" {
-        fn MFStartup(version: u32, dw_flags: u32) -> i32;
-        fn MFShutdown() -> i32;
-        fn MFCreateMediaType(pp_mf_type: *mut *mut c_void) -> i32;
-        fn MFCreateSample(pp_sample: *mut *mut c_void) -> i32;
-        fn MFCreateMemoryBuffer(cb_max_length: u32, pp_buffer: *mut *mut c_void) -> i32;
-        fn MFCreateAttributes(pp_attrs: *mut *mut c_void, c_initial_size: u32) -> i32;
+    type FnMFStartup = unsafe extern "system" fn(u32, u32) -> i32;
+    type FnMFShutdown = unsafe extern "system" fn() -> i32;
+    type FnMFCreateMediaType = unsafe extern "system" fn(*mut *mut c_void) -> i32;
+    type FnMFCreateSample = unsafe extern "system" fn(*mut *mut c_void) -> i32;
+    type FnMFCreateMemoryBuffer = unsafe extern "system" fn(u32, *mut *mut c_void) -> i32;
+    type FnMFCreateAttributes = unsafe extern "system" fn(*mut *mut c_void, u32) -> i32;
+    type FnMFCreateSinkWriterFromURL =
+        unsafe extern "system" fn(*const u16, *mut c_void, *mut c_void, *mut *mut c_void) -> i32;
+
+    const MF_UNAVAILABLE_ERR: &str =
+        "Media Foundation unavailable (mfplat.dll/mfreadwrite.dll missing)";
+
+    pub(super) struct MfApi {
+        mf_startup: FnMFStartup,
+        mf_shutdown: FnMFShutdown,
+        mf_create_media_type: FnMFCreateMediaType,
+        mf_create_sample: FnMFCreateSample,
+        mf_create_memory_buffer: FnMFCreateMemoryBuffer,
+        mf_create_attributes: FnMFCreateAttributes,
+        mf_create_sink_writer_from_url: FnMFCreateSinkWriterFromURL,
+        _mfplat_mod: usize,
+        _mfreadwrite_mod: usize,
     }
 
-    #[link(name = "mfreadwrite")]
-    unsafe extern "system" {
-        fn MFCreateSinkWriterFromURL(
-            pwsz_output_url: *const u16,
-            p_byte_stream: *mut c_void,
-            p_attributes: *mut c_void,
-            pp_sink_writer: *mut *mut c_void,
-        ) -> i32;
+    unsafe fn load_sys_dll(name: &str) -> std::result::Result<HMODULE, String> {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let h =
+            unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if h.is_null() {
+            Err(MF_UNAVAILABLE_ERR.to_owned())
+        } else {
+            Ok(h)
+        }
+    }
+
+    unsafe fn load_sym<T: Copy>(hmod: HMODULE, sym: &[u8]) -> std::result::Result<T, String> {
+        debug_assert!(sym.ends_with(b"\0"));
+        let Some(proc_fn) = (unsafe { GetProcAddress(hmod, sym.as_ptr()) }) else {
+            return Err(MF_UNAVAILABLE_ERR.to_owned());
+        };
+        const {
+            assert!(
+                std::mem::size_of::<unsafe extern "system" fn() -> isize>()
+                    == std::mem::size_of::<T>()
+            );
+        }
+        Ok(unsafe { std::mem::transmute_copy(&proc_fn) })
+    }
+
+    static MF_API: OnceLock<std::result::Result<MfApi, String>> = OnceLock::new();
+
+    pub(super) fn mf_api() -> std::result::Result<&'static MfApi, &'static str> {
+        MF_API
+            .get_or_init(|| unsafe {
+                let mfplat = load_sys_dll("mfplat.dll")?;
+                let mfreadwrite = match load_sys_dll("mfreadwrite.dll") {
+                    Ok(m) => m,
+                    Err(e) => {
+                        let _ = FreeLibrary(mfplat);
+                        return Err(e);
+                    }
+                };
+                let init = (|| -> std::result::Result<MfApi, String> {
+                    Ok(MfApi {
+                        mf_startup: load_sym(mfplat, b"MFStartup\0")?,
+                        mf_shutdown: load_sym(mfplat, b"MFShutdown\0")?,
+                        mf_create_media_type: load_sym(mfplat, b"MFCreateMediaType\0")?,
+                        mf_create_sample: load_sym(mfplat, b"MFCreateSample\0")?,
+                        mf_create_memory_buffer: load_sym(mfplat, b"MFCreateMemoryBuffer\0")?,
+                        mf_create_attributes: load_sym(mfplat, b"MFCreateAttributes\0")?,
+                        mf_create_sink_writer_from_url: load_sym(
+                            mfreadwrite,
+                            b"MFCreateSinkWriterFromURL\0",
+                        )?,
+                        _mfplat_mod: mfplat as usize,
+                        _mfreadwrite_mod: mfreadwrite as usize,
+                    })
+                })();
+                if init.is_err() {
+                    let _ = FreeLibrary(mfreadwrite);
+                    let _ = FreeLibrary(mfplat);
+                }
+                init
+            })
+            .as_ref()
+            .map_err(String::as_str)
     }
 
     #[inline]
@@ -227,6 +300,7 @@ mod imp {
     }
 
     pub struct MfMp4Encoder {
+        mf: &'static MfApi,
         writer: Option<ComPtr>,
         video_stream_idx: u32,
         audio_stream_idx: u32,
@@ -252,6 +326,7 @@ mod imp {
             if fps == 0 || sample_rate == 0 {
                 bail!("Invalid fps={fps} or sample_rate={sample_rate}");
             }
+            let mf = mf_api().map_err(|e| anyhow::anyhow!("{e}"))?;
             if let Some(parent) = path.parent()
                 && !parent.as_os_str().is_empty()
             {
@@ -274,6 +349,7 @@ mod imp {
             };
 
             let mut guard = Self {
+                mf,
                 writer: None,
                 video_stream_idx: 0,
                 audio_stream_idx: 0,
@@ -285,11 +361,11 @@ mod imp {
                 co_owned,
             };
 
-            check_hr(unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) }, "MFStartup")?;
+            check_hr(unsafe { (mf.mf_startup)(MF_VERSION, MFSTARTUP_NOSOCKET) }, "MFStartup")?;
             guard.mf_started = true;
 
             let mut attrs = ComPtr::null();
-            check_hr(unsafe { MFCreateAttributes(attrs.out_ptr(), 2) }, "MFCreateAttributes")?;
+            check_hr(unsafe { (mf.mf_create_attributes)(attrs.out_ptr(), 2) }, "MFCreateAttributes")?;
             unsafe {
                 attr_set_u32(
                     attrs.as_ptr(),
@@ -314,7 +390,7 @@ mod imp {
             let mut writer = ComPtr::null();
             check_hr(
                 unsafe {
-                    MFCreateSinkWriterFromURL(
+                    (mf.mf_create_sink_writer_from_url)(
                         wide_path.as_ptr(),
                         null_mut(),
                         attrs.as_ptr(),
@@ -337,7 +413,7 @@ mod imp {
 
             // Video output (H.264)
             let mut vid_out = ComPtr::null();
-            check_hr(unsafe { MFCreateMediaType(vid_out.out_ptr()) }, "MFCreateMediaType(vid_out)")?;
+            check_hr(unsafe { (mf.mf_create_media_type)(vid_out.out_ptr()) }, "MFCreateMediaType(vid_out)")?;
             unsafe {
                 attr_set_guid(vid_out.as_ptr(), &MF_MT_MAJOR_TYPE, &MFMediaType_Video, "vid_out major")?;
                 attr_set_guid(vid_out.as_ptr(), &MF_MT_SUBTYPE, &MFVideoFormat_H264, "vid_out h264")?;
@@ -370,7 +446,7 @@ mod imp {
 
             // Video input (NV12)
             let mut vid_in = ComPtr::null();
-            check_hr(unsafe { MFCreateMediaType(vid_in.out_ptr()) }, "MFCreateMediaType(vid_in)")?;
+            check_hr(unsafe { (mf.mf_create_media_type)(vid_in.out_ptr()) }, "MFCreateMediaType(vid_in)")?;
             unsafe {
                 attr_set_guid(vid_in.as_ptr(), &MF_MT_MAJOR_TYPE, &MFMediaType_Video, "vid_in major")?;
                 attr_set_guid(vid_in.as_ptr(), &MF_MT_SUBTYPE, &MFVideoFormat_NV12, "vid_in nv12")?;
@@ -401,7 +477,7 @@ mod imp {
 
             // Audio output (AAC 192 kbps stereo)
             let mut aud_out = ComPtr::null();
-            check_hr(unsafe { MFCreateMediaType(aud_out.out_ptr()) }, "MFCreateMediaType(aud_out)")?;
+            check_hr(unsafe { (mf.mf_create_media_type)(aud_out.out_ptr()) }, "MFCreateMediaType(aud_out)")?;
             unsafe {
                 attr_set_guid(aud_out.as_ptr(), &MF_MT_MAJOR_TYPE, &MFMediaType_Audio, "aud_out major")?;
                 attr_set_guid(aud_out.as_ptr(), &MF_MT_SUBTYPE, &MFAudioFormat_AAC, "aud_out aac")?;
@@ -429,7 +505,7 @@ mod imp {
 
             // Audio input (16-bit PCM stereo)
             let mut aud_in = ComPtr::null();
-            check_hr(unsafe { MFCreateMediaType(aud_in.out_ptr()) }, "MFCreateMediaType(aud_in)")?;
+            check_hr(unsafe { (mf.mf_create_media_type)(aud_in.out_ptr()) }, "MFCreateMediaType(aud_in)")?;
             unsafe {
                 attr_set_guid(aud_in.as_ptr(), &MF_MT_MAJOR_TYPE, &MFMediaType_Audio, "aud_in major")?;
                 attr_set_guid(aud_in.as_ptr(), &MF_MT_SUBTYPE, &MFAudioFormat_PCM, "aud_in pcm")?;
@@ -475,7 +551,7 @@ mod imp {
                 .map_err(|_| anyhow::anyhow!("media sample payload exceeds u32::MAX"))?;
             let mut buf = ComPtr::null();
             check_hr(
-                unsafe { MFCreateMemoryBuffer(len, buf.out_ptr()) },
+                unsafe { (self.mf.mf_create_memory_buffer)(len, buf.out_ptr()) },
                 "MFCreateMemoryBuffer",
             )?;
 
@@ -507,7 +583,7 @@ mod imp {
             }
 
             let mut sample = ComPtr::null();
-            check_hr(unsafe { MFCreateSample(sample.out_ptr()) }, "MFCreateSample")?;
+            check_hr(unsafe { (self.mf.mf_create_sample)(sample.out_ptr()) }, "MFCreateSample")?;
             unsafe {
                 let set_time: unsafe extern "system" fn(*mut c_void, i64) -> i32 =
                     vtbl_fn(sample.as_ptr(), 36);
@@ -578,7 +654,7 @@ mod imp {
             drop(self.writer.take());
             if self.mf_started {
                 unsafe {
-                    let _ = MFShutdown();
+                    let _ = (self.mf.mf_shutdown)();
                 }
                 self.mf_started = false;
             }
@@ -679,5 +755,16 @@ mod tests {
     #[test]
     fn rgba_to_nv12_rejects_overflow_dimensions() {
         assert!(rgba_to_nv12_bt709(&[], 0x8000_0000, 0x8000_0000).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dynamic_mf_api_resolves_or_returns_structured_error_without_panic() {
+        let res = imp::mf_api();
+        if let Err(msg) = &res {
+            assert!(msg.contains("Media Foundation unavailable"), "unexpected error: {msg}");
+        } else {
+            assert!(res.is_ok());
+        }
     }
 }
