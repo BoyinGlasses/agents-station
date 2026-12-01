@@ -5,7 +5,7 @@
 //! inside `BackdropAssets`, and every entity carries `WorldEntity + BackdropEntity` so backdrop
 //! switching and `unload_full_office_world` leak 0 GPU/CPU assets.
 
-use crate::backdrops::{BackdropAssets, BackdropEntity};
+use crate::backdrops::{BackdropAssets, BackdropEntity, BackdropKind};
 use crate::layout::LayoutSpec;
 use crate::lights::LightingState;
 use crate::palette::{WorldEntity, parse_hex_rgb, srgb_hex};
@@ -1063,6 +1063,7 @@ fn spawn_rigged_countryside_kids(
             );
             commands.entity(root).insert((
                 BackdropEntity,
+                crate::people::ChibiScale(0.6),
                 Transform::from_xyz(kx, GY, kz)
                     .with_rotation(Quat::from_rotation_y(-PI * 0.75))
                     .with_scale(Vec3::splat(0.6)),
@@ -1088,6 +1089,14 @@ fn enqueue_countryside_chibi_kids(
                 let mut cmds = world.commands();
                 enqueue_countryside_chibi_kids(&mut cmds, fallback_kids_ent, chibi_kids, true);
             }
+            return;
+        }
+        let still_countryside = world
+            .get_resource::<BackdropAssets>()
+            .and_then(|ba| ba.active)
+            == Some(BackdropKind::Countryside)
+            && world.get_resource::<BackdropKind>().copied() == Some(BackdropKind::Countryside);
+        if !still_countryside {
             return;
         }
         if let Some(fb) = fallback_kids_ent {
@@ -3258,5 +3267,38 @@ mod tests {
             lamp_mat.unlit,
             "Beach lighthouse lamp must be bright unlit (#FFF6D8) in daytime"
         );
+    }
+
+    #[test]
+    fn countryside_rigged_kids_have_chibi_scale_0_6() {
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut mats = Assets::<StandardMaterial>::default();
+        let mut imgs = Assets::<Image>::default();
+        let pal = crate::palette::WorldPalette::new(&mut meshes);
+        let cache = crate::chibi_meshes::ChibiMeshCache::build(&mut meshes, &mut mats, &mut imgs);
+        world.insert_resource(meshes);
+        world.insert_resource(mats);
+        world.insert_resource(imgs);
+        world.insert_resource(pal);
+        world.insert_resource(cache);
+
+        let kids = [(0usize, 12.0_f32, -8.0_f32, "#E8865F"), (1, 13.5, -9.0, "#5F8FD8")];
+        let (roots, _tm) = world.resource_scope(|world, cache: Mut<crate::chibi_meshes::ChibiMeshCache>| {
+            world.resource_scope(|world, mut pal: Mut<crate::palette::WorldPalette>| {
+                world.resource_scope(|world, mut mats: Mut<Assets<StandardMaterial>>| {
+                    let mut cmds = world.commands();
+                    spawn_rigged_countryside_kids(&mut cmds, &cache, &mut pal, &mut mats, &kids)
+                })
+            })
+        });
+        world.flush();
+        assert_eq!(roots.len(), 2);
+        for ent in roots {
+            let cs = world
+                .get::<crate::people::ChibiScale>(ent)
+                .expect("countryside rigged kid must carry ChibiScale(0.6)");
+            assert!((cs.0 - 0.6).abs() < 1e-4, "expected ChibiScale(0.6), got {}", cs.0);
+        }
     }
 }

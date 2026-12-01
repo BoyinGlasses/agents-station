@@ -65,7 +65,7 @@ enum PortraitJob {
 }
 
 enum PortraitJobKind {
-    Headshot(String),
+    Headshot(String, u64),
     DuoCard(ChibiLook),
 }
 
@@ -73,6 +73,7 @@ struct ActivePortraitStage {
     kind: PortraitJobKind,
     roots: Vec<Entity>,
     frames_left: u8,
+    target_handle: Handle<Image>,
 }
 
 #[derive(Resource, Default)]
@@ -85,6 +86,9 @@ pub struct PortraitStudio {
     pending: VecDeque<PortraitJob>,
     active: Option<ActivePortraitStage>,
     tracked_images: Vec<Handle<Image>>,
+    headshot_gen: u64,
+    deferred_remove_images: Vec<Handle<Image>>,
+    gradient_mats: HashMap<usize, Handle<StandardMaterial>>,
 }
 
 fn alloc_portrait_image(images: &mut Assets<Image>, w: u32, h: u32) -> Handle<Image> {
@@ -157,16 +161,29 @@ impl PortraitStudio {
         self.ready_cards.contains(&look)
     }
 
-    pub fn invalidate_headshots(&mut self, images: &mut Assets<Image>) {
+    pub fn invalidate_headshots(&mut self, images: &mut Assets<Image>) -> Vec<Handle<Image>> {
+        self.headshot_gen = self.headshot_gen.wrapping_add(1);
+        let active_target_id = self.active.as_ref().map(|a| a.target_handle.id());
         let mut old_ids = HashSet::new();
+        let mut removed_handles = Vec::new();
         for (_, handle) in self.headshots.drain() {
+            removed_handles.push(handle.clone());
             old_ids.insert(handle.id());
-            images.remove(&handle);
+            if Some(handle.id()) == active_target_id {
+                self.deferred_remove_images.push(handle);
+            } else {
+                images.remove(&handle);
+            }
         }
         self.pending.retain(|job| match job {
             PortraitJob::Headshot { handle, .. } => {
+                removed_handles.push(handle.clone());
                 old_ids.insert(handle.id());
-                images.remove(handle);
+                if Some(handle.id()) == active_target_id {
+                    self.deferred_remove_images.push(handle.clone());
+                } else {
+                    images.remove(handle);
+                }
                 false
             }
             PortraitJob::DuoCard { .. } => true,
@@ -176,6 +193,7 @@ impl PortraitStudio {
         }
         self.ready_headshots.clear();
         self.queued_keys.clear();
+        removed_handles
     }
 
     pub fn purge(&mut self, commands: &mut Commands, images: &mut Assets<Image>) {
@@ -190,6 +208,10 @@ impl PortraitStudio {
         self.ready_headshots.clear();
         self.ready_cards.clear();
         self.queued_keys.clear();
+        self.gradient_mats.clear();
+        for h in self.deferred_remove_images.drain(..) {
+            images.remove(&h);
+        }
         for h in self.tracked_images.drain(..) {
             images.remove(&h);
         }
@@ -229,8 +251,10 @@ pub fn step_portrait_studio_system(
         }
         let done = studio.active.take().unwrap();
         match done.kind {
-            PortraitJobKind::Headshot(k) => {
-                studio.ready_headshots.insert(k);
+            PortraitJobKind::Headshot(k, done_gen) => {
+                if done_gen == studio.headshot_gen && studio.headshots.contains_key(&k) {
+                    studio.ready_headshots.insert(k);
+                }
             }
             PortraitJobKind::DuoCard(look) => {
                 studio.ready_cards.insert(look);
@@ -238,6 +262,11 @@ pub fn step_portrait_studio_system(
         }
         for ent in done.roots {
             commands.entity(ent).try_despawn();
+        }
+        if let Some(imgs) = images.as_deref_mut() {
+            for h in studio.deferred_remove_images.drain(..) {
+                imgs.remove(&h);
+            }
         }
     }
 
@@ -285,7 +314,7 @@ pub fn step_portrait_studio_system(
     stage_roots.push(hemi);
     stage_roots.push(fill);
 
-    let stage_kind = match job {
+    let (stage_kind, target_handle) = match job {
         PortraitJob::Headshot {
             key,
             cfg,
@@ -293,6 +322,7 @@ pub fn step_portrait_studio_system(
             handle,
         } => {
             studio.queued_keys.remove(&key);
+            let target_handle = handle.clone();
             let d = ChibiDims::for_look(cfg.look);
             let rig = spawn_chibi(
                 &mut commands,
@@ -316,11 +346,14 @@ pub fn step_portrait_studio_system(
             let bg_idx = PORTRAIT_PASTEL_BG
                 .iter()
                 .position(|&h| h == bg_hex)
-                .unwrap_or(0);
+                .unwrap_or(0)
+                % PORTRAIT_PASTEL_BG.len();
             let (top_hex, bot_hex) = portrait_gradient_pair(bg_idx);
             let (r, g, b) = parse_hex_rgb(top_hex);
             // Spawn 2-stop vertical gradient backdrop behind headshot (`chat-avatars.js:37-38`)
-            if let Some(imgs) = images.as_deref_mut() {
+            let bg_mat = if let Some(cached) = studio.gradient_mats.get(&bg_idx) {
+                Some(cached.clone())
+            } else if let Some(imgs) = images.as_deref_mut() {
                 let mut c = station_canvas2d::Canvas2d::new(16, 96);
                 c.linear_gradient_rect(
                     0.0,
@@ -334,7 +367,13 @@ pub fn step_portrait_studio_system(
                         (1.0, station_canvas2d::hex(bot_hex)),
                     ],
                 );
-                let bg_mat = pal.textured_unlit(imgs, mats, c.into_surface());
+                let mat_h = pal.textured_unlit(imgs, mats, c.into_surface());
+                studio.gradient_mats.insert(bg_idx, mat_h.clone());
+                Some(mat_h)
+            } else {
+                None
+            };
+            if let Some(bg_mat) = bg_mat {
                 let bg_ent = commands
                     .spawn((
                         PortraitStageEntity,
@@ -387,9 +426,10 @@ pub fn step_portrait_studio_system(
                 });
             }
             stage_roots.push(cam);
-            PortraitJobKind::Headshot(key)
+            (PortraitJobKind::Headshot(key, studio.headshot_gen), target_handle)
         }
         PortraitJob::DuoCard { look, handle } => {
+            let target_handle = handle.clone();
             let spread = if look == ChibiLook::Toy { 0.42 * 1.28 } else { 0.42 };
             let mut mai = ChibiConfig::for_agent("claude", "Mai", 1);
             mai.shirt = "#E8865F";
@@ -508,7 +548,7 @@ pub fn step_portrait_studio_system(
                 });
             }
             stage_roots.push(cam);
-            PortraitJobKind::DuoCard(look)
+            (PortraitJobKind::DuoCard(look), target_handle)
         }
     };
 
@@ -523,6 +563,7 @@ pub fn step_portrait_studio_system(
         kind: stage_kind,
         roots: stage_roots,
         frames_left: 2,
+        target_handle,
     });
 }
 
@@ -660,5 +701,56 @@ mod tests {
         studio.invalidate_headshots(&mut imgs);
         assert_eq!(imgs.len(), 0, "invalidate_headshots must remove old headshot images from Assets<Image>");
         assert!(studio.headshots.is_empty());
+    }
+
+    #[test]
+    fn invalidate_headshots_defers_active_target_and_blocks_stale_ready() {
+        let mut app = App::new();
+        let mut imgs = Assets::<Image>::default();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut mats = Assets::<StandardMaterial>::default();
+        let pal = WorldPalette::new(&mut meshes);
+        let cache = ChibiMeshCache::build(&mut meshes, &mut mats, &mut imgs);
+
+        let mut studio = PortraitStudio::default();
+        let mut cfg = ChibiConfig::for_agent("claude", "Alice", 0);
+        cfg.look = ChibiLook::Pixar;
+        let h1 = studio.queue_headshot(&mut imgs, "k1".to_owned(), cfg, 0);
+
+        app.insert_resource(imgs)
+            .insert_resource(meshes)
+            .insert_resource(mats)
+            .insert_resource(pal)
+            .insert_resource(cache)
+            .insert_resource(studio)
+            .add_systems(Update, step_portrait_studio_system);
+
+        // Tick 1 pops k1 into studio.active.
+        app.update();
+        assert!(app.world().resource::<PortraitStudio>().active.is_some());
+
+        app.world_mut()
+            .resource_scope(|world, mut studio: Mut<PortraitStudio>| {
+                let mut imgs = world.resource_mut::<Assets<Image>>();
+                studio.invalidate_headshots(&mut imgs);
+            });
+
+        assert!(
+            app.world().resource::<Assets<Image>>().get(&h1).is_some(),
+            "in-flight active portrait render target must stay alive until despawn"
+        );
+
+        app.update();
+        app.update();
+        app.update();
+
+        assert!(
+            app.world().resource::<Assets<Image>>().get(&h1).is_none(),
+            "deferred target image must be removed once active stage finishes"
+        );
+        assert!(
+            !app.world().resource::<PortraitStudio>().is_headshot_ready("k1"),
+            "stale invalidated headshot must not be marked ready"
+        );
     }
 }
