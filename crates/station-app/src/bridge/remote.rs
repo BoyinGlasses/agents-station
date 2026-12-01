@@ -105,6 +105,87 @@ mod action_tests {
             server.join().unwrap();
         }
     }
+
+    #[tokio::test]
+    async fn fetch_remote_telemetry_commits_sys_without_waiting_for_slow_vault() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..6 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut req = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !req.ends_with(b"\r\n\r\n") && req.len() < 8192 {
+                        if stream.read_exact(&mut byte).await.is_err() {
+                            return;
+                        }
+                        req.push(byte[0]);
+                    }
+                    let text = String::from_utf8_lossy(&req);
+                    let path = text
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("");
+                    let body = if path.starts_with("/api/sys") {
+                        r#"{"mem":{"total":8589934592,"used":4294967296},"cpu":{"pct":12.0}}"#
+                    } else if path.starts_with("/api/vault") {
+                        tokio::time::sleep(Duration::from_millis(1500)).await;
+                        r#"{"ok":true,"items":[]}"#
+                    } else if path.starts_with("/api/burn") {
+                        r#"{"ok":true}"#
+                    } else if path.starts_with("/api/chat") {
+                        r#"{"ok":true,"msgs":[]}"#
+                    } else {
+                        r#"{"ok":true,"accounts":[]}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let snap_lock = Arc::new(Mutex::new(RemoteSnapshot::default()));
+        let base_url = format!("http://{addr}");
+        let host_header = addr.to_string();
+        let task = tokio::spawn({
+            let client = client.clone();
+            let snap_lock = Arc::clone(&snap_lock);
+            async move {
+                fetch_remote_telemetry(&client, &base_url, &host_header, &snap_lock).await;
+            }
+        });
+
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(600);
+        let mut saw_sys_early = false;
+        while tokio::time::Instant::now() < deadline {
+            {
+                let snap = snap_lock.lock().unwrap();
+                if snap.sys.as_ref().is_some_and(|s| s.mem_total_gb > 0.0) {
+                    assert!(
+                        !snap.has_vault,
+                        "sys must commit before slow /api/vault finishes"
+                    );
+                    saw_sys_early = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(saw_sys_early, "/api/sys must commit within 600ms despite 1500ms /api/vault");
+
+        task.await.unwrap();
+        assert!(snap_lock.lock().unwrap().has_vault);
+        server.abort();
+    }
 }
 
 pub(super) fn retain_visible_harnesses(items: &mut Vec<HarnessDockItem>) {
@@ -256,13 +337,13 @@ pub(super) async fn fetch_remote_telemetry(
     host_header: &str,
     snap_lock: &Arc<Mutex<RemoteSnapshot>>,
 ) {
-    let get_json = |path: &str| {
+    let get_json = |path: &str, timeout: Duration| {
         let url = format!("{base_url}{path}");
         async move {
             let resp = client
                 .get(url)
                 .header("host", host_header)
-                .timeout(Duration::from_secs(2))
+                .timeout(timeout)
                 .send()
                 .await
                 .ok()?;
@@ -273,41 +354,62 @@ pub(super) async fn fetch_remote_telemetry(
         }
     };
 
-    let (sys_v, burn_today, burn_30d, chat_v, vault_v, accts_v) = tokio::join!(
-        get_json("/api/sys"),
-        get_json("/api/burn?range=today"),
-        get_json("/api/burn?range=30d"),
-        get_json("/api/chat"),
-        get_json("/api/vault?limit=30"),
-        get_json("/api/accounts"),
-    );
+    let sys_fut = async {
+        if let Some(v) = get_json("/api/sys", Duration::from_secs(5)).await {
+            let sys = parse_sys_from_json(&v);
+            let mac_drawer = parse_mac_drawer_from_json(&v);
+            let (ram_hist, swap_hist) = parse_mac_trend_from_json(&v);
+            let mut snap = snap_lock.lock().unwrap_or_else(|e| e.into_inner());
+            snap.sys = Some(sys);
+            snap.mac_drawer = Some(mac_drawer);
+            snap.mac_ram_history = ram_hist;
+            snap.mac_swap_history = swap_hist;
+        }
+    };
 
-    let mut snap = snap_lock.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(v) = sys_v {
-        snap.sys = Some(parse_sys_from_json(&v));
-        snap.mac_drawer = Some(parse_mac_drawer_from_json(&v));
-        let (ram_hist, swap_hist) = parse_mac_trend_from_json(&v);
-        snap.mac_ram_history = ram_hist;
-        snap.mac_swap_history = swap_hist;
-    }
-    if let Some(today) = burn_today {
-        snap.burn = Some(parse_burn_from_json(&today, burn_30d.as_ref()));
-    }
-    if let Some(v) = chat_v {
-        let (chat, pinned, typing) = parse_chat_from_json(&v);
-        snap.chat = chat;
-        snap.chat_pinned_id = pinned;
-        snap.chat_typing = typing;
-        snap.ci_alerts = parse_ci_alerts_from_chat_json(&v);
-        snap.has_chat = true;
-    }
-    if let Some(v) = vault_v {
-        snap.vault_results = parse_vault_from_json(&v);
-        snap.has_vault = true;
-    }
-    if let Some(v) = accts_v {
-        snap.accounts = parse_accounts_from_view(&v);
-    }
+    let burn_fut = async {
+        let (burn_today, burn_30d) = tokio::join!(
+            get_json("/api/burn?range=today", Duration::from_secs(3)),
+            get_json("/api/burn?range=30d", Duration::from_secs(3)),
+        );
+        if let Some(today) = burn_today {
+            let burn = parse_burn_from_json(&today, burn_30d.as_ref());
+            let mut snap = snap_lock.lock().unwrap_or_else(|e| e.into_inner());
+            snap.burn = Some(burn);
+        }
+    };
+
+    let chat_fut = async {
+        if let Some(v) = get_json("/api/chat", Duration::from_secs(2)).await {
+            let (chat, pinned, typing) = parse_chat_from_json(&v);
+            let ci_alerts = parse_ci_alerts_from_chat_json(&v);
+            let mut snap = snap_lock.lock().unwrap_or_else(|e| e.into_inner());
+            snap.chat = chat;
+            snap.chat_pinned_id = pinned;
+            snap.chat_typing = typing;
+            snap.ci_alerts = ci_alerts;
+            snap.has_chat = true;
+        }
+    };
+
+    let vault_fut = async {
+        if let Some(v) = get_json("/api/vault?limit=30", Duration::from_secs(5)).await {
+            let items = parse_vault_from_json(&v);
+            let mut snap = snap_lock.lock().unwrap_or_else(|e| e.into_inner());
+            snap.vault_results = items;
+            snap.has_vault = true;
+        }
+    };
+
+    let accts_fut = async {
+        if let Some(v) = get_json("/api/accounts", Duration::from_secs(2)).await {
+            let accounts = parse_accounts_from_view(&v);
+            let mut snap = snap_lock.lock().unwrap_or_else(|e| e.into_inner());
+            snap.accounts = accounts;
+        }
+    };
+
+    tokio::join!(sys_fut, burn_fut, chat_fut, vault_fut, accts_fut);
 }
 
 pub(super) fn spawn_attached_sse_client(
