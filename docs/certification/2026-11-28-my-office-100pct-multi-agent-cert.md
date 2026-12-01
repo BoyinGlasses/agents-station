@@ -117,34 +117,35 @@ Final pre-audit closure plan (**Tasks 1–8**, 14 re-review findings closed acro
 
 ## 8. v0.1.0 Release Gate & Standalone Binary Verification (2026-12-01)
 
-Release hardening & v0.1.0 packaging gate (**Tasks 1–10**, commits `c8e79ba..b9e448f`, including `b9e448f` restoring the literal `3 i18n locales (en, vi, th)` parity marker in `README.md`) verified sequentially across all 6 workspace crates + `capture_smoke` (`-j 1`, `--test-threads=1`, `FreeSwap_MB = 21,350–21,648 MB`):
+Release hardening & post-review fixes (**Tasks 1–10** + review fixes `cbce87a..4188d35`, building on `c8e79ba..b9e448f`) verified sequentially across all 6 workspace crates + `capture_smoke` (`-j 1`, `--test-threads=1`, `$env:CARGO_TARGET_DIR="D:/mystation/cargo-target"`):
 
 | # | Crate | Command | Result |
 |---|---|---|---|
-| 1 | `station-core` | `cargo test -j 1 -p station-core --lib -- --test-threads=1` | **305 / 305 PASS** (`0` failed, `0` ignored) |
+| 1 | `station-core` | `cargo test -j 1 -p station-core --lib -- --test-threads=1` | **311 / 311 PASS** (`0` failed, `0` ignored) |
 | 2 | `station-launcher` | `cargo test -j 1 -p station-launcher --lib -- --test-threads=1` | **15 / 15 PASS** (`0` failed, `0` ignored) |
 | 3 | `station-canvas2d` | `cargo test -j 1 -p station-canvas2d --lib -- --test-threads=1` | **28 / 28 PASS** (`0` failed, `0` ignored) |
-| 4 | `station-3d` | `cargo check -j 1 -p station-3d --lib` + `cargo rustc -j 1 -p station-3d --lib --profile test -- -C codegen-units=64` + `station_3d-9f80379af7e830fb.exe --test-threads=1` | **193 / 193 PASS** (`0` failed, `0` ignored) |
+| 4 | `station-3d` | `cargo check -j 1 -p station-3d --lib` + `cargo rustc -j 1 -p station-3d --lib --profile test -- -C codegen-units=64` + `station_3d-9f80379af7e830fb.exe --test-threads=1` | **194 / 194 PASS** (`0` failed, `0` ignored) |
 | 5 | `station-ui` | `cargo test -j 1 -p station-ui --lib -- --test-threads=1` | **103 / 103 PASS** (`0` failed, `0` ignored) |
 | 6 | `station-app` (bin) | `cargo test -j 1 -p station-app --bin agents-station -- --test-threads=1` | **101 / 101 PASS** (`0` failed, `0` ignored) |
 | 7 | `station-app` (integration) | `cargo test -j 1 -p station-app --test capture_smoke -- --test-threads=1` | **2 / 2 PASS** (`capture_scene_smoke` + `587/587` ledger gate; `0` failed, `0` ignored) |
-| **Total** | **All 6 crates** | Sequential single-crate gates (`0` failed, `0` ignored) | **745 / 745 unit + 2 / 2 smoke PASS** |
+| **Total** | **All 6 crates** | Sequential single-crate gates (`0` failed, `0` ignored) | **752 / 752 unit + 2 / 2 smoke PASS (754 total)** |
 
 ### Release Binary PE & Standalone Staging Verification (`v0.1.0`)
 
-- **Release Build:** `cargo build -j 1 --release -p station-app --bin agents-station` (`FreeSwap_MB = 21,583 MB`) -> `D:/mystation/cargo-target/release/agents-station.exe` (**69,769,216 bytes**).
+- **Release Build:** `cargo build -j 1 --release -p station-app --bin agents-station` (`FreeSwap_MB = 18,972 MB`) -> `D:/mystation/cargo-target/release/agents-station.exe` (**69,884,928 bytes**).
 - **PE Header & Import Table (`DataDirectory[1]` `IMAGE_IMPORT_DESCRIPTOR`):**
-  - Magic `0x20B` (PE32+ x64), `Subsystem = 2 (WINDOWS_GUI)`.
+  - Magic `0x20B` (PE32+ x64), `Subsystem = 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI)`.
   - `33` static DLL imports; **0** `mfplat.dll` or `mfreadwrite.dll` static imports (`LoadLibraryExW` dynamic load only).
-  - `.rsrc` section present (`3,920` bytes virtual / `4,096` bytes raw) with resource type IDs `3` (`RT_ICON`), `14` (`RT_GROUP_ICON`), and `16` (`RT_VERSION`: `ProductName = "Agents Station"`, `FileDescription = "Agents Station — Native Multi-Agent Office"`, `FileVersion = "0.1.0"`, `LegalCopyright = "MIT"`).
+  - `.rsrc` section present (embedded Win32 `ICON` + `VERSIONINFO` for `0.1.0`).
 - **Standalone Staging Package (external to repo):**
   - Staging dir: `D:/mystation/release-v0.1.0/agents-station-v0.1.0-windows-x86_64/` (`agents-station.exe`, `assets/`, `README.md`, `LICENSE`).
-  - Release zip: `D:/mystation/release-v0.1.0/agents-station-v0.1.0-windows-x86_64.zip` (**24,985,850 bytes**).
+  - Release zip: `D:/mystation/release-v0.1.0/agents-station-v0.1.0-windows-x86_64.zip` (**25,022,402 bytes**).
   - SHA-256 (`D:/mystation/release-v0.1.0/SHA256SUMS.txt`):
-    - `agents-station-v0.1.0-windows-x86_64.zip`: `7de762a59d3e5da76be836cca6069c35d70f7ab76ecc0e5949313552d5d5597c`
-    - `agents-station.exe`: `e6223a7483bfa8c0b95170a4bba8e9072a64cb228286e425d0fb77d60e6ce2ec`
+    - `agents-station-v0.1.0-windows-x86_64.zip`: `8fa105306be8bd52af267407eaafce876ba0ecdcd99c937ab7b320acb77d5b56`
+    - `agents-station.exe`: `c882ac1272ca61f82903520b28292ea6c977ed0b7b39431780ed1e22649f8b04`
 - **Standalone Smoke Tests (executed with CWD = `$env:TEMP`):**
   - `agents-station.exe --version` -> exit `0`, piped stdout `agents-station 0.1.0`.
+  - `agents-station.exe gui --help` -> exit `0`, piped stdout `Usage: agents-station.exe gui [OPTIONS]`.
   - `agents-station.exe doctor` -> exit `0`, piped diagnostics (`Agents Station Doctor (port 4310)` + all 4 agent hook statuses).
-  - `agents-station.exe --capture-scene smoke --out "$env:TEMP\release-smoke.png"` -> exit `0`, valid `1280x720` PNG (**588,510 bytes**, `3600 / 3600` non-black sampled pixels).
-  - Missing-assets check (standalone `agents-station.exe --capture-scene smoke` in empty `$env:TEMP\empty-assets-test` without `assets/`): exit `1`, printed clear missing-assets error message and terminated cleanly without hanging.
+  - `agents-station.exe --capture-scene smoke --out "$env:TEMP\release-smoke.png"` -> exit `0`, valid `1280x720` PNG (**588,510 bytes**, `921600 / 921600` non-black pixels).
+  - Missing-assets check (isolated `agents-station.exe --capture-scene timelapse-mp4 --out "$env:TEMP\no-assets.mp4"` without `assets/`): exit `1`, printed clear missing-assets error message and created no MP4.
