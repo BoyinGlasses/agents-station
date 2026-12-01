@@ -73,6 +73,7 @@ struct MaterialKey {
 pub fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
     let s = hex.trim().trim_start_matches('#');
     if s.len() == 6
+        && s.is_ascii()
         && let (Ok(r), Ok(g), Ok(b)) = (
             u8::from_str_radix(&s[0..2], 16),
             u8::from_str_radix(&s[2..4], 16),
@@ -1777,5 +1778,10 @@ mod tests {
             modified_mat,
             "update_material_surface must touch StandardMaterial so Bevy refreshes the GPU bind group"
         );
+    }
+
+    #[test]
+    fn parse_hex_rgb_handles_6byte_utf8_without_panic() {
+        assert_eq!(parse_hex_rgb("Việt"), (220, 220, 220));
     }
 }
