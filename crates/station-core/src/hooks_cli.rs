@@ -381,7 +381,7 @@ fn install_claude(
             .entry((*ev).to_owned())
             .or_insert_with(|| json!([]))
             .as_array_mut()
-            .context("event hook list must be array")?;
+            .with_context(|| format!("claude hooks.{ev} must be JSON array"))?;
         if !list.iter().any(|e| entry_has_our_route(e, port, "/event")) {
             list.push(json!({
                 "hooks": [{ "type": "command", "command": event_cmd, "timeout": 5, "async": true }]
@@ -396,7 +396,7 @@ fn install_claude(
             .entry("PermissionRequest".to_owned())
             .or_insert_with(|| json!([]))
             .as_array_mut()
-            .unwrap();
+            .context("claude hooks.PermissionRequest must be JSON array")?;
         if !list
             .iter()
             .any(|e| entry_has_our_route(e, port, "/hook/permission"))
@@ -415,7 +415,7 @@ fn install_claude(
             .entry("PreToolUse".to_owned())
             .or_insert_with(|| json!([]))
             .as_array_mut()
-            .unwrap();
+            .context("claude hooks.PreToolUse must be JSON array")?;
         if !list
             .iter()
             .any(|e| entry_has_our_route(e, port, "/hook/question"))
@@ -443,7 +443,7 @@ fn install_claude(
             .entry("SessionStart".to_owned())
             .or_insert_with(|| json!([]))
             .as_array_mut()
-            .unwrap();
+            .context("claude hooks.SessionStart must be JSON array")?;
         if !list
             .iter()
             .any(|e| entry_has_our_route(e, port, "/hook/start"))
@@ -462,7 +462,7 @@ fn install_claude(
             .entry("PermissionDenied".to_owned())
             .or_insert_with(|| json!([]))
             .as_array_mut()
-            .unwrap();
+            .context("claude hooks.PermissionDenied must be JSON array")?;
         if !list
             .iter()
             .any(|e| entry_has_our_route(e, port, "/hook/denied"))
@@ -540,7 +540,7 @@ fn install_codex(settings_path: &Path, bin_path: &Path, port: u16) -> Result<Ins
             .entry((*ev).to_owned())
             .or_insert_with(|| json!([]))
             .as_array_mut()
-            .unwrap();
+            .with_context(|| format!("codex hooks.{ev} must be JSON array"))?;
         let has = list.iter().any(|e| {
             e.get("hooks").and_then(Value::as_array).is_some_and(|a| {
                 a.iter()
@@ -559,7 +559,7 @@ fn install_codex(settings_path: &Path, bin_path: &Path, port: u16) -> Result<Ins
         .entry("PermissionRequest".to_owned())
         .or_insert_with(|| json!([]))
         .as_array_mut()
-        .unwrap();
+        .context("codex hooks.PermissionRequest must be JSON array")?;
     let has_perm = perm_list.iter().any(|e| {
         e.get("hooks").and_then(Value::as_array).is_some_and(|a| {
             a.iter().any(|h| {
@@ -654,7 +654,7 @@ fn install_zcode(settings_path: &Path, bin_path: &Path, port: u16) -> Result<Ins
             .entry((*ev).to_owned())
             .or_insert_with(|| json!([]))
             .as_array_mut()
-            .unwrap();
+            .with_context(|| format!("zcode hooks.events.{ev} must be JSON array"))?;
         let exists = list.iter().any(|e| {
             e.get("hooks")
                 .and_then(Value::as_array)
@@ -1031,6 +1031,63 @@ pub fn uninstall_windows_service_in(startup_dir: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_hook_event_arrays_return_errors_without_writes() {
+        let bin = Path::new("D:/app/agents-station.exe");
+        for (agent, events) in [
+            (
+                "claude",
+                ["PermissionDenied"]
+                    .into_iter()
+                    .chain(CLAUDE_EVENTS.iter().copied())
+                    .collect::<Vec<_>>(),
+            ),
+            ("codex", CODEX_EVENTS.to_vec()),
+            ("zcode", ZCODE_EVENTS.to_vec()),
+        ] {
+            for event in events {
+                for malformed in [json!({}), Value::Null] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let settings = dir.path().join("settings.json");
+                    let cfg = if agent == "zcode" {
+                        json!({ "hooks": { "enabled": true, "events": { event: malformed } } })
+                    } else {
+                        json!({ "hooks": { event: malformed }, "statusLine": { "command": "echo previous" } })
+                    };
+                    let original = cfg.to_string();
+                    std::fs::write(&settings, &original).unwrap();
+
+                    let err = install_agent_hooks(agent, Some(&settings), bin, 4310)
+                        .expect_err("malformed hook arrays must return Err");
+                    assert!(err.to_string().contains(event), "{agent} {event}: {err}");
+                    assert_eq!(std::fs::read_to_string(&settings).unwrap(), original);
+                    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_hook_roots_return_errors_without_writes() {
+        let bin = Path::new("D:/app/agents-station.exe");
+        for agent in ["claude", "codex", "zcode"] {
+            let mut malformed = vec![Value::Null, json!({ "hooks": null })];
+            if agent == "zcode" {
+                malformed.push(json!({ "hooks": { "events": null } }));
+            }
+            for cfg in malformed {
+                let dir = tempfile::tempdir().unwrap();
+                let settings = dir.path().join("settings.json");
+                let original = cfg.to_string();
+                std::fs::write(&settings, &original).unwrap();
+
+                assert!(install_agent_hooks(agent, Some(&settings), bin, 4310).is_err());
+                assert_eq!(std::fs::read_to_string(&settings).unwrap(), original);
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            }
+        }
+    }
 
     #[test]
     fn all_five_agents_install_check_backup_preserve_keys_and_uninstall() {
