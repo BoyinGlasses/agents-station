@@ -98,7 +98,9 @@ fn main() {
     println!("cargo:rerun-if-changed=../../assets/icon-512.png");
     println!("cargo:rerun-if-changed=Cargo.toml");
 
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
+        || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
+    {
         return;
     }
 
