@@ -1,5 +1,4 @@
 [build]
-target-dir = "D:/mystation/cargo-target"
 jobs = 1
 
 [env]

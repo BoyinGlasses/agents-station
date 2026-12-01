@@ -99,7 +99,7 @@ if (!i18nOnly) {
   const dstFonts = path.join(assetsRoot, 'fonts');
   execFileSync(
     'cargo',
-    ['run', '-p', 'station-ui', '--bin', 'woff2_to_ttf', '--', srcFonts, dstFonts],
+    ['run', '-p', 'station-ui', '--features', 'woff2-tool', '--bin', 'woff2_to_ttf', '--', srcFonts, dstFonts],
     { cwd: repoRoot, stdio: 'inherit' },
   );
 
