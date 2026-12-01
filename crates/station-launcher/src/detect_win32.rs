@@ -114,7 +114,8 @@ fn resolve_msix_app_id(package_family: &str) -> Option<String> {
             break;
         }
         let name = String::from_utf16_lossy(&buf[..len as usize]);
-        if name.to_ascii_lowercase().starts_with(&prefix_low) {
+        let name_low = name.to_ascii_lowercase();
+        if name_low.starts_with(&format!("{prefix_low}_")) || name_low == prefix_low {
             matched_pkg = Some(name);
             break;
         }

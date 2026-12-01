@@ -8,7 +8,7 @@ use detect_win32::detect_builtin_harnesses;
 use focus_launch::{Win32WindowLauncher, WindowLauncher, lookup_running_window};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use station_core::hooks_cli::{install_agent_hooks, is_agent_hooked};
+use station_core::hooks_cli::{install_agent_hooks_with_data_dir, is_agent_hooked};
 use station_core::http::HarnessApi;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -43,6 +43,7 @@ pub struct HarnessView {
 
 pub struct HarnessService<L: WindowLauncher> {
     catalog: Mutex<HarnessCatalog>,
+    data_dir: Option<PathBuf>,
     builtins: Vec<HarnessEntry>,
     refresh_builtins: bool,
     launcher: L,
@@ -55,6 +56,7 @@ impl HarnessService<Win32WindowLauncher> {
     pub fn new_win32(data_dir: PathBuf, bin_path: PathBuf, port: u16) -> Self {
         Self {
             catalog: Mutex::new(HarnessCatalog::load_or_default(&data_dir)),
+            data_dir: Some(data_dir),
             builtins: detect_builtin_harnesses(),
             refresh_builtins: true,
             launcher: Win32WindowLauncher,
@@ -76,6 +78,7 @@ impl<L: WindowLauncher> HarnessService<L> {
     ) -> Self {
         Self {
             catalog: Mutex::new(catalog),
+            data_dir: None,
             builtins,
             refresh_builtins: false,
             launcher,
@@ -86,12 +89,12 @@ impl<L: WindowLauncher> HarnessService<L> {
     }
 
     fn entries(&self) -> Vec<HarnessEntry> {
-        let cat = self.catalog.lock().expect("catalog lock");
         let builtins = if self.refresh_builtins {
             detect_builtin_harnesses()
         } else {
             self.builtins.clone()
         };
+        let cat = self.catalog.lock().expect("catalog lock");
         cat.all_entries(builtins)
     }
 
@@ -158,7 +161,13 @@ impl<L: WindowLauncher> HarnessService<L> {
         if let Some(agent) = &entry.hook_agent {
             let ov = self.settings_overrides.get(agent).map(PathBuf::as_path);
             if !is_agent_hooked(agent, ov, self.port) {
-                let _ = install_agent_hooks(agent, ov, &self.bin_path, self.port)?;
+                let _ = install_agent_hooks_with_data_dir(
+                    agent,
+                    ov,
+                    self.data_dir.as_deref(),
+                    &self.bin_path,
+                    self.port,
+                )?;
             }
         }
 
@@ -196,12 +205,32 @@ impl<L: WindowLauncher> HarnessApi for HarnessService<L> {
                     .get("id")
                     .and_then(Value::as_str)
                     .unwrap_or("")
+                    .trim()
                     .to_owned();
                 let label = body
                     .get("label")
                     .and_then(Value::as_str)
-                    .unwrap_or(&id)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(id.as_str())
                     .to_owned();
+                if label.is_empty() || label.chars().any(char::is_control) || label.len() > 64 {
+                    bail!("invalid custom harness label");
+                }
+                let hook_agent = match body
+                    .get("hook_agent")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    None => None,
+                    Some(a)
+                        if matches!(a, "claude" | "codex" | "opencode" | "antigravity") =>
+                    {
+                        Some(a.to_owned())
+                    }
+                    Some(other) => bail!("unsupported hook_agent: {other}"),
+                };
                 let raw_path = body.get("path").and_then(Value::as_str).unwrap_or("");
                 let (validated_path, default_procs) = validate_custom_executable_path(raw_path)?;
                 let target = Some(
@@ -235,10 +264,7 @@ impl<L: WindowLauncher> HarnessApi for HarnessService<L> {
                 cat.upsert_custom(HarnessEntry {
                     id,
                     label,
-                    hook_agent: body
-                        .get("hook_agent")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
+                    hook_agent,
                     target,
                     custom: true,
                     process_names,
@@ -355,12 +381,17 @@ fn extract_lnk_target_exe_name(lnk_path: &std::path::Path) -> Option<String> {
     if let Some(found) = scan_text(&ascii) {
         return Some(found);
     }
-    let u16s: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .collect();
-    let wide = String::from_utf16_lossy(&u16s);
-    scan_text(&wide)
+    for slice in [&bytes[..], bytes.get(1..).unwrap_or(&[])] {
+        let u16s: Vec<u16> = slice
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let wide = String::from_utf16_lossy(&u16s);
+        if let Some(found) = scan_text(&wide) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 pub fn launcher_ready() -> bool {
@@ -802,6 +833,24 @@ mod tests {
                 Some("C:\\Users\\u\\AppData\\Roaming\\npm\\claude.exe")
             ),
             "npm CLI claude.exe must be excluded from Claude Desktop matching"
+        );
+    }
+
+    #[test]
+    fn extract_lnk_target_finds_odd_offset_utf16le_exe() {
+        let dir = tempfile::tempdir().unwrap();
+        let lnk = dir.path().join("OddOffset.lnk");
+        let mut payload = vec![0x4C, 0x00, 0x00, 0x00, 0x7F]; // odd byte misalignment before UTF-16LE
+        let wide: Vec<u16> = "C:\\Apps\\OddAligned.exe\0".encode_utf16().collect();
+        for u in wide {
+            payload.extend_from_slice(&u.to_le_bytes());
+        }
+        std::fs::write(&lnk, payload).unwrap();
+        let exe = extract_lnk_target_exe_name(&lnk);
+        assert_eq!(
+            exe.as_deref(),
+            Some("OddAligned.exe"),
+            "extract_lnk_target_exe_name must scan odd UTF-16LE byte alignments too"
         );
     }
 }

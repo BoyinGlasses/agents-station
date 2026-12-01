@@ -79,7 +79,8 @@ impl HarnessCatalog {
 
     pub fn remove_custom(&mut self, id: &str) -> Result<bool> {
         let before = self.custom.len();
-        self.custom.retain(|e| e.id != id);
+        let needle = id.trim();
+        self.custom.retain(|e| !e.id.eq_ignore_ascii_case(needle));
         if self.custom.len() != before {
             self.save()?;
             Ok(true)
@@ -136,5 +137,25 @@ mod tests {
         let after_del = HarnessCatalog::load_or_default(dir.path());
         assert_eq!(after_del.custom_entries().len(), 1);
         assert_eq!(after_del.custom_entries()[0].id, "code");
+    }
+
+    #[test]
+    fn remove_custom_is_case_insensitive() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cat = HarnessCatalog::load_or_default(dir.path());
+        cat.upsert_custom(HarnessEntry {
+            id: "MyTool".to_owned(),
+            label: "My Tool".to_owned(),
+            hook_agent: None,
+            target: Some(LaunchTarget::Exe(PathBuf::from("C:/Apps/MyTool.exe"))),
+            custom: true,
+            process_names: vec!["MyTool.exe".to_owned()],
+        })
+        .unwrap();
+        assert!(
+            cat.remove_custom("MYTOOL").unwrap(),
+            "remove_custom must match custom harness id case-insensitively"
+        );
+        assert!(cat.custom_entries().is_empty());
     }
 }

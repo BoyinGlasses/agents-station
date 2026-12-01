@@ -176,21 +176,27 @@ mod win32_impl {
         }
 
         fn launch_target(&self, target: &LaunchTarget) -> Result<()> {
-            let file_str = match target {
-                LaunchTarget::Exe(p) | LaunchTarget::Shortcut(p) => {
-                    p.to_string_lossy().into_owned()
+            let (file_str, work_dir) = match target {
+                LaunchTarget::Exe(p) | LaunchTarget::Shortcut(p) => (
+                    p.to_string_lossy().into_owned(),
+                    p.parent()
+                        .filter(|d| !d.as_os_str().is_empty())
+                        .map(|d| to_wide(&d.to_string_lossy())),
+                ),
+                LaunchTarget::MsixAumid { aumid, .. } => {
+                    (format!("shell:AppsFolder\\{aumid}"), None)
                 }
-                LaunchTarget::MsixAumid { aumid, .. } => format!("shell:AppsFolder\\{aumid}"),
             };
             let verb = to_wide("open");
             let file = to_wide(&file_str);
+            let dir_ptr = work_dir.as_ref().map_or(std::ptr::null(), |w| w.as_ptr());
             let hinst = unsafe {
                 ShellExecuteW(
                     std::ptr::null_mut(),
                     verb.as_ptr(),
                     file.as_ptr(),
                     std::ptr::null(),
-                    std::ptr::null(),
+                    dir_ptr,
                     SW_SHOWNORMAL,
                 )
             };
