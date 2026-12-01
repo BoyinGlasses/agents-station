@@ -142,6 +142,7 @@ pub struct ClaudeAccounts {
     accounts_root: PathBuf,
     data: ClaudeAccountsFile,
     active_login: Option<Arc<Mutex<ClaudeLoginState>>>,
+    switched_at: HashMap<String, Instant>,
 }
 
 impl Drop for ClaudeAccounts {
@@ -178,6 +179,7 @@ impl ClaudeAccounts {
             accounts_root,
             data,
             active_login: None,
+            switched_at: HashMap::new(),
         };
         mgr.ensure_order_consistent();
         mgr
@@ -856,12 +858,13 @@ impl ClaudeAccounts {
         self.data.auto
     }
 
-    /// Reads the active account's OAuth access token from its snapshot or config dir.
+    /// Reads the active account's OAuth access token from main_dir first, then config dir or snapshot.
     pub fn active_oauth_access_token(&self) -> Option<String> {
         let active = &self.data.active;
         let cand_paths = [
-            self.snapshot_cred_path(active),
+            self.main_dir.join(CREDENTIALS_FILE),
             self.dir_for(active).join(CREDENTIALS_FILE),
+            self.snapshot_cred_path(active),
         ];
         for p in cand_paths {
             if let Ok(raw) = std::fs::read_to_string(p)
@@ -880,21 +883,41 @@ impl ClaudeAccounts {
 
     /// Auto-switches to the next snapshotted account in `order` when quota reaches >= 98%.
     pub fn auto_switch_at_98pct(&mut self, used_pct: f64) -> Option<String> {
-        if !self.data.auto || !used_pct.is_finite() || used_pct < 98.0 {
+        if !self.data.auto
+            || !used_pct.is_finite()
+            || used_pct < 98.0
+            || self.data.order.is_empty()
+        {
             return None;
         }
-        let next = self
+        let len = self.data.order.len();
+        let active_idx = self
             .data
             .order
             .iter()
+            .position(|s| *s == self.data.active)
+            .unwrap_or(0);
+        let now = Instant::now();
+        let cooldown = Duration::from_secs(600);
+        let next = (1..=len)
+            .filter_map(|off| self.data.order.get((active_idx + off) % len))
             .find(|s| {
                 **s != self.data.active
-                    && (self.snapshot_cred_path(s).is_file()
-                        || self.dir_for(s).join(CREDENTIALS_FILE).is_file())
+                    && self
+                        .switched_at
+                        .get(s.as_str())
+                        .is_none_or(|t| now.saturating_duration_since(*t) >= cooldown)
+                    && self.snapshot_cred_path(s).is_file()
             })?
             .clone();
+        let prev = self.data.active.clone();
         let res = self.switch_to(&next);
-        (res.get("ok").and_then(Value::as_bool) == Some(true)).then_some(next)
+        if res.get("ok").and_then(Value::as_bool) == Some(true) {
+            self.switched_at.insert(prev, Instant::now());
+            Some(next)
+        } else {
+            None
+        }
     }
 }
 
@@ -1239,6 +1262,81 @@ exit 1\n",
                 .unwrap()
                 .contains("tok-main"),
             "global .credentials.json must stay on main"
+        );
+    }
+
+    #[test]
+    fn claude_auto_switch_rotates_past_second_account_to_third() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let main_dir = dir.path().join(".claude");
+        std::fs::create_dir_all(&main_dir).unwrap();
+        std::fs::write(
+            main_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"tok-main"}}"#,
+        )
+        .unwrap();
+        let mut mgr = ClaudeAccounts::load(&data_dir, &main_dir);
+        assert_eq!(mgr.mutate("save", &json!({ "name": "" }))["ok"], true);
+
+        for slot in ["b", "c"] {
+            assert_eq!(mgr.mutate("prepare", &json!({ "name": slot }))["ok"], true);
+            std::fs::write(
+                main_dir.join(".credentials.json"),
+                format!(r#"{{"claudeAiOauth":{{"accessToken":"tok-{slot}"}}}}"#),
+            )
+            .unwrap();
+            assert_eq!(mgr.mutate("save", &json!({ "name": slot }))["ok"], true);
+        }
+        assert_eq!(mgr.mutate("switch", &json!({ "name": "" }))["ok"], true);
+        assert_eq!(mgr.mutate("auto", &json!({ "on": true }))["ok"], true);
+
+        assert_eq!(mgr.auto_switch_at_98pct(98.0).as_deref(), Some("b"));
+        assert_eq!(
+            mgr.auto_switch_at_98pct(98.0).as_deref(),
+            Some("c"),
+            "98% auto-switch from B must rotate forward to C instead of bouncing back to main"
+        );
+        assert_eq!(
+            mgr.auto_switch_at_98pct(98.0),
+            None,
+            "recently switched seats within 10 minutes must not ping-pong"
+        );
+    }
+
+    #[test]
+    fn claude_active_oauth_reads_main_dir_before_stale_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let main_dir = dir.path().join(".claude");
+        std::fs::create_dir_all(&main_dir).unwrap();
+        std::fs::write(
+            main_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"tok-main"}}"#,
+        )
+        .unwrap();
+        let mut mgr = ClaudeAccounts::load(&data_dir, &main_dir);
+        mgr.mutate("save", &json!({ "name": "" }));
+        mgr.mutate("prepare", &json!({ "name": "work" }));
+        std::fs::write(
+            main_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"tok-stale"}}"#,
+        )
+        .unwrap();
+        mgr.mutate("save", &json!({ "name": "work" }));
+        mgr.mutate("switch", &json!({ "name": "work" }));
+
+        // Simulate CLI refreshing live credentials in main_dir after snapshot was written.
+        std::fs::write(
+            main_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"tok-fresh"}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            mgr.active_oauth_access_token().as_deref(),
+            Some("tok-fresh"),
+            "active_oauth_access_token must read live main_dir credentials before stale snapshot"
         );
     }
 }

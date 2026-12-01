@@ -5,7 +5,8 @@ use crate::shared::cache_clock::cache_from_status;
 use crate::shared::danger::danger_key;
 use crate::state::mac_hold::{
     BAR_ALIVE_MS, DENY_HOLD_MS, HoldDecision, HoldInput, PHONE_HOLD_MS, WATCH_BACK_POLL_MS,
-    effective_bar_hold_ms, effective_hold_ms, hold_plan, wait_header_ms, watch_back_released,
+    effective_bar_hold_ms, effective_hold_ms, hold_plan, wait_header_ms_with_cap,
+    watch_back_released,
 };
 use crate::state::overlap::{file_of, is_edit_tool};
 use crate::state::sessions::{PendingPerm, classify_tool, clip, now_ms, one_line};
@@ -209,8 +210,7 @@ pub async fn post_event(
                         .raw
                         .get("seat_switched")
                         .and_then(Value::as_bool)
-                        .unwrap_or(false)
-                        || rate_limited;
+                        .unwrap_or(false);
                     if rate_limited {
                         let switched = match ev.agent.as_str() {
                             "claude" => state
@@ -574,8 +574,11 @@ pub(crate) fn compute_hold_plan(state: &AppState, headers: &HeaderMap, normal_ms
         f64::INFINITY
     };
 
-    let header_ms = wait_header_ms(headers.get("x-office-wait").and_then(|v| v.to_str().ok()));
     let max_phone_cap = PHONE_HOLD_MS.max(normal_ms);
+    let header_ms = wait_header_ms_with_cap(
+        headers.get("x-office-wait").and_then(|v| v.to_str().ok()),
+        max_phone_cap,
+    );
     let phone_ms = header_ms.unwrap_or(normal_ms).min(max_phone_cap);
     let plan = hold_plan(HoldInput {
         focused,
@@ -711,6 +714,35 @@ fn is_no_verdict_reason(reason: &str) -> bool {
         || lower.starts_with("classifier unavailable")
 }
 
+fn normalize_hook_sid(body: &Value) -> (String, String) {
+    let agent = body
+        .get("agent")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("claude")
+        .to_owned();
+    let raw_sid = body
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if raw_sid.is_empty() {
+        return (String::new(), agent);
+    }
+    let sid = if agent != "claude" {
+        let prefix = format!("{agent}:");
+        if raw_sid.starts_with(&prefix) {
+            raw_sid.to_owned()
+        } else {
+            format!("{prefix}{raw_sid}")
+        }
+    } else {
+        raw_sid.to_owned()
+    };
+    (sid, agent)
+}
+
 pub async fn post_hook_permission(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -720,7 +752,7 @@ pub async fn post_hook_permission(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
     enforce_hook_loopback(peer, via_tunnel, &headers)?;
-    let sid = body.get("session_id").and_then(Value::as_str).unwrap_or("");
+    let (sid, agent) = normalize_hook_sid(&body);
     let tool_name = body.get("tool_name").and_then(Value::as_str).unwrap_or("tool");
     if sid.is_empty() || matches!(tool_name, "AskUserQuestion" | "ExitPlanMode") {
         return Ok(Json(json!({})));
@@ -745,11 +777,6 @@ pub async fn post_hook_permission(
         .and_then(|c| Path::new(c).file_name())
         .and_then(|n| n.to_str())
         .map(str::to_owned);
-    let agent = body
-        .get("agent")
-        .and_then(Value::as_str)
-        .unwrap_or("claude")
-        .to_owned();
 
     let (tx, rx) = oneshot::channel();
     let (perm_id, push_title, push_body) = {
@@ -757,7 +784,7 @@ pub async fn post_hook_permission(
         let perm_id = format!("p_{}_{}", ts, office.next_seq());
         let name = office
             .sessions
-            .get(sid)
+            .get(&sid)
             .map(|s| s.name.clone())
             .or(cwd_name)
             .unwrap_or(agent);
@@ -765,7 +792,7 @@ pub async fn post_hook_permission(
         let push_body = detail.clone();
         let perm = PendingPerm {
             id: perm_id.clone(),
-            sess: sid.to_owned(),
+            sess: sid,
             name,
             kind: "perm".to_owned(),
             tool_type: summary.kind,
@@ -775,7 +802,7 @@ pub async fn post_hook_permission(
             created_at: ts,
         };
         let suggestions = body.get("permission_suggestions").cloned();
-        office.register_hold_full(perm, tx, Some(tool_input.clone()), suggestions);
+        office.register_hold_with_ttl(perm, tx, Some(tool_input.clone()), suggestions, hold_ms);
         (perm_id, push_title, push_body)
     };
     if hold.by == Some("phone") {
@@ -795,7 +822,7 @@ pub async fn post_hook_question(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
     enforce_hook_loopback(peer, via_tunnel, &headers)?;
-    let sid = body.get("session_id").and_then(Value::as_str).unwrap_or("");
+    let (sid, agent) = normalize_hook_sid(&body);
     let tool_name = body.get("tool_name").and_then(Value::as_str).unwrap_or("");
     if sid.is_empty() || !matches!(tool_name, "AskUserQuestion" | "ExitPlanMode") {
         return Ok(Json(json!({})));
@@ -849,15 +876,15 @@ pub async fn post_hook_question(
         let perm_id = format!("q_{}_{}", ts, office.next_seq());
         let name = office
             .sessions
-            .get(sid)
+            .get(&sid)
             .map(|s| s.name.clone())
             .or(cwd_name)
-            .unwrap_or_else(|| "claude".to_owned());
+            .unwrap_or(agent);
         let push_title = format!("{name} · {label}");
         let push_body = detail.clone();
         let perm = PendingPerm {
             id: perm_id.clone(),
-            sess: sid.to_owned(),
+            sess: sid,
             name,
             kind: kind.to_owned(),
             tool_type: tool_type.to_owned(),
@@ -866,7 +893,7 @@ pub async fn post_hook_question(
             danger: None,
             created_at: ts,
         };
-        office.register_hold_with_input(perm, tx, Some(tool_input));
+        office.register_hold_with_ttl(perm, tx, Some(tool_input), None, hold_ms);
         (perm_id, push_title, push_body)
     };
     if hold.by == Some("phone") {
@@ -886,11 +913,8 @@ pub async fn post_hook_denied(
 ) -> Result<Json<Value>, StatusCode> {
     enforce_hook_loopback(peer, via_tunnel, &headers)?;
     let ts = now_ms();
-    let sid = body
-        .get("session_id")
-        .and_then(Value::as_str)
-        .unwrap_or("claude")
-        .to_owned();
+    let (norm_sid, agent) = normalize_hook_sid(&body);
+    let sid = if norm_sid.is_empty() { agent } else { norm_sid };
     let reason = body.get("reason").and_then(Value::as_str).unwrap_or("");
     let can_retry = !is_no_verdict_reason(reason);
     let hold = if can_retry {
@@ -1805,5 +1829,112 @@ mod tests {
         assert_eq!(s.ctx_tokens, 42_000);
         assert_eq!(s.ctx_max, 200_000);
         assert!(s.rate_limits.is_some());
+    }
+
+    #[tokio::test]
+    async fn hook_permission_prefixes_codex_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        state.office.lock().unwrap().presence_focused = true;
+        let app = build_router(Arc::clone(&state));
+
+        let payload = json!({
+            "agent": "codex",
+            "session_id": "cx-perm-1",
+            "tool_name": "Bash",
+            "tool_input": { "command": "ls" }
+        });
+        let app_hook = app.clone();
+        let hook_task = tokio::spawn(async move {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/hook/permission")
+                .header("host", "127.0.0.1:4310")
+                .header("content-type", "application/json")
+                .header("x-office-wait", "5")
+                .body(Body::from(payload.to_string()))
+                .unwrap();
+            app_hook.oneshot(req).await.unwrap()
+        });
+
+        let perm_id = wait_for_pending_id(&state).await;
+        let perm_sess = state
+            .office
+            .lock()
+            .unwrap()
+            .pending_perms
+            .get(&perm_id)
+            .map(|p| p.sess.clone());
+        assert_eq!(
+            perm_sess.as_deref(),
+            Some("codex:cx-perm-1"),
+            "non-Claude hook permissions must prefix sid with '{{agent}}:'"
+        );
+
+        let decide_req = Request::builder()
+            .method("POST")
+            .uri("/api/perm")
+            .header("host", "127.0.0.1:4310")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "id": perm_id, "choice": "allow" }).to_string()))
+            .unwrap();
+        assert_eq!(app.oneshot(decide_req).await.unwrap().status(), StatusCode::OK);
+        let _ = hook_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn long_bg_hold_survives_reap_stale_past_10_minutes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        state.office.lock().unwrap().presence_focused = true;
+        let app = build_router(Arc::clone(&state));
+
+        let payload = json!({
+            "session_id": "s-bg-24h",
+            "tool_name": "Bash",
+            "tool_input": { "command": "cargo test" }
+        });
+        let app_hook = app.clone();
+        let hook_task = tokio::spawn(async move {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/hook/permission?long=1")
+                .header("host", "127.0.0.1:4310")
+                .header("content-type", "application/json")
+                .header("x-office-wait", "86400")
+                .body(Body::from(payload.to_string()))
+                .unwrap();
+            app_hook.oneshot(req).await.unwrap()
+        });
+
+        let perm_id = wait_for_pending_id(&state).await;
+        let created_at = state
+            .office
+            .lock()
+            .unwrap()
+            .pending_perms
+            .get(&perm_id)
+            .map(|p| p.created_at)
+            .unwrap();
+
+        let survived = {
+            let mut office = state.office.lock().unwrap();
+            let _ = office.reap_stale(created_at + 15 * 60_000, 0);
+            office.pending_perms.contains_key(&perm_id)
+        };
+        assert!(
+            survived,
+            "long=1 24h hold must survive reap_stale past the 10-minute default PERM_TTL_MS"
+        );
+
+        let decide_req = Request::builder()
+            .method("POST")
+            .uri("/api/perm")
+            .header("host", "127.0.0.1:4310")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "id": perm_id, "choice": "allow" }).to_string()))
+            .unwrap();
+        assert_eq!(app.oneshot(decide_req).await.unwrap().status(), StatusCode::OK);
+        let _ = hook_task.await.unwrap();
     }
 }

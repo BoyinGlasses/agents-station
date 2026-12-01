@@ -7,6 +7,7 @@ use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -192,6 +193,7 @@ pub struct CodexAccounts {
     seat_text: Option<String>,
     seat_note: String,
     active_login: Option<Arc<Mutex<CodexLoginState>>>,
+    switched_at: HashMap<String, Instant>,
 }
 
 impl Drop for CodexAccounts {
@@ -234,6 +236,7 @@ impl CodexAccounts {
             seat_text: None,
             seat_note: String::new(),
             active_login: None,
+            switched_at: HashMap::new(),
         }
     }
 
@@ -781,24 +784,47 @@ impl CodexAccounts {
 
     /// Auto-switches Codex seat to the next eligible copy when rate limits hit >= 98%.
     pub fn auto_switch_at_98pct(&mut self, used_pct: f64) -> Option<String> {
-        if !self.data.auto || !used_pct.is_finite() || used_pct < 98.0 {
+        if !self.data.auto
+            || !used_pct.is_finite()
+            || used_pct < 98.0
+            || self.data.accounts.is_empty()
+        {
             return None;
         }
-        let next = self
+        let len = self.data.accounts.len();
+        let active_idx = self
             .data
             .accounts
             .iter()
+            .position(|a| Some(a.slug.as_str()) == self.seat_id.as_deref())
+            .unwrap_or(0);
+        let now = Instant::now();
+        let cooldown = Duration::from_secs(600);
+        let next = (1..=len)
+            .filter_map(|off| self.data.accounts.get((active_idx + off) % len))
             .find(|a| {
                 Some(a.slug.as_str()) != self.seat_id.as_deref()
                     && !a.later
+                    && self
+                        .switched_at
+                        .get(&a.slug)
+                        .is_none_or(|t| now.saturating_duration_since(*t) >= cooldown)
                     && self
                         .copy_auth_file(&a.slug)
                         .is_some_and(|p| p.is_file())
             })?
             .slug
             .clone();
+        let prev = self.seat_id.clone();
         let res = self.mutate("use", &json!({ "id": next }));
-        (res.get("ok").and_then(Value::as_bool) == Some(true)).then_some(next)
+        if res.get("ok").and_then(Value::as_bool) == Some(true) {
+            if let Some(prev_slug) = prev {
+                self.switched_at.insert(prev_slug, Instant::now());
+            }
+            Some(next)
+        } else {
+            None
+        }
     }
 }
 

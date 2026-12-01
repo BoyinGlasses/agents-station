@@ -2676,18 +2676,30 @@ fn parse_answers_map(
             return None;
         }
         if let Some(qs) = expected_qs {
+            let mut mapped = obj.clone();
             for q in qs {
                 let Some(q_text) = q.get("question").and_then(Value::as_str) else {
                     continue;
                 };
-                let ok = obj
+                if obj
                     .get(q_text)
                     .and_then(Value::as_str)
-                    .is_some_and(|v| !v.trim().is_empty());
-                if !ok {
-                    return None;
+                    .is_some_and(|v| !v.trim().is_empty())
+                {
+                    continue;
                 }
+                let redacted_q = crate::redact::redact(q_text);
+                let Some(ans) = obj
+                    .get(&redacted_q)
+                    .and_then(Value::as_str)
+                    .filter(|v| !v.trim().is_empty())
+                else {
+                    return None;
+                };
+                mapped.remove(&redacted_q);
+                mapped.insert(q_text.to_owned(), Value::String(ans.to_owned()));
             }
+            return Some(mapped);
         }
         return Some(obj.clone());
     }
@@ -5533,6 +5545,7 @@ mod tests {
                     "session_id": sid,
                     "hook_event_name": "StopFailure",
                     "error": "rate_limit",
+                    "seat_switched": true,
                     "cwd": ws.to_string_lossy()
                 })
                 .to_string(),
@@ -7244,5 +7257,20 @@ mod tests {
             reply,
             crate::store::agent_rpc::ApprovalReply::Answers(json!({ "Which env?": "prod" }))
         );
+    }
+
+    #[test]
+    fn parse_answers_map_accepts_redacted_question_key() {
+        let q = "Connect to 127.0.0.1?";
+        let redacted_q = crate::redact::redact(q);
+        let tool_input = serde_json::json!({
+            "questions": [{ "question": q }]
+        });
+        let mut ans = serde_json::Map::new();
+        ans.insert(redacted_q, serde_json::Value::String("yes".to_owned()));
+        let body = serde_json::json!({ "answers": ans });
+        let map = crate::http::api::parse_answers_map(&body, Some(&tool_input))
+            .expect("redacted question key from wire payload must match raw question");
+        assert_eq!(map.get(q).and_then(serde_json::Value::as_str), Some("yes"));
     }
 }
