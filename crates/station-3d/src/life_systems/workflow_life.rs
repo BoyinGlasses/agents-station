@@ -833,6 +833,7 @@ pub fn spawn_workflow_life_with_chibi(
                 home_pos: Vec3::new(postman_pos.x, 0.0, postman_pos.z),
             },
             crate::people::ChibiScale(1.0),
+            crate::people::ManualChibiTransform,
             Visibility::Hidden,
         ));
     } else {

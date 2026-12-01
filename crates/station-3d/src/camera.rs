@@ -568,7 +568,11 @@ pub fn spawn_fp_avatar(
     );
     commands
         .entity(ent)
-        .insert((FirstPersonAvatar, Visibility::Hidden));
+        .insert((
+            FirstPersonAvatar,
+            crate::people::ManualChibiTransform,
+            Visibility::Hidden,
+        ));
     ent
 }
 

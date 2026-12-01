@@ -103,7 +103,7 @@ fn send_home(
     *vis = Visibility::Visible;
     let anim = return_arrive_anim(live, recalled);
     sync_home_lifecycle(lifecycle, anim);
-    if chibi.base_pos.z > 8.5 || chibi.base_pos.x.abs() > 8.0 {
+    if crate::nav::is_outside_layout(nav.layout(), chibi.base_pos) {
         let path = nav.find_return_from_outdoor(chibi.base_pos, routine.home_pos);
         walker.set_path(path, routine.home_yaw, routine.home_sit, anim);
         walker.speed = 3.2;

@@ -549,6 +549,7 @@ pub fn spawn_drill_and_lift_service_with_chibi(
         commands.entity(tech_ent).insert((
             LiftTechPart { base_pos: tech_pos },
             crate::people::ChibiScale(1.0),
+            crate::people::ManualChibiTransform,
             Visibility::Hidden,
         ));
     } else {
@@ -873,7 +874,10 @@ pub fn update_drill_and_lift_system(
                                 if let Some(mut evac) = evac_opt
                                     && !evac.returning
                                 {
-                                    let ret = if chibi.base_pos.z > 8.5 || chibi.base_pos.x < -8.0 {
+                                    let ret = if crate::nav::is_outside_layout(
+                                        graph.layout(),
+                                        chibi.base_pos,
+                                    ) {
                                         graph.find_return_from_outdoor(chibi.base_pos, evac.home_pos)
                                     } else {
                                         graph.shortest_path(chibi.base_pos, evac.home_pos)
@@ -907,14 +911,20 @@ pub fn update_drill_and_lift_system(
                 };
                 if !evac.returning {
                     if let Some(graph) = nav.as_deref() {
-                        walker.set_destination(
-                            graph,
-                            chibi.base_pos,
-                            evac.home_pos,
-                            evac.home_yaw,
-                            evac.home_sit,
-                            evac.home_anim,
-                        );
+                        if crate::nav::is_outside_layout(graph.layout(), chibi.base_pos) {
+                            let ret = graph.find_return_from_outdoor(chibi.base_pos, evac.home_pos);
+                            walker.set_path(ret, evac.home_yaw, evac.home_sit, evac.home_anim);
+                            walker.speed = 3.8;
+                        } else {
+                            walker.set_destination(
+                                graph,
+                                chibi.base_pos,
+                                evac.home_pos,
+                                evac.home_yaw,
+                                evac.home_sit,
+                                evac.home_anim,
+                            );
+                        }
                     }
                     evac.returning = true;
                 } else if !walker.is_walking() {

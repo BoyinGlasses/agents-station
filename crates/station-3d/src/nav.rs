@@ -322,6 +322,12 @@ pub fn build_partition_walls(layout: OfficeLayout) -> Vec<WallSegment> {
     walls
 }
 
+/// Returns `true` when `pos` lies outside the indoor footprint of `layout` (plus doorway margin),
+/// avoiding wall-clipping false positives inside Pro's right wing (`x > 8`) or HQ's deep wing (`z > 8.5`).
+pub fn is_outside_layout(layout: OfficeLayout, pos: Vec3) -> bool {
+    !LayoutSpec::for_layout(layout).inside(pos.x, pos.z, -0.35)
+}
+
 impl NavGraph {
     pub fn for_layout(layout: OfficeLayout) -> Self {
         let spec = LayoutSpec::for_layout(layout);
@@ -1552,5 +1558,21 @@ mod tests {
         let route = nav.find_outdoor_route(OutdoorDest::QuanNhau);
         let end = *route.last().expect("non-empty route");
         assert!((end.x - 19.2).abs() < 1e-4 && (end.z - 15.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn is_outside_layout_treats_pro_and_hq_wings_as_indoor() {
+        assert!(
+            !is_outside_layout(OfficeLayout::Pro, Vec3::new(11.0, 0.0, 4.0)),
+            "Pro right wing (x=11, z=4) must be treated as indoor"
+        );
+        assert!(
+            !is_outside_layout(OfficeLayout::Hq, Vec3::new(4.0, 0.0, 20.0)),
+            "HQ deep wing (x=4, z=20) must be treated as indoor"
+        );
+        assert!(
+            is_outside_layout(OfficeLayout::Pro, Vec3::new(-9.6, 0.0, 12.0)),
+            "Sidewalk position (-9.6, 12.0) must be treated as outdoor"
+        );
     }
 }

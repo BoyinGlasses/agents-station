@@ -24,6 +24,12 @@ pub const TEAM_LINE_DASHES: usize = 8;
 #[derive(Component, Debug, Clone, Copy)]
 pub struct PreviewCastWorker;
 
+/// Marker on custom-positioned chibis (`FirstPersonAvatar`, `LiftTechPart`, `PostmanActor`)
+/// whose root `Transform.translation`/`rotation` are driven by their own controller systems
+/// rather than `animate_chibis_system`.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct ManualChibiTransform;
+
 /// Marker on dynamically synced 3D workers tied 1:1 to a live `OfficeState` session.
 #[derive(Component, Debug, Clone)]
 pub struct LiveSessionWorker {
@@ -1311,6 +1317,7 @@ pub fn animate_chibis_system(
         Option<&WorkerLifecycle>,
         Option<&mut ChibiPoseState>,
         Option<&mut OuterwearRig>,
+        Has<ManualChibiTransform>,
     )>,
     mut transforms: Query<&mut Transform>,
     mut visibilities: Query<&mut Visibility>,
@@ -1328,6 +1335,7 @@ pub fn animate_chibis_system(
         lifecycle,
         pose_state_opt,
         outer_opt,
+        manual_tf,
     ) in &mut workers
     {
         let ph = t + w.phase;
@@ -1440,24 +1448,26 @@ pub fn animate_chibis_system(
 
         if let Ok(mut root_tf) = transforms.get_mut(root) {
             root_tf.scale = Vec3::splat(scale);
-            if let Some(p) = patrol {
-                let u = ((t * p.speed + w.phase).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
-                let next = p.a.lerp(p.b, u);
-                let dir = if (t * p.speed + w.phase).cos() >= 0.0 {
-                    p.b - p.a
+            if !manual_tf {
+                if let Some(p) = patrol {
+                    let u = ((t * p.speed + w.phase).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+                    let next = p.a.lerp(p.b, u);
+                    let dir = if (t * p.speed + w.phase).cos() >= 0.0 {
+                        p.b - p.a
+                    } else {
+                        p.a - p.b
+                    };
+                    root_tf.translation = next + Vec3::Y * (pose.root_y_offset * scale);
+                    root_tf.rotation = Quat::from_rotation_y(dir.x.atan2(dir.z));
                 } else {
-                    p.a - p.b
-                };
-                root_tf.translation = next + Vec3::Y * (pose.root_y_offset * scale);
-                root_tf.rotation = Quat::from_rotation_y(dir.x.atan2(dir.z));
-            } else {
-                root_tf.translation = w.base_pos + Vec3::Y * (pose.root_y_offset * scale);
-                let extra_yaw = if anim == WorkerAnim::Sing {
-                    (t * 2.2 + w.phase).sin() * 0.18
-                } else {
-                    0.0
-                };
-                root_tf.rotation = Quat::from_rotation_y(w.base_yaw + extra_yaw);
+                    root_tf.translation = w.base_pos + Vec3::Y * (pose.root_y_offset * scale);
+                    let extra_yaw = if anim == WorkerAnim::Sing {
+                        (t * 2.2 + w.phase).sin() * 0.18
+                    } else {
+                        0.0
+                    };
+                    root_tf.rotation = Quat::from_rotation_y(w.base_yaw + extra_yaw);
+                }
             }
         }
 
