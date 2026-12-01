@@ -344,12 +344,11 @@ pub(super) fn try_handle(
                     let _ = query_tx.try_send(RemoteQueryCmd::FetchLog { session_id });
                 }
                 BridgeBackend::InProcess { app_state, .. } => {
-                    let (tp, feed_fallback) = {
+                    let (tp, sess_agent, ag_brain_dir, claude_projects_dir, feed_fallback) = {
                         let office = app_state.office.lock().unwrap_or_else(|e| e.into_inner());
-                        let tp = office
-                            .sessions
-                            .get(&session_id)
-                            .and_then(|s| s.transcript_path.clone());
+                        let sess = office.sessions.get(&session_id);
+                        let tp = sess.and_then(|s| s.transcript_path.clone());
+                        let ag = sess.map(|s| s.agent.clone()).unwrap_or_default();
                         let fb: Vec<SessionLogItem> = office
                             .feed
                             .iter()
@@ -361,18 +360,43 @@ pub(super) fn try_handle(
                                 tool_type: Some(f.kind.clone()),
                             })
                             .collect();
-                        (tp, fb)
+                        let brain_dir = app_state
+                            .ag_watcher
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .brain_dir()
+                            .to_path_buf();
+                        let projects_dir = app_state.claude_dir.join("projects");
+                        (tp, ag, brain_dir, projects_dir, fb)
                     };
-                    if let Some(path) = tp {
-                        let async_tx = bridge.async_tx.clone();
-                        let sid = session_id.clone();
-                        std::thread::spawn(move || {
-                            let hist =
-                                station_core::store::codex_history::read_codex_history(&path, 120);
-                            let items: Vec<SessionLogItem> = if hist.is_empty() {
-                                feed_fallback
-                            } else {
-                                hist.into_iter()
+                    let async_tx = bridge.async_tx.clone();
+                    let sid = session_id.clone();
+                    std::thread::spawn(move || {
+                        let is_antigravity =
+                            sess_agent == "antigravity" || sid.starts_with("antigravity:");
+                        let is_opencode = sess_agent == "opencode";
+                        let is_codex = sess_agent == "codex" || sid.starts_with("codex:");
+                        let loaded: Vec<SessionLogItem> = if is_antigravity {
+                            station_core::store::antigravity_runs::read_antigravity_transcript(
+                                &ag_brain_dir,
+                                &sid,
+                                120,
+                            )
+                            .into_iter()
+                            .map(|m| SessionLogItem {
+                                role: m.role,
+                                text: m.text,
+                                ts: String::new(),
+                                tool_type: None,
+                            })
+                            .collect()
+                        } else if is_opencode {
+                            tp.as_deref()
+                                .map(|path| {
+                                    station_core::store::antigravity_runs::read_opencode_history(
+                                        path, 120,
+                                    )
+                                    .into_iter()
                                     .map(|m| SessionLogItem {
                                         role: m.role,
                                         text: m.text,
@@ -380,15 +404,78 @@ pub(super) fn try_handle(
                                         tool_type: None,
                                     })
                                     .collect()
+                                })
+                                .unwrap_or_default()
+                        } else if is_codex {
+                            tp.as_deref()
+                                .map(|path| {
+                                    let codex_root =
+                                        station_core::config::home_dir().join(".codex");
+                                    let hist = if path.starts_with(&codex_root) {
+                                        station_core::store::codex_history::read_codex_history_verified(
+                                            path,
+                                            &codex_root,
+                                            sid.strip_prefix("codex:"),
+                                            120,
+                                        )
+                                    } else {
+                                        station_core::store::codex_history::read_codex_history(
+                                            path, 120,
+                                        )
+                                    };
+                                    hist.into_iter()
+                                        .map(|m| SessionLogItem {
+                                            role: m.role,
+                                            text: m.text,
+                                            ts: String::new(),
+                                            tool_type: None,
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        } else {
+                            let res = if let Some(path) = tp.as_deref() {
+                                station_core::store::transcripts::read_structured_log_path(
+                                    path, None, true, 120,
+                                )
+                            } else {
+                                station_core::store::transcripts::read_structured_log(
+                                    &claude_projects_dir,
+                                    &sid,
+                                    None,
+                                    true,
+                                    120,
+                                )
                             };
-                            let _ = async_tx.try_send(BridgeAsyncResult::SessionLog {
-                                session_id: sid,
-                                items,
-                            });
+                            res.ok()
+                                .map(|r| {
+                                    r.items
+                                        .into_iter()
+                                        .filter(|it| !it.text.trim().is_empty())
+                                        .map(|it| SessionLogItem {
+                                            role: it.role,
+                                            text: it.text,
+                                            ts: if it.ts > 0 {
+                                                format_hhmm_ms(it.ts)
+                                            } else {
+                                                String::new()
+                                            },
+                                            tool_type: it.kind,
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        };
+                        let items = if loaded.is_empty() {
+                            feed_fallback
+                        } else {
+                            loaded
+                        };
+                        let _ = async_tx.try_send(BridgeAsyncResult::SessionLog {
+                            session_id: sid,
+                            items,
                         });
-                    } else if !feed_fallback.is_empty() {
-                        ui.session_logs.insert(session_id, feed_fallback);
-                    }
+                    });
                 }
                 BridgeBackend::BindError { .. } => {
                     ui.push_toast(
@@ -995,7 +1082,7 @@ pub(super) fn try_handle(
                                 "model": model,
                                 "dir": target_dir,
                                 "text": clean,
-                                "photos": photo_list,
+                                "images": photo_list,
                             }),
                             refresh: RefreshKind::Live,
                             launch_toast_label: None,
@@ -1011,17 +1098,51 @@ pub(super) fn try_handle(
                             && let Some(rt) = runtime_handle
                         {
                             let tasks = app_state.tasks.clone();
-                            let req = station_core::state::tasks::TaskStartRequest {
-                                dir: target_dir,
+                            let claude_config_dir = if norm_agent == "claude" {
+                                app_state
+                                    .claude_accounts
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .view()
+                                    .get("dir")
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                                    .map(PathBuf::from)
+                            } else {
+                                None
+                            };
+                            let use_bg = app_state
+                                .prefs
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .get("phoneTasksBg")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let req = station_core::state::tasks::WorkRequest {
+                                dir: target_dir.clone(),
                                 text: clean,
                                 agent: norm_agent.clone(),
                                 model,
                                 fork: false,
+                                resume_sid: None,
+                                claude_config_dir,
+                                images: photo_list,
+                                use_bg,
+                                data_dir: Some(app_state.data_dir.clone()),
+                                port: Some(
+                                    app_state
+                                        .bound_port
+                                        .load(std::sync::atomic::Ordering::Relaxed),
+                                ),
+                                thread_key: Some(format!("dir:{target_dir}")),
+                                task_id: None,
+                                station_exe: std::env::current_exe().ok(),
                             };
                             rt.spawn(async move {
-                                let _ = station_core::state::tasks::start_and_spawn(
-                                    tasks, req, ts, None,
-                                );
+                                let _ =
+                                    station_core::state::tasks::TaskManager::dispatch_work_with_permissions(
+                                        tasks, req, ts, None, None, None,
+                                    );
                             });
                         } else if let Ok(mut q) = app_state.steer_queue.lock() {
                             q.enqueue(

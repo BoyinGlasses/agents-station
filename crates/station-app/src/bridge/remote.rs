@@ -416,9 +416,13 @@ pub(super) fn spawn_attached_sse_client(
                                     }
                                     RemoteQueryCmd::FetchTimeline(range) => {
                                         let url = format!("{base_q}/api/timeline");
+                                        let (from, to) = timeline_range_bounds(range, now_ms());
                                         let res = match client_q
                                             .get(url)
-                                            .query(&[("range", range.api_str())])
+                                            .query(&[
+                                                ("from", from.to_string()),
+                                                ("to", to.to_string()),
+                                            ])
                                             .header("host", &host_q)
                                             .timeout(Duration::from_secs(6))
                                             .send()

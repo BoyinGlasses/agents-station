@@ -705,7 +705,8 @@ pub(super) fn parse_feed_from_json(val: &Value) -> Vec<FeedEntry> {
         return Vec::new();
     };
     arr.iter()
-        .take(12)
+        .rev()
+        .take(30)
         .filter_map(|f| {
             let ts = f.get("ts").and_then(Value::as_u64).unwrap_or(0);
             // `FeedItem::kind` serializes as `"type"` via `#[serde(rename = "type")]`.

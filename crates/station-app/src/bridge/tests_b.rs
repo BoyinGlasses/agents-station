@@ -2096,3 +2096,106 @@ fn structured_chat_cards_work_loop_deny_ci_survive_both_in_process_and_attached_
         assert!(!msg.text.is_empty(), "{role} parsed summary must not be empty");
     }
 }
+
+#[test]
+fn parse_feed_from_json_returns_newest_30_items() {
+    let feed: Vec<Value> = (0..40)
+        .map(|i| {
+            json!({
+                "ts": 1_700_000_000_000u64 + i * 1000,
+                "sess": "s1",
+                "name": "repo",
+                "type": "tool",
+                "label": format!("ev-{i}")
+            })
+        })
+        .collect();
+    let out = parse_feed_from_json(&json!({ "feed": feed }));
+    assert_eq!(out.len(), 30);
+    assert_eq!(out[0].message, "ev-39");
+}
+
+#[test]
+fn fetch_timeline_remote_sends_from_and_to_query_params() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_path_buf();
+    let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let replay_dir = data_dir.join("replay");
+    std::fs::create_dir_all(&replay_dir).unwrap();
+
+    let now = now_ms();
+    let t_start = now.saturating_sub(7_200_000);
+    let t_stop = now.saturating_sub(6_900_000);
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let lines = format!(
+        "{}\n{}\n",
+        json!({
+            "t": t_start,
+            "m": { "k": "ev", "e": { "sess": "s1", "type": "prompt", "label": "old work", "ts": t_start }, "s": { "id": "s1", "name": "proj", "status": "work" } }
+        }),
+        json!({
+            "t": t_stop,
+            "m": { "k": "ev", "e": { "sess": "s1", "type": "stop", "label": "proj", "ts": t_stop }, "s": { "id": "s1", "name": "proj", "status": "rest" } }
+        })
+    );
+    std::fs::write(replay_dir.join(format!("{day}.jsonl")), lines).unwrap();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let daemon = LiveServerBridge::connect_or_start(
+        data_dir.clone(),
+        assets_dir.clone(),
+        "127.0.0.1".to_owned(),
+        port,
+        true,
+        false,
+    );
+    let attached = LiveServerBridge::connect_or_start(
+        data_dir,
+        assets_dir.clone(),
+        "127.0.0.1".to_owned(),
+        port,
+        true,
+        true,
+    );
+    assert_eq!(attached.mode(), BridgeMode::AttachedHttp);
+
+    let mut app = App::new();
+    app.insert_resource(Time::<()>::default())
+        .insert_resource(ClearColor::default())
+        .insert_resource(UiState::new_live(
+            station_3d::OfficeLayout::Pro,
+            station_3d::BackdropKind::City,
+            false,
+        ))
+        .insert_resource(I18nStore::load_from_assets(&assets_dir, "en"))
+        .insert_resource(attached)
+        .add_event::<AppExit>()
+        .add_systems(Update, (sync_live_state_to_ui, process_ui_actions).chain());
+
+    {
+        let mut ui = app.world_mut().resource_mut::<UiState>();
+        ui.push_action(UiAction::FetchTimeline(TimelineRange::OneHour));
+    }
+    app.update();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    let mut loaded = false;
+    while std::time::Instant::now() < deadline {
+        app.update();
+        let ui = app.world().resource::<UiState>();
+        if ui.timeline.loaded_range == Some(TimelineRange::OneHour) {
+            loaded = true;
+            assert!(
+                ui.timeline.spans.is_empty(),
+                "1h range must exclude 2h-old span when from/to are sent"
+            );
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(loaded, "timeline 1h fetch did not complete");
+    drop(daemon);
+}
