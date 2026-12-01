@@ -61,18 +61,18 @@ impl RgbaSurface {
     /// 2x2 box-filtered half-resolution copy (4x smaller GPU & staging footprint while keeping
     /// normalized UV rects identical and improving isometric anti-aliasing).
     pub fn downsample_half(&self) -> Self {
+        if !self.has_valid_len() {
+            return Self {
+                width: 1,
+                height: 1,
+                rgba: vec![0, 0, 0, 0],
+            };
+        }
         let nw = (self.width / 2).max(1);
         let nh = (self.height / 2).max(1);
         let sw = self.width as usize;
         let sh = self.height as usize;
         let mut out = vec![0u8; (nw as usize) * (nh as usize) * 4];
-        if !self.has_valid_len() {
-            return Self {
-                width: nw,
-                height: nh,
-                rgba: out,
-            };
-        }
         for y in 0..nh as usize {
             let sy0 = (y * 2).min(sh.saturating_sub(1));
             let sy1 = (sy0 + 1).min(sh.saturating_sub(1));
@@ -474,5 +474,18 @@ mod tests {
 
         let mut c = Canvas2d::new(8, 8);
         c.blit_rgba(&truncated, 0, 0, 4, 4);
+    }
+
+    #[test]
+    fn downsample_half_does_not_allocate_on_invalid_huge_dims() {
+        let huge = RgbaSurface {
+            width: 200_000,
+            height: 200_000,
+            rgba: Vec::new(),
+        };
+        let half = huge.downsample_half();
+        assert_eq!(half.width, 1);
+        assert_eq!(half.height, 1);
+        assert_eq!(half.rgba.len(), 4);
     }
 }
