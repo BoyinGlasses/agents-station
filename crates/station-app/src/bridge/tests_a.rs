@@ -1629,10 +1629,8 @@ pub(super) fn all_remaining_ui_actions_execute_real_behavior_with_zero_noop_stub
         Some(false),
         "SetSound must persist soundOn in prefs.json"
     );
-    assert!(
-        state.steer_queue.lock().unwrap().len() >= 1,
-        "SendPrompt must route through steer_queue/TaskManager"
-    );
+    assert!(state.steer_queue.lock().unwrap().is_empty(),
+        "an unavailable runtime must not queue a prompt for an unknown session");
 }
 
 #[test]
@@ -1827,6 +1825,10 @@ pub(super) fn send_prompt_routes_busy_to_steer_and_idle_to_tasks_without_double_
             text: "steer busy session".to_owned(),
         });
     app.update();
+    let until = Instant::now() + Duration::from_secs(3);
+    while state.steer_queue.lock().unwrap().is_empty() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(
         state.steer_queue.lock().unwrap().len(),
         1,
@@ -1930,6 +1932,140 @@ pub(super) fn send_prompt_routes_busy_to_steer_and_idle_to_tasks_without_double_
     assert_eq!(cmd2.path, "/api/tasks");
     assert_eq!(cmd2.body["sid"], "att-rest");
     assert_eq!(cmd2.body["agent"], "codex");
+
+    for action in [
+        UiAction::DecidePermission { id: "perm".into(), decision: "allow".into() },
+        UiAction::SkipHold("perm".into()),
+        UiAction::DecideDenied { id: "denied".into(), retry: true },
+        UiAction::LoopStop { session_id: "att-busy".into() },
+    ] {
+        app2.world_mut().resource_mut::<UiState>().push_action(action);
+    }
+    app2.update();
+    assert!(app2.world().resource::<UiState>().toasts.is_empty(),
+        "AttachedHttp must wait for the server before reporting success");
+}
+
+#[test]
+fn in_process_steer_rejects_idle_sessions_and_audits_busy_notes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let bridge = LiveServerBridge::connect_or_start(
+        tmp.path().to_path_buf(), assets.clone(), "127.0.0.1".into(), 0, true, false,
+    );
+    let state = bridge.in_process_state().unwrap();
+    state.office.lock().unwrap().ingest_raw_event(json!({
+        "session_id": "steer-session", "hook_event_name": "SessionStart",
+        "cwd": tmp.path().to_string_lossy(),
+    }));
+    let mut app = App::new();
+    app.insert_resource(ClearColor::default())
+        .insert_resource(UiState::default())
+        .insert_resource(I18nStore::load_from_assets(&assets, "en"))
+        .insert_resource(bridge)
+        .add_event::<AppExit>()
+        .add_systems(Update, process_ui_actions);
+    app.world_mut().resource_mut::<UiState>().push_action(UiAction::SteerSession {
+        session_id: "steer-session".into(), text: "idle note".into(),
+    });
+    app.update();
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        if !app.world().resource::<UiState>().toasts.is_empty()
+            || !app.world_mut().resource_mut::<LiveServerBridge>().toast_rx.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(state.steer_queue.lock().unwrap().is_empty(), "idle steer must return notBusy");
+    assert!(!state.office.lock().unwrap().chat.msgs.iter().any(|m| m.text.contains("idle note")));
+
+    state.office.lock().unwrap().ingest_raw_event(json!({
+        "session_id": "steer-session", "hook_event_name": "UserPromptSubmit", "prompt": "busy",
+    }));
+    app.world_mut().resource_mut::<UiState>().push_action(UiAction::SteerSession {
+        session_id: "steer-session".into(), text: "busy note".into(),
+    });
+    app.update();
+    let until = Instant::now() + Duration::from_secs(3);
+    while state.steer_queue.lock().unwrap().is_empty() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(state.steer_queue.lock().unwrap().len(), 1);
+    assert!(state.office.lock().unwrap().chat.msgs.iter().any(|m| m.from.as_deref() == Some("me") && m.text.contains("busy note")),
+        "steer must persist the same Boss audit as HTTP");
+}
+
+#[test]
+fn in_process_prompt_creates_work_card_and_preserves_account_and_resume_validation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let bridge = LiveServerBridge::connect_or_start(
+        tmp.path().to_path_buf(), assets.clone(), "127.0.0.1".into(), 0, true, false,
+    );
+    let state = bridge.in_process_state().unwrap();
+    *state.claude_accounts.lock().unwrap() = station_core::store::claude_accounts::ClaudeAccounts::load(
+        tmp.path(), &tmp.path().join(".claude"),
+    );
+    let config_dir = {
+        let mut accounts = state.claude_accounts.lock().unwrap();
+        assert_eq!(accounts.mutate("save", &json!({ "name": "work" }))["ok"], true);
+        accounts.active_dir().unwrap()
+    };
+    state.tasks.lock().unwrap().set_command_override(Arc::new(|_, _| {
+        #[cfg(windows)]
+        let spec = station_core::state::tasks::TaskCommandSpec {
+            program: PathBuf::from("cmd"),
+            args: vec!["/c".into(), "echo %CLAUDE_CONFIG_DIR%".into()],
+            stdin_payload: None,
+        };
+        #[cfg(not(windows))]
+        let spec = station_core::state::tasks::TaskCommandSpec {
+            program: PathBuf::from("sh"), args: vec!["-c".into(), "printf '%s' \"$CLAUDE_CONFIG_DIR\"".into()],
+            stdin_payload: None,
+        };
+        Some(spec)
+    }));
+    for sid in ["resume-session", "--invalid-resume"] {
+        state.office.lock().unwrap().ingest_raw_event(json!({
+            "session_id": sid, "hook_event_name": "SessionStart", "cwd": tmp.path().to_string_lossy(),
+        }));
+    }
+    let mut app = App::new();
+    app.insert_resource(ClearColor::default())
+        .insert_resource(UiState::default())
+        .insert_resource(I18nStore::load_from_assets(&assets, "en"))
+        .insert_resource(bridge)
+        .add_event::<AppExit>()
+        .add_systems(Update, process_ui_actions);
+    app.world_mut().resource_mut::<UiState>().push_action(UiAction::SendPrompt {
+        session_id: "resume-session".into(), text: "account config".into(),
+    });
+    app.update();
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        if state.tasks.lock().unwrap().recent_completed().iter().any(|t| t.status == "done") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let records: Vec<_> = state.tasks.lock().unwrap().recent_completed().into_iter().cloned().collect();
+    assert_eq!(records.len(), 1);
+    assert!(state.steer_queue.lock().unwrap().is_empty(),
+        "completed idle prompts must never also enqueue a steer");
+    assert_eq!(records[0].result.trim(), config_dir.to_string_lossy());
+    assert!(state.office.lock().unwrap().chat.msgs.iter().any(|m| m.kind == "work"),
+        "idle SendPrompt must use spawn_work_with_card");
+    app.world_mut().resource_mut::<UiState>().push_action(UiAction::SendPrompt {
+        session_id: "--invalid-resume".into(), text: "must reject resume id".into(),
+    });
+    app.update();
+    let until = Instant::now() + Duration::from_secs(3);
+    while app.world_mut().resource_mut::<LiveServerBridge>().toast_rx.is_empty() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(state.tasks.lock().unwrap().recent_completed().len(), 1,
+        "the session id must reach WorkRequest resume validation");
 }
 
 #[test]

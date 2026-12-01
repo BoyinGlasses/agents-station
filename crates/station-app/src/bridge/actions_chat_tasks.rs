@@ -14,6 +14,7 @@ pub(super) fn try_handle(
     has_world: bool,
     pending_op: &mut PendingWorldOp,
 ) -> Result<(), UiAction> {
+    let in_process = matches!(&bridge.backend, BridgeBackend::InProcess { .. });
     let _ = (&commands, &ui, &i18n, &bridge, &world_params, &tray_params, &aux, &quality, has_world, &pending_op);
     match action {
             UiAction::DecidePermission { id, decision } => {
@@ -48,7 +49,9 @@ pub(super) fn try_handle(
                     "deny" => "perm.done.deny",
                     _ => "perm.sent",
                 };
-                ui.push_toast(i18n.tr("station.approval"), i18n.tr(done_key));
+                if in_process {
+                    ui.push_toast(i18n.tr("station.approval"), i18n.tr(done_key));
+                }
             }
             UiAction::SubmitAskAnswers { id, answers } => {
                 match &bridge.backend {
@@ -77,7 +80,9 @@ pub(super) fn try_handle(
                 if let Some(sfx) = aux.sfx.as_deref_mut() {
                     sfx.play_sfx(SfxKind::Click);
                 }
-                ui.push_toast(i18n.tr("station.approval"), i18n.tr("perm.done.answer"));
+                if in_process {
+                    ui.push_toast(i18n.tr("station.approval"), i18n.tr("perm.done.answer"));
+                }
             }
             UiAction::DecidePlan {
                 id,
@@ -121,7 +126,9 @@ pub(super) fn try_handle(
                 } else {
                     "perm.done.revise"
                 };
-                ui.push_toast(i18n.tr("station.approval"), i18n.tr(done_key));
+                if in_process {
+                    ui.push_toast(i18n.tr("station.approval"), i18n.tr(done_key));
+                }
             }
             UiAction::SkipHold(id) => {
                 match &bridge.backend {
@@ -143,7 +150,9 @@ pub(super) fn try_handle(
                         return Ok(());
                     }
                 }
-                ui.push_toast(i18n.tr("station.approval"), i18n.tr("perm.done.skip"));
+                if in_process {
+                    ui.push_toast(i18n.tr("station.approval"), i18n.tr("perm.done.skip"));
+                }
             }
             UiAction::DecideDenied { id, retry } => {
                 let op = if retry { "retry" } else { "keep" };
@@ -179,7 +188,9 @@ pub(super) fn try_handle(
                 } else {
                     i18n.tr("chat.deny.kept")
                 };
-                ui.push_toast(i18n.tr("chat.deny.title"), msg);
+                if in_process {
+                    ui.push_toast(i18n.tr("chat.deny.title"), msg);
+                }
             }
             UiAction::LoopStop { session_id } => {
                 match &bridge.backend {
@@ -201,7 +212,9 @@ pub(super) fn try_handle(
                         return Ok(());
                     }
                 }
-                ui.push_toast(i18n.tr("chat.loop.title"), i18n.tr("chat.loop.stopping"));
+                if in_process {
+                    ui.push_toast(i18n.tr("chat.loop.title"), i18n.tr("chat.loop.stopping"));
+                }
             }
             UiAction::LoopHint { session_id, hint } => {
                 let clean = station_core::redact::redact(hint.trim());
@@ -227,7 +240,9 @@ pub(super) fn try_handle(
                         return Ok(());
                     }
                 }
-                ui.push_toast(i18n.tr("chat.loop.title"), i18n.tr("chat.loop.hintSent"));
+                if in_process {
+                    ui.push_toast(i18n.tr("chat.loop.title"), i18n.tr("chat.loop.hintSent"));
+                }
             }
             UiAction::CiFix { id } => {
                 match &bridge.backend {
@@ -328,7 +343,9 @@ pub(super) fn try_handle(
                         return Ok(());
                     }
                 }
-                ui.push_toast(i18n.tr("chat.ci.title"), i18n.tr("chat.ci.sent"));
+                if in_process {
+                    ui.push_toast(i18n.tr("chat.ci.title"), i18n.tr("chat.ci.sent"));
+                }
             }
             UiAction::CiDismiss { id } => {
                 bridge.dismissed_ci_ids.insert(id.clone());
@@ -666,7 +683,9 @@ pub(super) fn try_handle(
                         return Ok(());
                     }
                 }
-                ui.push_toast(i18n.tr("drawer.undo.btn"), i18n.tr("drawer.undo.told"));
+                if in_process {
+                    ui.push_toast(i18n.tr("drawer.undo.btn"), i18n.tr("drawer.undo.told"));
+                }
             }
             UiAction::RewritePrompt { text, lang, target } => match &bridge.backend {
                 BridgeBackend::AttachedHttp { query_tx, .. } => {
@@ -725,68 +744,31 @@ pub(super) fn try_handle(
                         runtime_handle,
                         ..
                     } => {
-                        let ts = now_ms();
-                        let (cwd, agent, name, inbox) = app_state
+                        let name = app_state
                             .office
                             .lock()
                             .ok()
-                            .and_then(|o| {
-                                o.sessions.get(&session_id).map(|s| {
-                                    (
-                                        s.cwd.clone(),
-                                        s.agent.clone(),
-                                        s.name.clone(),
-                                        s.inbox.clone(),
-                                    )
-                                })
-                            })
-                            .unwrap_or_else(|| {
-                                (
-                                    String::new(),
-                                    "claude".to_owned(),
-                                    session_id.clone(),
-                                    None,
-                                )
-                            });
-                        let can_deliver_now = if agent == "claude"
-                            && let Some(ib) = inbox.as_deref()
-                        {
-                            let inbound = station_core::state::steer::inbound_from(
-                                Some(app_state.claude_dir.as_path()),
-                                (!cwd.is_empty()).then(|| std::path::Path::new(cwd.as_str())),
-                            );
-                            let sock_ok = station_core::state::steer::is_socket_path(ib);
-                            station_core::state::steer::steerable(Some(ib), "", inbound, sock_ok).ok
-                        } else {
-                            false
-                        };
-                        let queued = station_core::state::steer::QueuedSteer {
-                            key: session_id.clone(),
-                            sid: Some(session_id),
-                            dir: (!cwd.is_empty()).then_some(cwd),
-                            agent,
-                            text: clean.clone(),
-                            name: name.clone(),
-                            at: ts,
-                        };
-                        if can_deliver_now
-                            && let (Some(ib), Some(rt)) = (inbox, runtime_handle)
-                        {
-                            let state_arc = Arc::clone(app_state);
+                            .and_then(|o| o.sessions.get(&session_id).map(|s| s.name.clone()))
+                            .unwrap_or_else(|| session_id.clone());
+                        if let Some(rt) = runtime_handle {
+                            let state = Arc::clone(app_state);
+                            let toast_tx = bridge.toast_tx.clone();
+                            let title = i18n.tr("chat.steer.btn");
+                            let sent = i18n.tr_vars("chat.steer.sent", &[("name", &name)]);
                             rt.spawn(async move {
-                                if !station_core::state::steer::deliver(&ib, &clean, 3000).await
-                                    && let Ok(mut q) = state_arc.steer_queue.lock()
-                                {
-                                    q.enqueue(queued, ts);
-                                }
+                                let (status, result) = station_core::http::api::steer_inner(
+                                    &state, &json!({ "sid": session_id, "text": clean }),
+                                ).await;
+                                let message = if status.is_success() && result["ok"] == true {
+                                    sent
+                                } else {
+                                    result["code"].as_str().unwrap_or("request failed").to_owned()
+                                };
+                                let _ = toast_tx.try_send((title, message));
                             });
-                        } else if let Ok(mut q) = app_state.steer_queue.lock() {
-                            q.enqueue(queued, ts);
+                        } else {
+                            ui.push_toast(i18n.tr("chat.steer.btn"), i18n.tr("drawer.unreachable"));
                         }
-                        ui.push_toast(
-                            i18n.tr("chat.steer.btn"),
-                            i18n.tr_vars("chat.steer.sent", &[("name", &name)]),
-                        );
                     }
                     BridgeBackend::BindError { .. } => {
                         ui.push_toast(i18n.tr("chat.steer.btn"), i18n.tr("drawer.unreachable"));
@@ -865,7 +847,9 @@ pub(super) fn try_handle(
                         return Ok(());
                     }
                 }
-                ui.push_toast(i18n.tr("chat.loop.stop"), i18n.tr("chat.task.stopped"));
+                if in_process {
+                    ui.push_toast(i18n.tr("chat.loop.stop"), i18n.tr("chat.task.stopped"));
+                }
             }
             UiAction::OpenSessionWindow(session_id) => match &bridge.backend {
                 BridgeBackend::AttachedHttp { action_tx, .. } => {
@@ -1011,8 +995,7 @@ pub(super) fn try_handle(
                         runtime_handle,
                         ..
                     } => {
-                        let ts = now_ms();
-                        let (cwd, agent, name, is_busy) = {
+                        let (cwd, agent, is_busy) = {
                             let office = app_state.office.lock().unwrap_or_else(|e| e.into_inner());
                             office
                                 .sessions
@@ -1021,7 +1004,6 @@ pub(super) fn try_handle(
                                     (
                                         s.cwd.clone(),
                                         s.agent.clone(),
-                                        s.name.clone(),
                                         s.status != "rest",
                                     )
                                 })
@@ -1029,30 +1011,41 @@ pub(super) fn try_handle(
                                     (
                                         String::new(),
                                         fallback_agent.clone(),
-                                        session_id.clone(),
                                         true,
                                     )
                                 })
                         };
-                        if !is_busy
-                            && !cwd.is_empty()
-                            && let Some(rt) = runtime_handle
-                        {
-                            // Idle session with a live runtime: dispatch immediately via TaskManager
-                            // (never double-enqueue into steer_queue).
-                            let tasks = app_state.tasks.clone();
+                        if let Some(rt) = runtime_handle {
+                            let state = Arc::clone(app_state);
                             let toast_tx = bridge.toast_tx.clone();
-                            let req = station_core::state::tasks::TaskStartRequest {
+                            let claude_config_dir = if agent == "claude" {
+                                app_state.claude_accounts.lock().unwrap_or_else(|e| e.into_inner()).active_dir()
+                            } else {
+                                None
+                            };
+                            let use_bg = app_state.prefs.lock().unwrap_or_else(|e| e.into_inner())
+                                .get("phoneTasksBg").and_then(Value::as_bool).unwrap_or(false);
+                            let req = station_core::state::tasks::WorkRequest {
                                 dir: cwd,
-                                text: clean,
+                                text: clean.clone(),
                                 agent: agent.clone(),
-                                model: String::new(),
-                                fork: false,
+                                resume_sid: Some(session_id.clone()),
+                                claude_config_dir,
+                                use_bg,
+                                data_dir: Some(state.data_dir.clone()),
+                                port: Some(state.bound_port.load(std::sync::atomic::Ordering::Relaxed)),
+                                thread_key: Some(session_id.clone()),
+                                station_exe: std::env::current_exe().ok(),
+                                ..Default::default()
                             };
                             rt.spawn(async move {
-                                let res = station_core::state::tasks::start_and_spawn(
-                                    tasks, req, ts, None,
-                                );
+                                let res = if is_busy {
+                                    station_core::http::api::steer_inner(
+                                        &state, &json!({ "sid": session_id, "text": clean }),
+                                    ).await.1
+                                } else {
+                                    station_core::http::api::spawn_work_with_card(&state, req)
+                                };
                                 if res.get("ok").and_then(Value::as_bool) != Some(true) {
                                     let code = res
                                         .get("code")
@@ -1062,19 +1055,8 @@ pub(super) fn try_handle(
                                         .try_send(("Prompt".to_owned(), format!("{agent}: {code}")));
                                 }
                             });
-                        } else if let Ok(mut q) = app_state.steer_queue.lock() {
-                            q.enqueue(
-                                station_core::state::steer::QueuedSteer {
-                                    key: session_id.clone(),
-                                    sid: Some(session_id.clone()),
-                                    dir: (!cwd.is_empty()).then_some(cwd.clone()),
-                                    agent: agent.clone(),
-                                    text: clean.clone(),
-                                    name,
-                                    at: ts,
-                                },
-                                ts,
-                            );
+                        } else {
+                            ui.push_toast(i18n.tr("drawer.compose.send"), i18n.tr("drawer.unreachable"));
                         }
                     }
                     BridgeBackend::BindError { .. } => {

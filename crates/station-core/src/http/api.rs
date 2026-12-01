@@ -1940,7 +1940,7 @@ pub fn spawn_work_with_card(
     res
 }
 
-pub(crate) async fn steer_inner(
+pub async fn steer_inner(
     state: &Arc<AppState>,
     body: &Value,
 ) -> (StatusCode, Value) {

@@ -1,5 +1,112 @@
 use super::*;
 
+async fn post_remote_action(
+    client: &reqwest::Client,
+    base_url: &str,
+    host_header: &str,
+    cmd: &RemoteActionCmd,
+    toast_tx: &mpsc::Sender<(String, String)>,
+) -> bool {
+    if cmd.path.is_empty() {
+        return true;
+    }
+    let result = async {
+        let response = client
+            .post(format!("{base_url}{}", cmd.path))
+            .header("host", host_header)
+            .timeout(Duration::from_secs(3))
+            .json(&cmd.body)
+            .send().await.map_err(|e| e.to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("HTTP {}", response.status().as_u16()));
+        }
+        response.json::<Value>().await.map_err(|e| e.to_string())
+    }.await;
+    let (ok, notice) = if let Some(label) = cmd.launch_toast_label.as_deref() {
+        match result {
+            Ok(value) => interpret_remote_launch_response(label, &value),
+            Err(error) => (false, launch_error_toast(label, &error)),
+        }
+    } else {
+        let error = match result {
+            Ok(value) => {
+                let error = value.get("error").filter(|v| !v.is_null());
+                if value.get("ok").and_then(Value::as_bool) == Some(false) || error.is_some() {
+                    Some(error.and_then(Value::as_str)
+                        .or_else(|| value.get("code").and_then(Value::as_str))
+                        .unwrap_or("request rejected").to_owned())
+                } else {
+                    None
+                }
+            }
+            Err(error) => Some(error),
+        };
+        match error {
+            Some(error) => (false, ("Agents Station".to_owned(), format!("Request failed: {error}"))),
+            None => (true, ("Agents Station".to_owned(), "Done".to_owned())),
+        }
+    };
+    if !ok || cmd.launch_toast_label.is_some() || matches!(cmd.path,
+        "/api/perm" | "/api/denied" | "/api/loop" | "/api/ci" | "/api/undo"
+        | "/api/tasks" | "/api/tasks/stop" | "/api/tasks/steer"
+    ) {
+        let _ = toast_tx.try_send(notice);
+    }
+    ok
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn remote_action_toasts_follow_http_status_and_json_result() {
+        for (path, status, body, expected_ok, expected_notice) in [
+            ("/api/tasks/steer", "200 OK", r#"{"ok":true}"#, true, "Done"),
+            ("/api/tasks/steer", "200 OK", r#"{"ok":false,"code":"notBusy"}"#, false, "notBusy"),
+            ("/api/tasks/steer", "200 OK", r#"{"ok":true,"error":"refused"}"#, false, "refused"),
+            ("/api/tasks/steer", "500 Internal Server Error", r#"{"ok":true}"#, false, "HTTP 500"),
+            ("/api/tasks/steer", "200 OK", "invalid json", false, "Request failed"),
+            ("/api/presence", "200 OK", r#"{"ok":true}"#, true, ""),
+            ("/api/prefs", "200 OK", r#"{"ok":true}"#, true, ""),
+            ("/api/presence", "500 Internal Server Error", "{}", false, "HTTP 500"),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0u8];
+                while !request.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                let headers = String::from_utf8(request).unwrap();
+                let length: usize = headers.lines().find_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    key.eq_ignore_ascii_case("content-length").then(|| value.trim().parse().unwrap())
+                }).unwrap_or(0);
+                stream.read_exact(&mut vec![0; length]).unwrap();
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            });
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let (toast_tx, mut toast_rx) = mpsc::channel(2);
+            let cmd = RemoteActionCmd {
+                path, body: json!({"sid":"s", "text":"note"}),
+                refresh: RefreshKind::Live, launch_toast_label: None,
+            };
+            assert_eq!(post_remote_action(&client, &format!("http://{addr}"), &addr.to_string(), &cmd, &toast_tx).await, expected_ok);
+            if !expected_notice.is_empty() {
+                let (_, notice) = toast_rx.try_recv().expect("server result must produce a toast");
+                assert!(notice.contains(expected_notice), "{notice}");
+            }
+            assert!(toast_rx.try_recv().is_err());
+            server.join().unwrap();
+        }
+    }
+}
+
 pub(super) fn retain_visible_harnesses(items: &mut Vec<HarnessDockItem>) {
     items.retain(|h| {
         h.id != "zcode"
@@ -831,55 +938,7 @@ pub(super) fn spawn_attached_sse_client(
                                 let Some(cmd) = maybe_cmd else {
                                     break;
                                 };
-                                let ok = if cmd.path.is_empty() {
-                                    true
-                                } else {
-                                    let resp = client_a
-                                        .post(format!("{base_a}{}", cmd.path))
-                                        .header("host", &host_a)
-                                        .timeout(Duration::from_secs(3))
-                                        .json(&cmd.body)
-                                        .send()
-                                        .await;
-                                    match resp {
-                                        Ok(r) if r.status().is_success() => {
-                                            if let Some(label) = cmd.launch_toast_label.as_deref() {
-                                                match r.json::<Value>().await {
-                                                    Ok(val) => {
-                                                        let (launch_ok, notice) =
-                                                            interpret_remote_launch_response(label, &val);
-                                                        let _ = toast_a.try_send(notice);
-                                                        launch_ok
-                                                    }
-                                                    Err(err) => {
-                                                        let _ = toast_a.try_send(launch_error_toast(
-                                                            label,
-                                                            &err.to_string(),
-                                                        ));
-                                                        false
-                                                    }
-                                                }
-                                            } else {
-                                                true
-                                            }
-                                        }
-                                        Ok(r) => {
-                                            if let Some(label) = cmd.launch_toast_label.as_deref() {
-                                                let _ = toast_a.try_send(launch_error_toast(
-                                                    label,
-                                                    &format!("HTTP {}", r.status().as_u16()),
-                                                ));
-                                            }
-                                            false
-                                        }
-                                        Err(err) => {
-                                            if let Some(label) = cmd.launch_toast_label.as_deref() {
-                                                let _ = toast_a.try_send(launch_error_toast(label, &err.to_string()));
-                                            }
-                                            false
-                                        }
-                                    }
-                                };
+                                let ok = post_remote_action(&client_a, &base_a, &host_a, &cmd, &toast_a).await;
                                 if ok {
                                     match cmd.refresh {
                                         RefreshKind::Live => {
