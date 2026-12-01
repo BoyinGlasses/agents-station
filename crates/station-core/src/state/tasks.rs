@@ -594,15 +594,19 @@ pub fn save_threads(
     write_json_atomic(&data_dir.join("task-threads.json"), &list)
 }
 
+// Atomic replacement still needs to serialize the read-modify-write sequence.
+static THREADS_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
 fn persist_finished_thread(
     data_dir_opt: &Option<PathBuf>,
     thread_key: &Option<String>,
     finished: &Option<TaskRecord>,
-    now_ms: u64,
 ) {
     if let (Some(dd), Some(key), Some(rec)) = (data_dir_opt, thread_key, finished)
         && let Some(sid) = &rec.sid
     {
+        let _lock = THREADS_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let now_ms = crate::state::sessions::now_ms();
         let mut map = load_threads(dd, now_ms);
         map.insert(
             key.clone(),
@@ -717,7 +721,7 @@ impl TaskManager {
                     let finished = self.complete_with_status(task_id, status, "", err);
                     let cb = self.done_callbacks.remove(task_id);
                     if let Some((dd, tk, _)) = self.bg_callbacks.remove(task_id) {
-                        persist_finished_thread(&dd, &tk, &finished, now_ms);
+                        persist_finished_thread(&dd, &tk, &finished);
                     }
                     if let (Some(rec), Some(cb)) = (finished, cb) {
                         completions.push((rec, cb));
@@ -824,6 +828,14 @@ impl TaskManager {
         self.running.insert(id, rec.clone());
         self.recent.push_back(now_ms);
         json!({ "ok": true, "task": rec })
+    }
+
+    fn rollback_registration(&mut self, id: &str, at: u64) {
+        self.running.remove(id);
+        if let Some(index) = self.recent.iter().position(|&entry| entry == at) {
+            self.recent.remove(index);
+        }
+        self.done_callbacks.remove(id);
     }
 
     pub fn bind(&mut self, job_id: &str, sid: &str, inbox: &str) {
@@ -1027,13 +1039,11 @@ impl TaskManager {
                 if let Some(s) = req.resume_sid.as_deref().filter(|s| !s.is_empty())
                     && !is_valid_resume_sid(s)
                 {
-                    guard.running.remove(&id);
-                    guard.recent.pop_back();
+                    guard.rollback_registration(&id, now_ms);
                     return json!({ "ok": false, "code": "badSid" });
                 }
                 let Some(cli) = resolve_agent_cli(&req.agent) else {
-                    guard.running.remove(&id);
-                    guard.recent.pop_back();
+                    guard.rollback_registration(&id, now_ms);
                     return json!({ "ok": false, "code": "noAgent" });
                 };
                 if let Some(cb) = on_done {
@@ -1074,9 +1084,7 @@ impl TaskManager {
                 Ok(c) => c,
                 Err(e) => {
                     let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.running.remove(&task_id);
-                    guard.recent.pop_back();
-                    guard.done_callbacks.remove(&task_id);
+                    guard.rollback_registration(&task_id, now_ms);
                     return json!({
                         "ok": false,
                         "code": "noAgent",
@@ -1161,7 +1169,7 @@ impl TaskManager {
                             let cb = guard.take_done_callback(&id_bg);
                             (rec, cb)
                         };
-                        persist_finished_thread(&data_dir_opt, &thread_key, &rec, now_ms);
+                        persist_finished_thread(&data_dir_opt, &thread_key, &rec);
                         (rec, cb)
                     }
                     Some(Err(err)) => {
@@ -1197,8 +1205,7 @@ impl TaskManager {
             if let Some(s) = req.resume_sid.as_deref().filter(|s| !s.is_empty())
                 && !is_valid_resume_sid(s)
             {
-                guard.running.remove(&id);
-                guard.recent.pop_back();
+                guard.rollback_registration(&id, now_ms);
                 return json!({ "ok": false, "code": "badSid" });
             }
             if let Some(cb) = on_done {
@@ -1230,9 +1237,7 @@ impl TaskManager {
         };
         let Some(spec) = spec else {
             let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
-            guard.running.remove(&task_id);
-            guard.recent.pop_back();
-            guard.done_callbacks.remove(&task_id);
+            guard.rollback_registration(&task_id, now_ms);
             return json!({ "ok": false, "code": "noAgent" });
         };
 
@@ -1256,9 +1261,7 @@ impl TaskManager {
             Ok(c) => c,
             Err(e) => {
                 let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
-                guard.running.remove(&task_id);
-                guard.recent.pop_back();
-                guard.done_callbacks.remove(&task_id);
+                guard.rollback_registration(&task_id, now_ms);
                 return json!({
                     "ok": false,
                     "code": "noAgent",
@@ -1427,7 +1430,7 @@ impl TaskManager {
                         let cb = guard.take_done_callback(&id_bg);
                         (rec, cb)
                     };
-                    persist_finished_thread(&data_dir_opt, &thread_key, &finished, now_ms);
+                    persist_finished_thread(&data_dir_opt, &thread_key, &finished);
                     if let (Some(rec), Some(cb)) = (finished, done_cb) {
                         cb(rec);
                     }
@@ -1489,9 +1492,7 @@ pub fn start_and_spawn(
         let spec = guard.resolve_spec(&req, &id);
         let Some(spec) = spec else {
             // Release slot immediately so manager never wedges!
-            guard.running.remove(&id);
-            guard.recent.pop_back();
-            guard.done_callbacks.remove(&id);
+            guard.rollback_registration(&id, now_ms);
             return json!({ "ok": false, "code": "noAgent" });
         };
         (reg, id, spec, req.dir.clone(), guard.timeout)
@@ -1514,9 +1515,7 @@ pub fn start_and_spawn(
         Ok(c) => c,
         Err(e) => {
             let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
-            guard.running.remove(&task_id);
-            guard.recent.pop_back();
-            guard.done_callbacks.remove(&task_id);
+            guard.rollback_registration(&task_id, now_ms);
             return json!({
                 "ok": false,
                 "code": "noAgent",
@@ -1942,6 +1941,146 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn failed_command_preserves_interleaved_task_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        for fail_spawn in [false, true] {
+            let tasks = Arc::new(Mutex::new(TaskManager::new()));
+            let tasks_weak = Arc::downgrade(&tasks);
+            let other = TaskStartRequest {
+                dir: dir.path().to_string_lossy().into_owned(),
+                text: "independent task".into(),
+                agent: "claude".into(),
+                model: String::new(),
+                fork: false,
+            };
+            let missing_program = dir.path().join("missing-agent.exe");
+            tasks
+                .lock()
+                .unwrap()
+                .set_command_override(Arc::new(move |_, _| {
+                    let registered = tasks_weak
+                        .upgrade()
+                        .unwrap()
+                        .lock()
+                        .unwrap()
+                        .validate_and_register(other.clone(), 2_000);
+                    assert_eq!(registered["ok"], true);
+                    fail_spawn.then(|| TaskCommandSpec {
+                        program: missing_program.clone(),
+                        args: Vec::new(),
+                        stdin_payload: None,
+                    })
+                }));
+
+            let result = TaskManager::dispatch_work(
+                Arc::clone(&tasks),
+                WorkRequest {
+                    dir: dir.path().to_string_lossy().into_owned(),
+                    text: "failed task".into(),
+                    agent: "claude".into(),
+                    ..Default::default()
+                },
+                1_000,
+                None,
+                None,
+            );
+
+            assert_eq!(result["code"], "noAgent");
+            let guard = tasks.lock().unwrap();
+            assert_eq!(
+                guard.recent.iter().copied().collect::<Vec<_>>(),
+                vec![2_000]
+            );
+            assert_eq!(guard.list().len(), 1);
+            assert_eq!(guard.list()[0].text, "independent task");
+        }
+    }
+
+    #[test]
+    fn concurrent_finished_threads_serialize_and_preserve_both_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tasks = TaskManager::new();
+        let registered = tasks.validate_and_register(
+            TaskStartRequest {
+                dir: dir.path().to_string_lossy().into_owned(),
+                text: "persist".into(),
+                agent: "claude".into(),
+                model: String::new(),
+                fork: false,
+            },
+            1,
+        );
+        let mut record = tasks
+            .finish(registered["task"]["id"].as_str().unwrap())
+            .unwrap();
+        record.sid = Some("sid".into());
+        let barrier = Arc::new(std::sync::Barrier::new(3));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let lock = THREADS_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let writers: Vec<_> = ["first", "second"]
+            .into_iter()
+            .map(|key| {
+                let barrier = Arc::clone(&barrier);
+                let done_tx = done_tx.clone();
+                let data_dir = dir.path().to_path_buf();
+                let record = record.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    persist_finished_thread(&Some(data_dir), &Some(key.to_owned()), &Some(record));
+                    done_tx.send(()).unwrap();
+                })
+            })
+            .collect();
+        barrier.wait();
+        let serialized = done_rx.recv_timeout(Duration::from_millis(250)).is_err();
+        drop(lock);
+        for writer in writers {
+            writer.join().unwrap();
+        }
+
+        assert!(
+            serialized,
+            "thread metadata writes must acquire the shared lock"
+        );
+        let threads = load_threads(dir.path(), crate::state::sessions::now_ms());
+        assert_eq!(threads.len(), 2);
+        assert_eq!(threads["first"].sid, "sid");
+        assert_eq!(threads["second"].sid, "sid");
+    }
+
+    #[test]
+    fn finished_thread_timestamp_uses_completion_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tasks = TaskManager::new();
+        let registered = tasks.validate_and_register(
+            TaskStartRequest {
+                dir: dir.path().to_string_lossy().into_owned(),
+                text: "persist".into(),
+                agent: "claude".into(),
+                model: String::new(),
+                fork: false,
+            },
+            1,
+        );
+        let mut record = tasks
+            .finish(registered["task"]["id"].as_str().unwrap())
+            .unwrap();
+        record.sid = Some("sid".into());
+        let before = crate::state::sessions::now_ms();
+        persist_finished_thread(
+            &Some(dir.path().to_path_buf()),
+            &Some("thread".into()),
+            &Some(record),
+        );
+        let threads = load_threads(dir.path(), crate::state::sessions::now_ms());
+        let thread = threads
+            .get("thread")
+            .expect("finished thread must remain resumable at completion");
+        assert_eq!(thread.sid, "sid");
+        assert!(thread.at >= before);
+    }
 
     #[test]
     fn task_manager_validates_agent_model_dir_and_caps() {
