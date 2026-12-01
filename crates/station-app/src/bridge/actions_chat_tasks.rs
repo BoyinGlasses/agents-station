@@ -410,7 +410,7 @@ pub(super) fn try_handle(
                             tp.as_deref()
                                 .map(|path| {
                                     let codex_root =
-                                        station_core::config::home_dir().join(".codex");
+                                        station_core::store::codex_history::codex_home_dir();
                                     let hist = if path.starts_with(&codex_root) {
                                         station_core::store::codex_history::read_codex_history_verified(
                                             path,
@@ -811,13 +811,41 @@ pub(super) fn try_handle(
                             launch_toast_label: None,
                         });
                     }
-                    BridgeBackend::InProcess { app_state, .. } => {
-                        if let Ok(mut tasks) = app_state.tasks.lock() {
+                    BridgeBackend::InProcess {
+                        app_state,
+                        runtime_handle,
+                        ..
+                    } => {
+                        let (bg_job_id, stopped_rec, bg_cb) = {
+                            let mut tasks =
+                                app_state.tasks.lock().unwrap_or_else(|e| e.into_inner());
                             let tid = tasks
                                 .of_sid(&session_id)
                                 .map(|r| r.id.clone())
                                 .unwrap_or_else(|| session_id.clone());
-                            tasks.stop(&tid);
+                            let (_, jid, rec, cb) = tasks.stop_with_meta(&tid);
+                            (jid, rec, cb)
+                        };
+                        if let Some(jid) = bg_job_id
+                            && let Some(rt) = runtime_handle
+                        {
+                            rt.spawn(async move {
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    if let Some(cli) =
+                                        station_core::state::tasks::resolve_agent_cli("claude")
+                                    {
+                                        station_core::state::bg_sessions::stop_claude_bg(
+                                            &cli.file,
+                                            &jid,
+                                            &[],
+                                        );
+                                    }
+                                })
+                                .await;
+                            });
+                        }
+                        if let (Some(rec), Some(cb)) = (stopped_rec, bg_cb) {
+                            cb(rec);
                         }
                         if let Ok(mut office) = app_state.office.lock() {
                             office.loops.stop(&session_id, now_ms());
@@ -1102,17 +1130,13 @@ pub(super) fn try_handle(
                         if !target_dir.is_empty()
                             && let Some(rt) = runtime_handle
                         {
-                            let tasks = app_state.tasks.clone();
+                            let app_state_spawn = Arc::clone(app_state);
                             let claude_config_dir = if norm_agent == "claude" {
                                 app_state
                                     .claude_accounts
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .view()
-                                    .get("dir")
-                                    .and_then(Value::as_str)
-                                    .filter(|s| !s.is_empty())
-                                    .map(PathBuf::from)
+                                    .active_dir()
                             } else {
                                 None
                             };
@@ -1144,10 +1168,10 @@ pub(super) fn try_handle(
                                 station_exe: std::env::current_exe().ok(),
                             };
                             rt.spawn(async move {
-                                let _ =
-                                    station_core::state::tasks::TaskManager::dispatch_work_with_permissions(
-                                        tasks, req, ts, None, None, None,
-                                    );
+                                let _ = station_core::http::api::spawn_work_with_card(
+                                    &app_state_spawn,
+                                    req,
+                                );
                             });
                         } else if let Ok(mut q) = app_state.steer_queue.lock() {
                             q.enqueue(

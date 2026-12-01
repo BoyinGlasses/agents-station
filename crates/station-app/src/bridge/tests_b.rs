@@ -2375,3 +2375,162 @@ fn attached_http_initial_feed_seeds_watermark_without_replaying_history() {
     assert_eq!(toasts.len(), 1, "post-seed AttachedHttp feed item must emit toast");
     assert_eq!(toasts[0].body, "fresh live fail");
 }
+
+#[test]
+fn in_process_start_task_sheet_creates_work_card_and_wires_stop_with_meta() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_dir = dir.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let harnesses = Arc::new(station_launcher::HarnessService::new_win32(
+        dir.path().to_path_buf(),
+        PathBuf::from("agents-station.exe"),
+        4310,
+    ));
+    let harness_api: Arc<dyn station_core::http::HarnessApi> = harnesses.clone();
+    let app_state = Arc::new(AppState::new(dir.path().to_path_buf(), Some(harness_api)).unwrap());
+    app_state.tasks.lock().unwrap().set_command_override(Arc::new(|_req, _id| {
+        #[cfg(windows)]
+        let spec = station_core::state::tasks::TaskCommandSpec {
+            program: PathBuf::from("cmd"),
+            args: vec![
+                "/c".to_owned(),
+                "ping".to_owned(),
+                "-n".to_owned(),
+                "4".to_owned(),
+                "127.0.0.1".to_owned(),
+            ],
+            stdin_payload: None,
+        };
+        #[cfg(not(windows))]
+        let spec = station_core::state::tasks::TaskCommandSpec {
+            program: PathBuf::from("sleep"),
+            args: vec!["3".to_owned()],
+            stdin_payload: None,
+        };
+        Some(spec)
+    }));
+
+    let harness_poller = HarnessPoller::spawn(harnesses.clone(), HARNESS_POLL_INTERVAL);
+    let (toast_tx, toast_rx) = mpsc::channel(TOAST_QUEUE_CAP);
+    let (async_tx, async_rx) = mpsc::channel(TOAST_QUEUE_CAP);
+    let bridge = LiveServerBridge {
+        backend: BridgeBackend::InProcess {
+            app_state: app_state.clone(),
+            harnesses,
+            harness_poller,
+            runtime_handle: Some(rt.handle().clone()),
+            _shutdown: None,
+        },
+        data_dir: dir.path().to_path_buf(),
+        assets_dir: assets_dir.clone(),
+        port: 4310,
+        sync_timer: Timer::from_seconds(1.0, TimerMode::Repeating),
+        sys_sync_timer: Timer::from_seconds(4.0, TimerMode::Repeating),
+        sys_refresh_due: false,
+        banner_pushed: true,
+        seen_perm_ids: HashSet::new(),
+        dismissed_ci_ids: HashSet::new(),
+        last_window_focused: None,
+        feed_watermark_seeded: false,
+        last_seen_feed_id: 0,
+        last_remote_feed_sig: None,
+        last_session_statuses: HashMap::new(),
+        weather_fetch_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        toast_tx,
+        toast_rx,
+        async_tx,
+        async_rx,
+    };
+
+    let mut ui = UiState::new_live(
+        station_3d::OfficeLayout::Pro,
+        station_3d::BackdropKind::City,
+        false,
+    );
+    ui.push_action(UiAction::StartTaskSheet {
+        agent: "claude".to_owned(),
+        dir: repo_dir.to_string_lossy().into_owned(),
+        text: "run audit".to_owned(),
+        model: String::new(),
+        photos: Vec::new(),
+    });
+
+    let mut app = App::new();
+    app.insert_resource(Time::<()>::default())
+        .insert_resource(ClearColor::default())
+        .insert_resource(I18nStore::load_from_assets(&assets_dir, "en"))
+        .insert_resource(ui)
+        .insert_resource(bridge)
+        .add_event::<AppExit>()
+        .add_systems(Update, process_ui_actions);
+    app.update();
+
+    let mut found_work = false;
+    for _ in 0..40 {
+        if app_state
+            .office
+            .lock()
+            .unwrap()
+            .chat
+            .msgs
+            .iter()
+            .any(|m| m.kind == "work")
+        {
+            found_work = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(found_work, "InProcess StartTaskSheet must create GroupChat work card via spawn_work_with_card");
+
+    let tid = app_state
+        .office
+        .lock()
+        .unwrap()
+        .chat
+        .msgs
+        .iter()
+        .find(|m| m.kind == "work")
+        .and_then(|m| m.work.as_ref())
+        .and_then(|w| w.get("task"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    if !tid.is_empty() {
+        app.world_mut()
+            .resource_mut::<UiState>()
+            .push_action(UiAction::StopSessionTask { session_id: tid });
+        app.update();
+        let mut done_card = false;
+        for _ in 0..40 {
+            if app_state
+                .office
+                .lock()
+                .unwrap()
+                .chat
+                .msgs
+                .iter()
+                .any(|m| {
+                    m.kind == "work"
+                        && m.work
+                            .as_ref()
+                            .and_then(|w| w.get("state"))
+                            .and_then(Value::as_str)
+                            .is_some_and(|st| st != "work")
+                })
+            {
+                done_card = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(done_card, "InProcess StopSessionTask must invoke done callback to finish work card");
+    }
+}
