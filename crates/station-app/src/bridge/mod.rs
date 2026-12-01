@@ -524,6 +524,7 @@ pub struct LiveServerBridge {
     seen_perm_ids: HashSet<String>,
     dismissed_ci_ids: HashSet<String>,
     last_window_focused: Option<bool>,
+    feed_watermark_seeded: bool,
     last_seen_feed_id: u64,
     last_remote_feed_sig: Option<(String, String, String)>,
     last_session_statuses: HashMap<String, String>,
@@ -547,6 +548,15 @@ impl LiveServerBridge {
         async_tx: mpsc::Sender<BridgeAsyncResult>,
         async_rx: mpsc::Receiver<BridgeAsyncResult>,
     ) -> Self {
+        let last_seen_feed_id = match &backend {
+            BridgeBackend::InProcess { app_state, .. } => app_state
+                .office
+                .lock()
+                .ok()
+                .and_then(|o| o.feed.iter().map(|f| f.id).max())
+                .unwrap_or(0),
+            _ => 0,
+        };
         Self {
             backend,
             data_dir,
@@ -559,7 +569,8 @@ impl LiveServerBridge {
             seen_perm_ids: HashSet::new(),
             dismissed_ci_ids: HashSet::new(),
             last_window_focused: None,
-            last_seen_feed_id: 0,
+            feed_watermark_seeded: false,
+            last_seen_feed_id,
             last_remote_feed_sig: None,
             last_session_statuses: HashMap::new(),
             weather_fetch_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),

@@ -637,6 +637,7 @@ fn bind_error_actions_emit_single_offline_toast_without_success_toast() {
         seen_perm_ids: HashSet::new(),
         dismissed_ci_ids: HashSet::new(),
         last_window_focused: None,
+        feed_watermark_seeded: false,
         last_seen_feed_id: 0,
         last_remote_feed_sig: None,
         last_session_statuses: HashMap::new(),
@@ -2283,4 +2284,94 @@ fn group_chat_rewrite_writes_to_chat_draft_not_compose_draft() {
     let ui = app.world().resource::<UiState>();
     assert_eq!(ui.chat_draft, "rewritten");
     assert_eq!(ui.compose_draft, "keep");
+}
+
+#[test]
+fn attached_http_initial_feed_seeds_watermark_without_replaying_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let (action_tx, _action_rx) = mpsc::channel(8);
+    let (query_tx, _query_rx) = mpsc::channel(8);
+    let (shutdown, _rx) = watch::channel(false);
+    let (toast_tx, toast_rx) = mpsc::channel(TOAST_QUEUE_CAP);
+    let (async_tx, async_rx) = mpsc::channel(TOAST_QUEUE_CAP);
+
+    let snapshot = Arc::new(Mutex::new(RemoteSnapshot {
+        has_snapshot: true,
+        feed: vec![FeedEntry {
+            session_id: "s1".to_owned(),
+            ts_label: "09:00".to_owned(),
+            agent: "claude".to_owned(),
+            message: "old historical fail".to_owned(),
+            level: "err".to_owned(),
+            kind: "fail".to_owned(),
+            attention: true,
+        }],
+        ..Default::default()
+    }));
+
+    let bridge = LiveServerBridge {
+        backend: BridgeBackend::AttachedHttp {
+            snapshot: snapshot.clone(),
+            action_tx,
+            query_tx,
+            _shutdown: shutdown,
+        },
+        data_dir: dir.path().to_path_buf(),
+        assets_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets"),
+        port: 4310,
+        sync_timer: Timer::from_seconds(0.5, TimerMode::Repeating),
+        sys_sync_timer: Timer::from_seconds(4.0, TimerMode::Repeating),
+        sys_refresh_due: false,
+        banner_pushed: true,
+        seen_perm_ids: HashSet::new(),
+        dismissed_ci_ids: HashSet::new(),
+        last_window_focused: None,
+        feed_watermark_seeded: false,
+        last_seen_feed_id: 0,
+        last_remote_feed_sig: None,
+        last_session_statuses: HashMap::new(),
+        weather_fetch_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        toast_tx,
+        toast_rx,
+        async_tx,
+        async_rx,
+    };
+    let mut ui = UiState::default();
+    ui.show_tool_toasts = true;
+
+    let mut app = App::new();
+    app.insert_resource(Time::<()>::default())
+        .insert_resource(bridge)
+        .insert_resource(ui)
+        .add_systems(Update, sync_live_state_to_ui);
+
+    app.world_mut()
+        .resource_mut::<Time<()>>()
+        .advance_by(Duration::from_millis(600));
+    app.update();
+    assert!(
+        app.world().resource::<UiState>().toasts.is_empty(),
+        "initial AttachedHttp snapshot must seed feed watermark without replaying historical feed events"
+    );
+
+    // Next snapshot with a genuinely new live fail must emit a toast.
+    snapshot.lock().unwrap().feed.insert(
+        0,
+        FeedEntry {
+            session_id: "s1".to_owned(),
+            ts_label: "09:05".to_owned(),
+            agent: "claude".to_owned(),
+            message: "fresh live fail".to_owned(),
+            level: "err".to_owned(),
+            kind: "fail".to_owned(),
+            attention: true,
+        },
+    );
+    app.world_mut()
+        .resource_mut::<Time<()>>()
+        .advance_by(Duration::from_millis(600));
+    app.update();
+    let toasts = &app.world().resource::<UiState>().toasts;
+    assert_eq!(toasts.len(), 1, "post-seed AttachedHttp feed item must emit toast");
+    assert_eq!(toasts[0].body, "fresh live fail");
 }

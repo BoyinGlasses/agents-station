@@ -1055,26 +1055,31 @@ pub(super) fn sync_live_state_to_ui(
                 apply_remote_snapshot_to_ui(&snap, &mut ui);
                 ui.pending_perms
                     .retain(|p| !(p.kind == "ci" && bridge_ref.dismissed_ci_ids.contains(&p.id)));
-                if !snap.feed.is_empty() {
+                if snap.has_snapshot {
                     let sig_of = |f: &FeedEntry| {
                         (f.ts_label.clone(), f.kind.clone(), f.message.clone())
                     };
-                    let mut fresh = Vec::new();
-                    for f in &snap.feed {
-                        if bridge_ref.last_remote_feed_sig.as_ref() == Some(&sig_of(f)) {
-                            break;
+                    if !bridge_ref.feed_watermark_seeded {
+                        bridge_ref.feed_watermark_seeded = true;
+                        bridge_ref.last_remote_feed_sig = snap.feed.first().map(sig_of);
+                    } else if !snap.feed.is_empty() {
+                        let mut fresh = Vec::new();
+                        for f in &snap.feed {
+                            if bridge_ref.last_remote_feed_sig.as_ref() == Some(&sig_of(f)) {
+                                break;
+                            }
+                            let desk = ui
+                                .sessions
+                                .iter()
+                                .find(|s| s.project == f.agent)
+                                .map(|s| s.desk)
+                                .unwrap_or(0);
+                            fresh.push((f.kind.clone(), f.message.clone(), desk));
                         }
-                        let desk = ui
-                            .sessions
-                            .iter()
-                            .find(|s| s.project == f.agent)
-                            .map(|s| s.desk)
-                            .unwrap_or(0);
-                        fresh.push((f.kind.clone(), f.message.clone(), desk));
+                        fresh.reverse();
+                        new_live_events.extend(fresh);
+                        bridge_ref.last_remote_feed_sig = Some(sig_of(&snap.feed[0]));
                     }
-                    fresh.reverse();
-                    new_live_events.extend(fresh);
-                    bridge_ref.last_remote_feed_sig = Some(sig_of(&snap.feed[0]));
                 }
             } else if let Some(pin) = &snap.pairing_pin {
                 ui.pairing_pin = pin.clone();

@@ -210,12 +210,9 @@ fn sync_adaptive_fps_system(
     if let Some(rig_mut) = rig.as_deref_mut() {
         rig_mut.state.reduce_motion = fps_state.reduce_motion;
     }
-    if !walkers.is_empty() {
-        fps_state.actors_walking = walkers.iter().any(|w| w.is_walking());
-    }
-    if let Some(r) = replay.as_deref() {
-        fps_state.replay_or_clip = r.active && r.playing;
-    }
+    fps_state.actors_walking = walkers.iter().any(|w| w.is_walking());
+    fps_state.replay_or_clip = replay.as_deref().is_some_and(|r| r.active && r.playing)
+        || ui.as_deref().is_some_and(|u| u.timelapse_recording);
 
     let next_fps = target_fps(fps_state.as_inputs());
     let ui_fps_diff = ui.as_ref().is_some_and(|u| u.target_fps != next_fps);
@@ -306,13 +303,22 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<station_ui::UiState>().target_fps, 60);
 
-        {
-            let mut st = app.world_mut().resource_mut::<AdaptiveFpsState>();
-            st.camera_moving = false;
-            st.actors_walking = true;
-        }
+        let walker_ent = {
+            let mut walker =
+                station_3d::NavWalker::idle_at(0.0, false, station_3d::chibi::WorkerAnim::Work);
+            walker.set_path(
+                vec![Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0)],
+                0.0,
+                false,
+                station_3d::chibi::WorkerAnim::Work,
+            );
+            let e = app.world_mut().spawn(walker).id();
+            app.world_mut().resource_mut::<AdaptiveFpsState>().camera_moving = false;
+            e
+        };
         app.update();
         assert_eq!(app.world().resource::<station_ui::UiState>().target_fps, 30);
+        app.world_mut().despawn(walker_ent);
 
         app.world_mut().resource_mut::<AdaptiveFpsState>().focused = false;
         app.update();
@@ -385,5 +391,47 @@ mod tests {
         });
         app.update();
         assert_eq!(app.world().resource::<station_ui::UiState>().target_fps, 60);
+    }
+
+    #[test]
+    fn adaptive_fps_clears_actors_walking_when_no_walkers_and_boosts_timelapse() {
+        let mut app = App::new();
+        app.add_event::<WindowFocused>()
+            .insert_resource(station_ui::UiState::default())
+            .add_plugins(AdaptiveFpsPlugin {
+                capture_mode: false,
+            });
+
+        // First verify a walking NavWalker sets actors_walking=true -> 30 FPS.
+        let mut walker =
+            station_3d::NavWalker::idle_at(0.0, false, station_3d::chibi::WorkerAnim::Work);
+        walker.set_path(
+            vec![Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0)],
+            0.0,
+            false,
+            station_3d::chibi::WorkerAnim::Work,
+        );
+        let walker_ent = app.world_mut().spawn(walker).id();
+        app.update();
+        assert!(app.world().resource::<AdaptiveFpsState>().actors_walking);
+        assert_eq!(app.world().resource::<station_ui::UiState>().target_fps, 30);
+
+        // Despawning the last walker must clear actors_walking=false -> 20 FPS idle.
+        app.world_mut().despawn(walker_ent);
+        app.update();
+        assert!(
+            !app.world().resource::<AdaptiveFpsState>().actors_walking,
+            "actors_walking must reset to false when zero NavWalkers exist"
+        );
+        assert_eq!(app.world().resource::<station_ui::UiState>().target_fps, 20);
+
+        // Timelapse recording boosts focused idle FPS from 20 to 30 via replay_or_clip.
+        app.world_mut().resource_mut::<station_ui::UiState>().timelapse_recording = true;
+        app.update();
+        assert!(
+            app.world().resource::<AdaptiveFpsState>().replay_or_clip,
+            "timelapse_recording must set replay_or_clip=true"
+        );
+        assert_eq!(app.world().resource::<station_ui::UiState>().target_fps, 30);
     }
 }
