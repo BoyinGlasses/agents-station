@@ -1004,6 +1004,12 @@ pub struct PlaceCardInfo {
     pub screen_anchor: Option<egui::Pos2>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RewriteTarget {
+    Compose,
+    GroupChat,
+}
+
 #[derive(Debug, Clone)]
 pub enum UiAction {
     LaunchHarness(String),
@@ -1136,6 +1142,7 @@ pub enum UiAction {
     RewritePrompt {
         text: String,
         lang: String,
+        target: RewriteTarget,
     },
     SteerSession {
         session_id: String,

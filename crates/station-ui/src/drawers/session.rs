@@ -1,7 +1,8 @@
 use crate::drawers::markdown::render_markdown;
 use crate::i18n::I18nStore;
 use crate::state::{
-    ActiveDrawer, CacheWarmth, SessionCard, SessionDrawerTab, SessionUndoView, UiAction, UiState,
+    ActiveDrawer, CacheWarmth, RewriteTarget, SessionCard, SessionDrawerTab, SessionUndoView,
+    UiAction, UiState,
 };
 use crate::theme::{
     ACCENT, AMBER, BG, BLUE, CARD, CARD_2, CARD_3, FAINT, GREEN, INK, LINE, LINE_2, MUTED, RED,
@@ -1245,6 +1246,7 @@ fn draw_compose_box(
             state.push_action(UiAction::RewritePrompt {
                 text: state.compose_draft.clone(),
                 lang: i18n.lang.clone(),
+                target: RewriteTarget::Compose,
             });
         }
 
@@ -1571,7 +1573,7 @@ mod tests {
         assert!(
             actions.iter().any(|a| matches!(
                 a,
-                UiAction::RewritePrompt { text, lang } if text == "make it better" && lang == "en"
+                UiAction::RewritePrompt { text, lang, target: RewriteTarget::Compose } if text == "make it better" && lang == "en"
             )),
             "expected RewritePrompt, got {actions:?}"
         );

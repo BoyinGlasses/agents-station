@@ -1,8 +1,8 @@
 use crate::drawers::markdown::render_markdown;
 use crate::i18n::I18nStore;
 use crate::state::{
-    ActiveDrawer, CacheWarmth, ChatMessage, ChatReplyRefUi, QuickCmd, SendToTarget, UiAction,
-    UiState,
+    ActiveDrawer, CacheWarmth, ChatMessage, ChatReplyRefUi, QuickCmd, RewriteTarget, SendToTarget,
+    UiAction, UiState,
 };
 use crate::theme::{ACCENT, AMBER, GREEN, RED, heading_bold};
 use bevy_egui::egui::{
@@ -1984,6 +1984,7 @@ pub fn draw_group_chat_drawer(ctx: &egui::Context, state: &mut UiState, i18n: &I
                                             state.push_action(UiAction::RewritePrompt {
                                                 text: state.chat_draft.clone(),
                                                 lang: i18n.lang.clone(),
+                                                target: RewriteTarget::GroupChat,
                                             });
                                         }
                                         if let Some(prev) = state.chat_coach_prev_draft.clone()

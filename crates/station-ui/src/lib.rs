@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use i18n::I18nStore;
-pub use state::{ActiveDrawer, StageViewportRect, UiAction, UiPortraitCache, UiState, ViewMode};
+pub use state::{ActiveDrawer, RewriteTarget, StageViewportRect, UiAction, UiPortraitCache, UiState, ViewMode};
 use unicode_normalization::UnicodeNormalization;
 
 /// Folds Vietnamese & Unicode text for accent-insensitive search (`đ/Đ -> d` + NFD strip + lowercase).

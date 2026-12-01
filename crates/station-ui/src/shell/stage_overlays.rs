@@ -1293,7 +1293,6 @@ pub fn draw_replay_bar(
                             .stroke(Stroke::new(1.0_f32, REC_RED))
                             .corner_radius(CornerRadius::same(8));
                             if ui.add(rec_btn).clicked() {
-                                state.replay_recording = !state.replay_recording;
                                 state.push_action(UiAction::ToggleReplayRecord);
                             }
 
@@ -2667,6 +2666,10 @@ mod tests {
         }
         let rec_pos = find_text_center(&out.shapes, "● Rec").expect("● Rec button");
         click_at(&ctx, rec_pos, |c| draw_replay_bar(c, stage, &mut state, &i18n));
+        assert!(
+            !state.replay_recording,
+            "clicking ● Rec must let bridge ToggleReplayRecord own replay_recording transition"
+        );
         assert!(
             state
                 .drain_actions()
