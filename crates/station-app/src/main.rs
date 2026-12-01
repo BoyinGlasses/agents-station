@@ -36,7 +36,7 @@ fn validate_assets_dir(dir: &Path) -> Result<(), String> {
     }
 }
 
-fn show_fatal_assets_error(msg: &str) {
+fn show_fatal_startup_error(msg: &str) {
     eprintln!("{msg}");
     #[cfg(windows)]
     {
@@ -46,7 +46,7 @@ fn show_fatal_assets_error(msg: &str) {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
-        let wide_title: Vec<u16> = std::ffi::OsStr::new("Agents Station - Missing Assets")
+        let wide_title: Vec<u16> = std::ffi::OsStr::new("Agents Station - Startup Failed")
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
@@ -1074,12 +1074,20 @@ impl Drop for ParentHttpGuard {
     }
 }
 
-fn start_parent_http_if_needed(cli: &cli::Cli) -> Option<ParentHttpGuard> {
-    if bridge::probe_local_health(cli.port) {
-        return None;
-    }
+enum ParentHttpStartup {
+    Started(ParentHttpGuard),
+    AttachedExternal,
+    BindFailed(String),
+}
 
-    let data_dir = commands::resolve_runtime_data_dir();
+fn start_parent_http_if_needed(cli: &cli::Cli) -> ParentHttpStartup {
+    if bridge::probe_local_health(cli.port) {
+        return ParentHttpStartup::AttachedExternal;
+    }
+    start_parent_http_in(cli, commands::resolve_runtime_data_dir())
+}
+
+fn start_parent_http_in(cli: &cli::Cli, data_dir: PathBuf) -> ParentHttpStartup {
     let bin_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agents-station.exe"));
     let harnesses: Arc<dyn station_core::http::HarnessApi> =
         Arc::new(station_launcher::HarnessService::new_win32(
@@ -1087,10 +1095,14 @@ fn start_parent_http_if_needed(cli: &cli::Cli) -> Option<ParentHttpGuard> {
             bin_path,
             cli.port,
         ));
-    let Ok(state) = station_core::http::AppState::new(data_dir, Some(harnesses)) else {
-        return None;
+    let state = match station_core::http::AppState::new(data_dir, Some(harnesses)) {
+        Ok(state) => Arc::new(state),
+        Err(error) => {
+            return ParentHttpStartup::BindFailed(format!(
+                "HTTP state initialization failed: {error}"
+            ));
+        }
     };
-    let state = Arc::new(state);
     let state_guard = state.clone();
     let host = if cli.lan {
         "0.0.0.0".to_owned()
@@ -1100,18 +1112,22 @@ fn start_parent_http_if_needed(cli: &cli::Cli) -> Option<ParentHttpGuard> {
     let port = cli.port;
     let start_tunnel = cli.tunnel;
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
-    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
 
-    let thread = std::thread::Builder::new()
+    let thread = match std::thread::Builder::new()
         .name("station-parent-http".to_owned())
         .spawn(move || {
-            let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
+            let rt = match tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
                 .build()
-            else {
-                let _ = ready_tx.send(false);
-                return;
+            {
+                Ok(rt) => rt,
+                Err(error) => {
+                    let _ =
+                        ready_tx.send(Err(format!("HTTP runtime initialization failed: {error}")));
+                    return;
+                }
             };
             rt.block_on(async move {
                 match station_core::http::start_http_server(state.clone(), &host, port).await {
@@ -1122,7 +1138,7 @@ fn start_parent_http_if_needed(cli: &cli::Cli) -> Option<ParentHttpGuard> {
                                 let _ = st.tunnel.start(st.clone()).await;
                             });
                         }
-                        let _ = ready_tx.send(true);
+                        let _ = ready_tx.send(Ok(()));
                         while !*shutdown_rx.borrow() {
                             if shutdown_rx.changed().await.is_err() {
                                 break;
@@ -1131,27 +1147,33 @@ fn start_parent_http_if_needed(cli: &cli::Cli) -> Option<ParentHttpGuard> {
                         let _ = handle.shutdown.send(true);
                         let _ = state.flush_all();
                     }
-                    Err(_) => {
-                        let _ = ready_tx.send(false);
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(format!(
+                            "Could not start HTTP server on {host}:{port}: {error}"
+                        )));
                     }
                 }
             });
-        })
-        .ok()?;
+        }) {
+        Ok(thread) => thread,
+        Err(error) => {
+            return ParentHttpStartup::BindFailed(format!("HTTP thread startup failed: {error}"));
+        }
+    };
 
-    let bound = ready_rx
+    let ready = ready_rx
         .recv_timeout(Duration::from_secs(3))
-        .unwrap_or(false);
-    if bound {
-        Some(ParentHttpGuard {
+        .unwrap_or_else(|error| Err(format!("HTTP startup did not complete: {error}")));
+    if let Err(error) = ready {
+        let _ = shutdown_tx.send(true);
+        let _ = thread.join();
+        ParentHttpStartup::BindFailed(error)
+    } else {
+        ParentHttpStartup::Started(ParentHttpGuard {
             state: state_guard,
             shutdown: shutdown_tx,
             thread: Some(thread),
         })
-    } else {
-        let _ = shutdown_tx.send(true);
-        let _ = thread.join();
-        None
     }
 }
 
@@ -1160,7 +1182,7 @@ fn start_parent_http_if_needed(cli: &cli::Cli) -> Option<ParentHttpGuard> {
 /// spawning `--gui-worker` on demand for the Bevy window.
 fn run_tray_parent(cli: &cli::Cli) -> anyhow::Result<()> {
     if let Err(msg) = validate_assets_dir(&resolve_assets_dir()) {
-        show_fatal_assets_error(&msg);
+        show_fatal_startup_error(&msg);
         anyhow::bail!("{msg}");
     }
     let Some(_lock) = instance::InstanceLock::try_acquire(instance::GUI_MUTEX_NAME)? else {
@@ -1168,7 +1190,14 @@ fn run_tray_parent(cli: &cli::Cli) -> anyhow::Result<()> {
         return Ok(());
     };
 
-    let _http_guard = start_parent_http_if_needed(cli);
+    let _http_guard = match start_parent_http_if_needed(cli) {
+        ParentHttpStartup::Started(guard) => Some(guard),
+        ParentHttpStartup::AttachedExternal => None,
+        ParentHttpStartup::BindFailed(error) => {
+            show_fatal_startup_error(&error);
+            anyhow::bail!("{error}");
+        }
+    };
 
     let worker_cfg = tray::TrayWorkerConfig {
         host: cli.host.clone(),
@@ -1358,7 +1387,7 @@ fn main() -> anyhow::Result<()> {
         let assets_dir = resolve_assets_dir();
         if let Err(msg) = validate_assets_dir(&assets_dir) {
             if is_gui {
-                show_fatal_assets_error(&msg);
+                show_fatal_startup_error(&msg);
             } else {
                 eprintln!("{msg}");
             }
@@ -1399,6 +1428,56 @@ mod tests {
     use super::*;
     use bevy::app::AppExit;
     use bevy::window::WindowCloseRequested;
+
+    #[test]
+    fn parent_http_startup_distinguishes_started_and_attached_external() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = reservation.local_addr().unwrap().port();
+        drop(reservation);
+        let cli = cli::Cli::parse_from(["agents-station", "--port", &port.to_string()]);
+
+        let guard = match start_parent_http_in(&cli, tmp.path().to_path_buf()) {
+            ParentHttpStartup::Started(guard) => guard,
+            ParentHttpStartup::BindFailed(error) => panic!("startup failed: {error}"),
+            ParentHttpStartup::AttachedExternal => panic!("expected a newly owned HTTP server"),
+        };
+        assert!(bridge::probe_local_health(port));
+        assert!(matches!(
+            start_parent_http_if_needed(&cli),
+            ParentHttpStartup::AttachedExternal
+        ));
+        drop(guard);
+        assert!(!bridge::probe_local_health(port));
+    }
+
+    #[test]
+    fn parent_http_startup_reports_bind_failure_with_address() {
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cli = cli::Cli::parse_from(["agents-station", "--port", &port.to_string()]);
+
+        let ParentHttpStartup::BindFailed(error) =
+            start_parent_http_in(&cli, tmp.path().to_path_buf())
+        else {
+            panic!("an unrelated listener must fail parent HTTP startup");
+        };
+        assert!(error.contains(&format!("127.0.0.1:{port}")), "{error}");
+    }
+
+    #[test]
+    fn parent_http_startup_reports_state_initialization_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocking_file = tmp.path().join("blocked-data");
+        std::fs::write(&blocking_file, b"file").unwrap();
+        let cli = cli::Cli::parse_from(["agents-station", "--port", "0"]);
+
+        let ParentHttpStartup::BindFailed(error) = start_parent_http_in(&cli, blocking_file) else {
+            panic!("invalid storage must fail parent HTTP startup");
+        };
+        assert!(error.contains("state initialization failed"), "{error}");
+    }
 
     #[test]
     fn worker_window_close_with_close_to_tray_exits_only_worker_cleanly() {
