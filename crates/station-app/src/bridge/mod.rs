@@ -989,6 +989,7 @@ struct WorldActionParams<'w, 's> {
     shared_fonts: Option<ResMut<'w, station_3d::SharedFontEngine>>,
     clear_color: ResMut<'w, ClearColor>,
     lighting: Option<ResMut<'w, station_3d::lights::LightingState>>,
+    user_textures: Option<ResMut<'w, bevy_egui::EguiUserTextures>>,
 }
 
 #[derive(SystemParam)]

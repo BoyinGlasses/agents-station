@@ -2534,3 +2534,247 @@ fn in_process_start_task_sheet_creates_work_card_and_wires_stop_with_meta() {
         assert!(done_card, "InProcess StopSessionTask must invoke done callback to finish work card");
     }
 }
+
+#[test]
+fn in_process_stop_session_task_runs_on_done_in_tokio_runtime() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo_dir = dir.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let harnesses = Arc::new(station_launcher::HarnessService::new_win32(
+        dir.path().to_path_buf(),
+        PathBuf::from("agents-station.exe"),
+        4310,
+    ));
+    let harness_api: Arc<dyn station_core::http::HarnessApi> = harnesses.clone();
+    let app_state = Arc::new(AppState::new(dir.path().to_path_buf(), Some(harness_api)).unwrap());
+    app_state.tasks.lock().unwrap().set_command_override(Arc::new(|_req, _id| {
+        #[cfg(windows)]
+        let spec = station_core::state::tasks::TaskCommandSpec {
+            program: PathBuf::from("cmd"),
+            args: vec![
+                "/c".to_owned(),
+                "ping".to_owned(),
+                "-n".to_owned(),
+                "6".to_owned(),
+                "127.0.0.1".to_owned(),
+            ],
+            stdin_payload: None,
+        };
+        #[cfg(not(windows))]
+        let spec = station_core::state::tasks::TaskCommandSpec {
+            program: PathBuf::from("sleep"),
+            args: vec!["5".to_owned()],
+            stdin_payload: None,
+        };
+        Some(spec)
+    }));
+
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let done_flag_cb = Arc::clone(&done_flag);
+    let tid = {
+        let _guard = rt.enter();
+        let res = station_core::state::tasks::TaskManager::dispatch_work(
+            Arc::clone(&app_state.tasks),
+            station_core::state::tasks::WorkRequest {
+                dir: repo_dir.to_string_lossy().into_owned(),
+                text: "stop on non-tokio thread".to_owned(),
+                agent: "claude".to_owned(),
+                ..Default::default()
+            },
+            1_000,
+            None,
+            Some(Arc::new(move |_rec| {
+                // Must execute inside Tokio runtime, never synchronously on Bevy thread.
+                tokio::spawn(async {});
+                done_flag_cb.store(true, Ordering::SeqCst);
+            })),
+        );
+        res["task"]["id"].as_str().unwrap().to_owned()
+    };
+
+    let harness_poller = HarnessPoller::spawn(harnesses.clone(), HARNESS_POLL_INTERVAL);
+    let (toast_tx, toast_rx) = mpsc::channel(TOAST_QUEUE_CAP);
+    let (async_tx, async_rx) = mpsc::channel(TOAST_QUEUE_CAP);
+    let bridge = LiveServerBridge {
+        backend: BridgeBackend::InProcess {
+            app_state: app_state.clone(),
+            harnesses,
+            harness_poller,
+            runtime_handle: Some(rt.handle().clone()),
+            _shutdown: None,
+        },
+        data_dir: dir.path().to_path_buf(),
+        assets_dir: assets_dir.clone(),
+        port: 4310,
+        sync_timer: Timer::from_seconds(1.0, TimerMode::Repeating),
+        sys_sync_timer: Timer::from_seconds(4.0, TimerMode::Repeating),
+        sys_refresh_due: false,
+        banner_pushed: true,
+        seen_perm_ids: HashSet::new(),
+        dismissed_ci_ids: HashSet::new(),
+        last_window_focused: None,
+        feed_watermark_seeded: false,
+        last_seen_feed_id: 0,
+        last_remote_feed_sig: None,
+        last_session_statuses: HashMap::new(),
+        weather_fetch_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        toast_tx,
+        toast_rx,
+        async_tx,
+        async_rx,
+    };
+
+    let mut ui = UiState::new_live(
+        station_3d::OfficeLayout::Pro,
+        station_3d::BackdropKind::City,
+        false,
+    );
+    ui.push_action(UiAction::StopSessionTask { session_id: tid });
+
+    let mut app = App::new();
+    app.insert_resource(Time::<()>::default())
+        .insert_resource(ClearColor::default())
+        .insert_resource(I18nStore::load_from_assets(&assets_dir, "en"))
+        .insert_resource(ui)
+        .insert_resource(bridge)
+        .add_event::<AppExit>()
+        .add_systems(Update, process_ui_actions);
+    // Run outside any Tokio runtime on the Bevy thread.
+    app.update();
+
+    for _ in 0..20 {
+        if done_flag.load(Ordering::SeqCst) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        done_flag.load(Ordering::SeqCst),
+        "StopSessionTask done callback must run inside Tokio runtime"
+    );
+}
+
+#[test]
+fn cancel_timelapse_clip_resets_replay_recording() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let bridge = LiveServerBridge::connect_or_start(
+        dir.path().to_path_buf(),
+        assets_dir.clone(),
+        "127.0.0.1".to_owned(),
+        0,
+        false,
+        false,
+    );
+    let mut ui = UiState::new_live(
+        station_3d::OfficeLayout::Pro,
+        station_3d::BackdropKind::City,
+        false,
+    );
+    ui.replay_recording = true;
+    ui.timelapse_recording = true;
+    ui.push_action(UiAction::CancelTimelapseClip);
+
+    let mut app = App::new();
+    app.insert_resource(Time::<()>::default())
+        .insert_resource(ClearColor::default())
+        .insert_resource(I18nStore::load_from_assets(&assets_dir, "en"))
+        .insert_resource(ui)
+        .insert_resource(bridge)
+        .add_event::<AppExit>()
+        .add_systems(Update, process_ui_actions);
+    app.update();
+
+    let ui = app.world().resource::<UiState>();
+    assert!(!ui.replay_recording);
+    assert!(!ui.timelapse_recording);
+}
+
+#[test]
+fn in_process_start_task_sheet_rejects_unc_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let harnesses = Arc::new(station_launcher::HarnessService::new_win32(
+        dir.path().to_path_buf(),
+        PathBuf::from("agents-station.exe"),
+        4310,
+    ));
+    let harness_api: Arc<dyn station_core::http::HarnessApi> = harnesses.clone();
+    let app_state = Arc::new(AppState::new(dir.path().to_path_buf(), Some(harness_api)).unwrap());
+    let harness_poller = HarnessPoller::spawn(harnesses.clone(), HARNESS_POLL_INTERVAL);
+    let (toast_tx, toast_rx) = mpsc::channel(TOAST_QUEUE_CAP);
+    let (async_tx, async_rx) = mpsc::channel(TOAST_QUEUE_CAP);
+    let bridge = LiveServerBridge {
+        backend: BridgeBackend::InProcess {
+            app_state: app_state.clone(),
+            harnesses,
+            harness_poller,
+            runtime_handle: None,
+            _shutdown: None,
+        },
+        data_dir: dir.path().to_path_buf(),
+        assets_dir: assets_dir.clone(),
+        port: 4310,
+        sync_timer: Timer::from_seconds(1.0, TimerMode::Repeating),
+        sys_sync_timer: Timer::from_seconds(4.0, TimerMode::Repeating),
+        sys_refresh_due: false,
+        banner_pushed: true,
+        seen_perm_ids: HashSet::new(),
+        dismissed_ci_ids: HashSet::new(),
+        last_window_focused: None,
+        feed_watermark_seeded: false,
+        last_seen_feed_id: 0,
+        last_remote_feed_sig: None,
+        last_session_statuses: HashMap::new(),
+        weather_fetch_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        toast_tx,
+        toast_rx,
+        async_tx,
+        async_rx,
+    };
+
+    let mut ui = UiState::new_live(
+        station_3d::OfficeLayout::Pro,
+        station_3d::BackdropKind::City,
+        false,
+    );
+    ui.push_action(UiAction::StartTaskSheet {
+        agent: "claude".to_owned(),
+        dir: r"/\attacker\share".to_owned(),
+        text: "run audit".to_owned(),
+        model: String::new(),
+        photos: Vec::new(),
+    });
+
+    let mut app = App::new();
+    app.insert_resource(Time::<()>::default())
+        .insert_resource(ClearColor::default())
+        .insert_resource(I18nStore::load_from_assets(&assets_dir, "en"))
+        .insert_resource(ui)
+        .insert_resource(bridge)
+        .add_event::<AppExit>()
+        .add_systems(Update, process_ui_actions);
+    app.update();
+
+    assert!(
+        app_state.steer_queue.lock().unwrap().is_empty(),
+        "UNC StartTaskSheet must not enqueue into steer_queue"
+    );
+    assert!(
+        app_state.tasks.lock().unwrap().list().is_empty(),
+        "UNC StartTaskSheet must not register any task"
+    );
+    assert!(
+        !app.world().resource::<UiState>().toasts.is_empty(),
+        "UNC StartTaskSheet must surface an error toast"
+    );
+}

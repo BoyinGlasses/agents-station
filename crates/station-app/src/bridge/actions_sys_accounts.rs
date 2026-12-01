@@ -685,11 +685,8 @@ pub(super) fn try_handle(
             },
             UiAction::ToggleLan(on) => {
                 let title = i18n.tr("ui.phoneModal.title");
-                let ok_msg = i18n.tr(if on {
-                    "topbar.phone.isOn"
-                } else {
-                    "topbar.phone.isOff"
-                });
+                let on_msg = i18n.tr("topbar.phone.isOn");
+                let off_msg = i18n.tr("topbar.phone.isOff");
                 let err_msg = i18n.tr("drawer.unreachable");
                 match &bridge.backend {
                     BridgeBackend::AttachedHttp { query_tx, .. } => {
@@ -697,7 +694,7 @@ pub(super) fn try_handle(
                             path: "/api/lan",
                             body: json!({ "on": on }),
                             toast_title: title,
-                            toast_ok: ok_msg,
+                            toast_ok: if on { on_msg } else { off_msg },
                             toast_empty: None,
                             toast_err: err_msg,
                         });
@@ -720,11 +717,13 @@ pub(super) fn try_handle(
                         if let Some(rt) = runtime_handle.clone() {
                             rt.spawn(async move {
                                 let _ = state.sync_lan(on).await;
+                                let actual_msg = if state.lan_is_on() { on_msg } else { off_msg };
                                 let _ = async_tx.try_send(build_in_process_phone_status(&state));
-                                let _ = toast_tx.try_send((title, ok_msg));
+                                let _ = toast_tx.try_send((title, actual_msg));
                             });
                         } else {
-                            ui.push_toast(title, ok_msg);
+                            let actual_msg = if state.lan_is_on() { on_msg } else { off_msg };
+                            ui.push_toast(title, actual_msg);
                         }
                     }
                     BridgeBackend::BindError { .. } => {

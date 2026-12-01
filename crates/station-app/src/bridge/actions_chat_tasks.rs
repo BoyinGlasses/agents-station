@@ -374,7 +374,7 @@ pub(super) fn try_handle(
                     std::thread::spawn(move || {
                         let is_antigravity =
                             sess_agent == "antigravity" || sid.starts_with("antigravity:");
-                        let is_opencode = sess_agent == "opencode";
+                        let is_opencode = sess_agent == "opencode" || sid.starts_with("opencode:");
                         let is_codex = sess_agent == "codex" || sid.starts_with("codex:");
                         let loaded: Vec<SessionLogItem> = if is_antigravity {
                             station_core::store::antigravity_runs::read_antigravity_transcript(
@@ -411,18 +411,13 @@ pub(super) fn try_handle(
                                 .map(|path| {
                                     let codex_root =
                                         station_core::store::codex_history::codex_home_dir();
-                                    let hist = if path.starts_with(&codex_root) {
+                                    let hist =
                                         station_core::store::codex_history::read_codex_history_verified(
                                             path,
                                             &codex_root,
                                             sid.strip_prefix("codex:"),
                                             120,
-                                        )
-                                    } else {
-                                        station_core::store::codex_history::read_codex_history(
-                                            path, 120,
-                                        )
-                                    };
+                                        );
                                     hist.into_iter()
                                         .map(|m| SessionLogItem {
                                             role: m.role,
@@ -845,7 +840,13 @@ pub(super) fn try_handle(
                             });
                         }
                         if let (Some(rec), Some(cb)) = (stopped_rec, bg_cb) {
-                            cb(rec);
+                            if let Some(rt) = runtime_handle {
+                                rt.spawn(async move {
+                                    cb(rec);
+                                });
+                            } else {
+                                cb(rec);
+                            }
                         }
                         if let Ok(mut office) = app_state.office.lock() {
                             office.loops.stop(&session_id, now_ms());
@@ -1126,6 +1127,10 @@ pub(super) fn try_handle(
                         runtime_handle,
                         ..
                     } => {
+                        if station_core::state::models::is_unc_or_network_path(&target_dir) {
+                            ui.push_toast(i18n.tr("chat.task.title"), i18n.tr("chat.task.noDir"));
+                            return Ok(());
+                        }
                         let ts = now_ms();
                         if !target_dir.is_empty()
                             && let Some(rt) = runtime_handle

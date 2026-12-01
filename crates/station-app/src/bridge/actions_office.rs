@@ -64,7 +64,12 @@ pub(super) fn try_handle(
                 if let Some(ps) = world_params.portrait_studio.as_deref_mut()
                     && let Some(imgs) = world_params.images.as_deref_mut()
                 {
-                    ps.invalidate_headshots(imgs);
+                    let removed = ps.invalidate_headshots(imgs);
+                    if let Some(ut) = world_params.user_textures.as_deref_mut() {
+                        for h in &removed {
+                            ut.remove_image(h);
+                        }
+                    }
                 }
                 if ui.view_mode == ViewMode::Mode3D {
                     *pending_op = PendingWorldOp::Rebuild3d;
@@ -483,17 +488,18 @@ pub(super) fn try_handle(
             }
             UiAction::ToggleReplayRecord => {
                 if !ui.replay_recording {
-                    ui.replay_recording = true;
-                    let shots_dir = bridge.data_dir.join("shots");
-                    let _ = std::fs::create_dir_all(&shots_dir);
-                    let ts = now_ms();
-                    let ext = if cfg!(windows) { "mp4" } else { "gif" };
-                    let out_name = format!("replay-{ts}.{ext}");
-                    let out_path = shots_dir.join(&out_name);
                     if !aux.primary_win_q.is_empty()
                         && let Some(pending_tl) = aux.pending_timelapse.as_deref_mut()
-                        && pending_tl.0.is_none()
                     {
+                        if pending_tl.0.is_some() {
+                            return Ok(());
+                        }
+                        let shots_dir = bridge.data_dir.join("shots");
+                        let _ = std::fs::create_dir_all(&shots_dir);
+                        let ts = now_ms();
+                        let ext = if cfg!(windows) { "mp4" } else { "gif" };
+                        let out_name = format!("replay-{ts}.{ext}");
+                        let out_path = shots_dir.join(&out_name);
                         let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
                         if let Some(frame_tx) = spawn_timelapse_encoder_worker(
                             ClipShape::Square,
@@ -504,6 +510,7 @@ pub(super) fn try_handle(
                             bridge.toast_tx.clone(),
                             Arc::clone(&cancel_flag),
                         ) {
+                            ui.replay_recording = true;
                             ui.timelapse_recording = true;
                             ui.timelapse_progress = 0.0;
                             ui.timelapse_elapsed_sec = 0;
@@ -518,6 +525,12 @@ pub(super) fn try_handle(
                             });
                         }
                     } else {
+                        let shots_dir = bridge.data_dir.join("shots");
+                        let _ = std::fs::create_dir_all(&shots_dir);
+                        let ts = now_ms();
+                        let ext = if cfg!(windows) { "mp4" } else { "gif" };
+                        let out_name = format!("replay-{ts}.{ext}");
+                        let out_path = shots_dir.join(&out_name);
                         #[cfg(windows)]
                         let detail = match export_headless_timelapse_mp4(
                             &out_path,
@@ -878,6 +891,7 @@ pub(super) fn try_handle(
                 }
             }
             UiAction::CancelTimelapseClip => {
+                ui.replay_recording = false;
                 ui.timelapse_recording = false;
                 ui.timelapse_progress = 0.0;
                 ui.timelapse_elapsed_sec = 0;

@@ -19,7 +19,10 @@ pub fn rgba_to_nv12_bt709(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8
     if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 {
         bail!("NV12 requires non-zero even dimensions, got {width}x{height}");
     }
-    let expected = w * h * 4;
+    let expected = w
+        .checked_mul(h)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| anyhow::anyhow!("NV12 frame dimensions overflow: {width}x{height}"))?;
     if rgba.len() < expected {
         bail!(
             "RGBA buffer too small: got {}, expected {expected}",
@@ -29,7 +32,10 @@ pub fn rgba_to_nv12_bt709(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8
 
     let y_len = w * h;
     let uv_len = y_len / 2;
-    let mut out = vec![0u8; y_len + uv_len];
+    let total = y_len
+        .checked_add(uv_len)
+        .ok_or_else(|| anyhow::anyhow!("NV12 buffer size overflow: {width}x{height}"))?;
+    let mut out = vec![0u8; total];
     let (y_plane, uv_plane) = out.split_at_mut(y_len);
 
     for row in 0..h {
@@ -489,7 +495,13 @@ mod imp {
                     lock(buf.as_ptr(), &mut data_ptr, null_mut(), null_mut()),
                     "IMFMediaBuffer::Lock",
                 )?;
-                std::ptr::copy_nonoverlapping(payload.as_ptr(), data_ptr, payload.len());
+                if !payload.is_empty() {
+                    if data_ptr.is_null() {
+                        let _ = unlock(buf.as_ptr());
+                        bail!("IMFMediaBuffer::Lock returned null pointer");
+                    }
+                    std::ptr::copy_nonoverlapping(payload.as_ptr(), data_ptr, payload.len());
+                }
                 check_hr(unlock(buf.as_ptr()), "IMFMediaBuffer::Unlock")?;
                 check_hr(set_len(buf.as_ptr(), len), "IMFMediaBuffer::SetCurrentLength")?;
             }
@@ -662,5 +674,10 @@ mod tests {
             enc.write_audio_pcm_i16(&[0i16; 3], 0).is_err(),
             "odd stereo PCM sample count must be rejected"
         );
+    }
+
+    #[test]
+    fn rgba_to_nv12_rejects_overflow_dimensions() {
+        assert!(rgba_to_nv12_bt709(&[], 0x8000_0000, 0x8000_0000).is_err());
     }
 }

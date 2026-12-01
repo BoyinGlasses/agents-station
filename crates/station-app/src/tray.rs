@@ -519,6 +519,10 @@ unsafe extern "system" fn tray_wndproc(
                         let ctrl = &mut *ctrl_ptr;
                         ctrl.notifications_dispatched =
                             ctrl.notifications_dispatched.saturating_add(1);
+                        if wparam == NOTIFY_REASON_CLOSED_TO_TRAY {
+                            ctrl.worker = None;
+                            ctrl.worker_pid.store(0, Ordering::Relaxed);
+                        }
                         let cb = if wparam == NOTIFY_REASON_CLOSED_TO_TRAY
                             || wparam == NOTIFY_REASON_MINIMIZED_TO_TRAY
                         {
