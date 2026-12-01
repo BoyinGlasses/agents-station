@@ -33,7 +33,7 @@ use station_ui::state::{
     VaultTranscriptUi, WrappedSummaryUi, normalize_feed_kind, normalize_status,
 };
 use station_ui::theme::{ACCENT, AMBER, BLUE, GREEN, RED};
-use station_ui::{ActiveDrawer, I18nStore, StageViewportRect, UiState, ViewMode};
+use station_ui::{ActiveDrawer, I18nStore, RewriteTarget, StageViewportRect, UiState, ViewMode};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -108,7 +108,11 @@ enum RemoteQueryCmd {
     FetchLog { session_id: String },
     FetchUndo { session_id: String },
     ApplyUndo { session_id: String, files: Vec<String> },
-    RewritePrompt { text: String, lang: String },
+    RewritePrompt {
+        text: String,
+        lang: String,
+        target: RewriteTarget,
+    },
     FetchWrapped,
     FetchImage { id: String },
     FetchBurn(BurnRange),
@@ -145,7 +149,10 @@ enum BridgeAsyncResult {
         items: Vec<SessionLogItem>,
     },
     SessionUndo(SessionUndoView),
-    RewriteResult(Result<String, String>),
+    RewriteResult {
+        target: RewriteTarget,
+        res: Result<String, String>,
+    },
     WrappedSummary(Result<WrappedSummaryUi, String>),
     WrappedExported {
         rel_path: Option<String>,

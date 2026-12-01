@@ -319,7 +319,7 @@ pub(super) fn spawn_attached_sse_client(
                                         };
                                         let _ = async_q.try_send(BridgeAsyncResult::SessionUndo(view));
                                     }
-                                    RemoteQueryCmd::RewritePrompt { text, lang } => {
+                                    RemoteQueryCmd::RewritePrompt { text, lang, target } => {
                                         let url = format!("{base_q}/api/prompt/rewrite");
                                         let res = match client_q
                                             .post(url)
@@ -346,7 +346,10 @@ pub(super) fn spawn_attached_sse_client(
                                             },
                                             Err(e) => Err(e.to_string()),
                                         };
-                                        let _ = async_q.try_send(BridgeAsyncResult::RewriteResult(res));
+                                        let _ = async_q.try_send(BridgeAsyncResult::RewriteResult {
+                                            target,
+                                            res,
+                                        });
                                     }
                                     RemoteQueryCmd::FetchWrapped => {
                                         let url = format!("{base_q}/api/wrapped");

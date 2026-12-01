@@ -666,9 +666,9 @@ pub(super) fn try_handle(
                 }
                 ui.push_toast(i18n.tr("drawer.undo.btn"), i18n.tr("drawer.undo.told"));
             }
-            UiAction::RewritePrompt { text, lang } => match &bridge.backend {
+            UiAction::RewritePrompt { text, lang, target } => match &bridge.backend {
                 BridgeBackend::AttachedHttp { query_tx, .. } => {
-                    let _ = query_tx.try_send(RemoteQueryCmd::RewritePrompt { text, lang });
+                    let _ = query_tx.try_send(RemoteQueryCmd::RewritePrompt { text, lang, target });
                 }
                 BridgeBackend::InProcess { app_state, .. } => {
                     let rewriter = app_state.rewriter.clone();
@@ -688,11 +688,16 @@ pub(super) fn try_handle(
                         } else {
                             Err(res.code.unwrap_or("rewrite failed").to_owned())
                         };
-                        let _ = async_tx.try_send(BridgeAsyncResult::RewriteResult(out));
+                        let _ = async_tx.try_send(BridgeAsyncResult::RewriteResult {
+                            target,
+                            res: out,
+                        });
                     });
                 }
                 BridgeBackend::BindError { .. } => {
-                    ui.compose_rewriting = false;
+                    if target == RewriteTarget::Compose {
+                        ui.compose_rewriting = false;
+                    }
                     ui.push_toast(i18n.tr("chat.coach.label"), i18n.tr("drawer.unreachable"));
                 }
             },

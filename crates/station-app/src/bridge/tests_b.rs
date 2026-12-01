@@ -2199,3 +2199,88 @@ fn fetch_timeline_remote_sends_from_and_to_query_params() {
     assert!(loaded, "timeline 1h fetch did not complete");
     drop(daemon);
 }
+
+#[test]
+fn replay_speed_accepts_all_ui_presets_up_to_120() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let spec = LayoutSpec::for_layout(station_3d::OfficeLayout::Pro);
+    let rig = station_3d::camera::CameraRig::from_layout(&spec);
+
+    let mut app = App::new();
+    app.insert_resource(Time::<()>::default())
+        .insert_resource(ClearColor::default())
+        .insert_resource(I18nStore::load_from_assets(&assets, "en"))
+        .insert_resource(UiState::new_live(
+            station_3d::OfficeLayout::Pro,
+            station_3d::BackdropKind::City,
+            false,
+        ))
+        .insert_resource(rig)
+        .insert_resource(station_3d::replay::ReplayState::default())
+        .add_event::<station_3d::WorkerSelected>()
+        .add_event::<station_3d::interact::PropActivated>()
+        .add_event::<AppExit>()
+        .add_plugins(LiveServerBridgePlugin {
+            data_dir: dir.path().to_path_buf(),
+            assets_dir: assets,
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            start_http: false,
+        });
+
+    {
+        let mut ui = app.world_mut().resource_mut::<UiState>();
+        ui.push_action(UiAction::ReplaySetSpeed(120.0));
+    }
+    app.update();
+
+    let ui = app.world().resource::<UiState>();
+    let rep = app.world().resource::<station_3d::replay::ReplayState>();
+    assert!((ui.replay_speed - 120.0).abs() < 0.01, "got ui.replay_speed={}", ui.replay_speed);
+    assert!((rep.speed - 120.0).abs() < 0.01, "got rep.speed={}", rep.speed);
+}
+
+#[test]
+fn group_chat_rewrite_writes_to_chat_draft_not_compose_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let bridge = LiveServerBridge::connect_or_start(
+        dir.path().to_path_buf(),
+        assets.clone(),
+        "127.0.0.1".to_owned(),
+        0,
+        false,
+        false,
+    );
+    let async_tx = bridge.async_tx.clone();
+
+    let mut ui = UiState::new_live(
+        station_3d::OfficeLayout::Pro,
+        station_3d::BackdropKind::City,
+        false,
+    );
+    ui.compose_draft = "keep".to_owned();
+    ui.chat_draft = "orig".to_owned();
+
+    let mut app = App::new();
+    app.insert_resource(Time::<()>::default())
+        .insert_resource(ClearColor::default())
+        .insert_resource(I18nStore::load_from_assets(&assets, "en"))
+        .insert_resource(ui)
+        .insert_resource(bridge)
+        .add_event::<AppExit>()
+        .add_systems(Update, (sync_live_state_to_ui, process_ui_actions).chain());
+
+    async_tx
+        .try_send(BridgeAsyncResult::RewriteResult {
+            target: RewriteTarget::GroupChat,
+            res: Ok("rewritten".to_owned()),
+        })
+        .unwrap();
+    app.update();
+
+    let ui = app.world().resource::<UiState>();
+    assert_eq!(ui.chat_draft, "rewritten");
+    assert_eq!(ui.compose_draft, "keep");
+}

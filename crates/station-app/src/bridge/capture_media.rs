@@ -22,6 +22,7 @@ pub(super) struct PendingTimelapseJob {
     pub(super) elapsed_since_last: f32,
     pub(super) frame_tx: Option<std::sync::mpsc::SyncSender<Image>>,
     pub(super) cancel_flag: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) is_timelapse: bool,
 }
 
 #[derive(Resource, Default)]
@@ -425,10 +426,17 @@ pub(super) fn drive_pending_timelapse_capture(
 
     if job.captured_frames >= job.total_frames {
         // Dropping `frame_tx` closes the bounded channel so the MP4 encoder flushes cleanly.
-        let _ = pending.0.take();
+        let done = pending.0.take();
         ui.timelapse_recording = false;
         ui.timelapse_progress = 1.0;
-        ui.timelapse_elapsed_sec = 15;
+        let total_secs = done
+            .as_ref()
+            .map(|j| ((j.total_frames as f32) * j.frame_interval_sec).round() as u32)
+            .unwrap_or(15);
+        ui.timelapse_elapsed_sec = total_secs;
+        if done.is_some_and(|j| !j.is_timelapse) {
+            ui.replay_recording = false;
+        }
         return;
     }
 
@@ -437,21 +445,27 @@ pub(super) fn drive_pending_timelapse_capture(
         return;
     }
     let Some(frame_tx) = job.frame_tx.clone() else {
-        let _ = pending.0.take();
+        let done = pending.0.take();
         ui.timelapse_recording = false;
+        if done.is_some_and(|j| !j.is_timelapse) {
+            ui.replay_recording = false;
+        }
         return;
     };
     job.elapsed_since_last = 0.0;
     job.captured_frames += 1;
     let frac = (job.captured_frames as f32 / job.total_frames.max(1) as f32).clamp(0.0, 1.0);
-    if let Some(r) = rig.as_deref_mut() {
-        r.yaw += 0.012;
+    if job.is_timelapse {
+        if let Some(r) = rig.as_deref_mut() {
+            r.yaw += 0.012;
+        }
+        if let Some(l) = lighting.as_deref_mut() {
+            l.night = frac >= 0.66;
+        }
     }
-    if let Some(l) = lighting.as_deref_mut() {
-        l.night = frac >= 0.66;
-    }
+    let total_secs = ((job.total_frames as f32) * job.frame_interval_sec).round() as u32;
     ui.timelapse_progress = frac;
-    ui.timelapse_elapsed_sec = (frac * 15.0).round() as u32;
+    ui.timelapse_elapsed_sec = (frac * total_secs as f32).round() as u32;
 
     commands
         .spawn(Screenshot::primary_window())

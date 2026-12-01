@@ -767,15 +767,20 @@ pub(super) fn sync_live_state_to_ui(
             BridgeAsyncResult::SessionUndo(view) => {
                 ui.session_undo = Some(view);
             }
-            BridgeAsyncResult::RewriteResult(res) => {
-                ui.compose_rewriting = false;
+            BridgeAsyncResult::RewriteResult { target, res } => {
+                if target == RewriteTarget::Compose {
+                    ui.compose_rewriting = false;
+                }
                 let title = i18n
                     .as_deref()
                     .map(|t| t.tr("chat.coach.label"))
                     .unwrap_or_else(|| "chat.coach.label".to_owned());
                 match res {
                     Ok(rewritten) if !rewritten.trim().is_empty() => {
-                        ui.compose_draft = rewritten;
+                        match target {
+                            RewriteTarget::Compose => ui.compose_draft = rewritten,
+                            RewriteTarget::GroupChat => ui.chat_draft = rewritten,
+                        }
                         let body = i18n
                             .as_deref()
                             .map(|t| t.tr("chat.coach.rewritten"))

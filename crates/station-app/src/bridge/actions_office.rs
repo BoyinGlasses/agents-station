@@ -510,6 +510,7 @@ pub(super) fn try_handle(
                                 elapsed_since_last: if cfg!(windows) { 1.0 / 30.0 } else { 1.0 },
                                 frame_tx: Some(frame_tx),
                                 cancel_flag,
+                                is_timelapse: false,
                             });
                         }
                     } else {
@@ -832,6 +833,7 @@ pub(super) fn try_handle(
                             elapsed_since_last: if cfg!(windows) { 1.0 / 30.0 } else { 1.0 },
                             frame_tx: Some(frame_tx),
                             cancel_flag,
+                            is_timelapse: true,
                         });
                     }
                 } else {
@@ -1032,7 +1034,7 @@ pub(super) fn try_handle(
                 }
             }
             UiAction::ReplaySetSpeed(speed) => {
-                ui.replay_speed = speed.clamp(1.0, 8.0);
+                ui.replay_speed = speed.clamp(1.0, 120.0);
                 if let Some(rep) = aux.replay.as_deref_mut() {
                     rep.speed = ui.replay_speed;
                 }
