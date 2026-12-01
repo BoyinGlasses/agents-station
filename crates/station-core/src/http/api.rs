@@ -689,13 +689,19 @@ pub async fn get_vault(
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(60)
         .clamp(1, 200);
-    let vault = state.vault.lock().unwrap_or_else(|e| e.into_inner());
-    let stats = vault.stats();
-    let items: Vec<Value> = vault
-        .search(&query, limit)
-        .into_iter()
-        .map(|e| json!(e))
-        .collect();
+    let vault = Arc::clone(&state.vault);
+    let (stats, items) = tokio::task::spawn_blocking(move || {
+        let vault = vault.lock().unwrap_or_else(|e| e.into_inner());
+        let stats = vault.stats();
+        let items: Vec<Value> = vault
+            .search(&query, limit)
+            .into_iter()
+            .map(|e| json!(e))
+            .collect();
+        (stats, items)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({ "ok": true, "stats": stats, "items": items })))
 }
 
@@ -861,30 +867,42 @@ pub async fn post_undo(
                 .map(str::to_owned)
                 .collect()
         });
-    let mut office = state.office.lock().unwrap_or_else(|e| e.into_inner());
-    if !office.sessions.contains_key(sid) && office.undo.plan(sid).is_none() {
-        return Ok((StatusCode::NOT_FOUND, Json(json!({ "ok": false, "code": "gone" }))));
-    }
-    if office
-        .sessions
-        .get(sid)
-        .is_some_and(|s| s.status != "rest")
-    {
-        return Ok((StatusCode::CONFLICT, Json(json!({ "ok": false, "code": "busy" }))));
-    }
-    let ts = now_ms();
-    let res = office
-        .undo
-        .apply_filtered(sid, ts, only_files.as_deref());
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "done": res.done,
-            "after": res.after,
-            "result": res,
-        })),
-    ))
+    let st = Arc::clone(&state);
+    let sid_owned = sid.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut office = st.office.lock().unwrap_or_else(|e| e.into_inner());
+        if !office.sessions.contains_key(&sid_owned) && office.undo.plan(&sid_owned).is_none() {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "code": "gone" })),
+            );
+        }
+        if office
+            .sessions
+            .get(&sid_owned)
+            .is_some_and(|s| s.status != "rest")
+        {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "ok": false, "code": "busy" })),
+            );
+        }
+        let ts = now_ms();
+        let res = office
+            .undo
+            .apply_filtered(&sid_owned, ts, only_files.as_deref());
+        (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "done": res.done,
+                "after": res.after,
+                "result": res,
+            })),
+        )
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 pub async fn get_burn(
@@ -956,8 +974,13 @@ pub async fn get_sys(
         let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
         office.sessions.keys().cloned().collect()
     };
-    let _ = state.sys.scan_cleanups(&live_sids);
-    let mut val = json!(state.sys.snapshot());
+    let st = Arc::clone(&state);
+    let mut val = tokio::task::spawn_blocking(move || {
+        let _ = st.sys.scan_cleanups(&live_sids);
+        json!(st.sys.snapshot())
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if let Some(obj) = val.as_object_mut() {
         obj.insert("auto".to_owned(), json!({ "hours": auto_hours, "last": Value::Null }));
         obj.entry("ide".to_owned()).or_insert_with(|| json!([]));
@@ -1576,7 +1599,8 @@ pub(crate) fn make_rpc_permission_handler(
                 &st,
                 &HeaderMap::new(),
                 crate::http::hooks::DEFAULT_HOLD_SECS * 1000,
-            );
+            )
+            .await;
             let hold_ms = if hold.ms > 0 {
                 hold.ms
             } else {

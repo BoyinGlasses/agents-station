@@ -333,7 +333,7 @@ pub async fn post_event(
             let git = Arc::clone(&state.git);
             let cwd_clone = sess_cwd.clone();
             if let Ok(Some(info)) = tokio::task::spawn_blocking(move || {
-                git.lock().unwrap_or_else(|e| e.into_inner()).poll_cwd(&cwd_clone)
+                crate::state::git::GitTracker::poll_cwd_unlocked(&git, &cwd_clone)
             })
             .await
             {
@@ -547,7 +547,11 @@ pub async fn post_hook_start(
     Ok(Json(json!({})))
 }
 
-pub(crate) fn compute_hold_plan(state: &AppState, headers: &HeaderMap, normal_ms: u64) -> HoldDecision {
+pub(crate) async fn compute_hold_plan(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    normal_ms: u64,
+) -> HoldDecision {
     let now = now_ms();
     let (focused, bar_last_seen_ms) = {
         let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
@@ -569,7 +573,12 @@ pub(crate) fn compute_hold_plan(state: &AppState, headers: &HeaderMap, normal_ms
     let bar_alive = bar_last_seen_ms > 0 && now.saturating_sub(bar_last_seen_ms) < BAR_ALIVE_MS;
     let phone = phone_approve && push_count > 0;
     let idle_sec = if phone || bar_alive {
-        state.sys.platform().idle_seconds().unwrap_or(f64::INFINITY)
+        let st = Arc::clone(state);
+        tokio::task::spawn_blocking(move || st.sys.platform().idle_seconds())
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(f64::INFINITY)
     } else {
         f64::INFINITY
     };
@@ -680,7 +689,8 @@ async fn await_hold(
             },
             _ = &mut deadline => return json!({}),
             _ = poll.tick() => {
-                if let Some(idle) = state.sys.platform().idle_seconds()
+                let st = Arc::clone(&state);
+                if let Ok(Some(idle)) = tokio::task::spawn_blocking(move || st.sys.platform().idle_seconds()).await
                     && watch_back_released(idle)
                 {
                     // User returned to the desktop: release phone hold back to IDE.
@@ -759,7 +769,7 @@ pub async fn post_hook_permission(
     }
 
     let is_long = q.get("long").map(String::as_str) == Some("1");
-    let hold = compute_hold_plan(&state, &headers, hook_hold_budget_ms(is_long));
+    let hold = compute_hold_plan(&state, &headers, hook_hold_budget_ms(is_long)).await;
     let hold_ms = hold.ms;
     if hold_ms == 0 {
         return Ok(Json(json!({})));
@@ -856,7 +866,7 @@ pub async fn post_hook_question(
     };
 
     let is_long = q.get("long").map(String::as_str) == Some("1");
-    let hold = compute_hold_plan(&state, &headers, hook_hold_budget_ms(is_long));
+    let hold = compute_hold_plan(&state, &headers, hook_hold_budget_ms(is_long)).await;
     let hold_ms = hold.ms;
     if hold_ms == 0 {
         return Ok(Json(json!({})));
@@ -918,7 +928,7 @@ pub async fn post_hook_denied(
     let reason = body.get("reason").and_then(Value::as_str).unwrap_or("");
     let can_retry = !is_no_verdict_reason(reason);
     let hold = if can_retry {
-        compute_hold_plan(&state, &headers, DENY_HOLD_MS.min(effective_hold_ms()))
+        compute_hold_plan(&state, &headers, DENY_HOLD_MS.min(effective_hold_ms())).await
     } else {
         HoldDecision { ms: 0, by: None }
     };
