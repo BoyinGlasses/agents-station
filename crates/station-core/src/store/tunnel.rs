@@ -324,7 +324,7 @@ impl TunnelManager {
         &'a self,
         state: Arc<AppState>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = TunnelSnapshot> + Send + 'a>> {
-        Box::pin(self.start_inner(state, None, true, false))
+        Box::pin(self.start_inner(state, None, true, false, None))
     }
 
     pub async fn start_with_command(
@@ -333,14 +333,16 @@ impl TunnelManager {
         cmd_override: Option<(PathBuf, Vec<String>)>,
     ) -> TunnelSnapshot {
         let allow_auto = cmd_override.is_none();
-        self.start_inner(state, cmd_override, allow_auto, false).await
+        self.start_inner(state, cmd_override, allow_auto, false, None)
+            .await
     }
 
     fn restart_after_revoke<'a>(
         &'a self,
         state: Arc<AppState>,
+        expected_gen: u64,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = TunnelSnapshot> + Send + 'a>> {
-        Box::pin(self.start_inner(state, None, true, true))
+        Box::pin(self.start_inner(state, None, true, true, Some(expected_gen)))
     }
 
     async fn start_inner(
@@ -349,11 +351,17 @@ impl TunnelManager {
         cmd_override: Option<(PathBuf, Vec<String>)>,
         auto_restart_on_revoke: bool,
         from_revoke: bool,
+        expected_gen: Option<u64>,
     ) -> TunnelSnapshot {
         // Reserve `"starting"` and a fresh monotonic generation BEFORE any `.await` so
         // concurrent `start()` calls coalesce and interleaved `stop()` calls invalidate us.
         let my_gen = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(eg) = expected_gen
+                && guard.generation != eg
+            {
+                return guard.snapshot();
+            }
             if matches!(guard.state.as_str(), "starting" | "on") {
                 return guard.snapshot();
             }
@@ -491,10 +499,14 @@ impl TunnelManager {
                 let mut reader = BufReader::new(err_pipe);
                 let mut buf = Vec::with_capacity(256);
                 let mut registered = false;
+                let mut registered_at: Option<std::time::Instant> = None;
                 let mut revoked = false;
                 while let Ok(Some(line)) = read_bounded_line(&mut reader, &mut buf, MAX_LINE_BYTES).await {
                     if is_tunnel_registered_line(&line) {
                         registered = true;
+                        if registered_at.is_none() {
+                            registered_at = Some(std::time::Instant::now());
+                        }
                         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
                         if guard.generation == my_gen && guard.url.is_some() {
                             guard.state = "on".to_owned();
@@ -541,6 +553,9 @@ impl TunnelManager {
                 if revoked {
                     let restart_delay = if auto_restart_on_revoke {
                         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if should_reset_revoke_counter(registered_at, std::time::Instant::now()) {
+                            guard.revoke_restarts = 0;
+                        }
                         if guard.generation == my_gen && guard.revoke_restarts < 3 {
                             let delay = std::time::Duration::from_secs(2u64 << guard.revoke_restarts);
                             guard.revoke_restarts += 1;
@@ -560,7 +575,7 @@ impl TunnelManager {
                                     return;
                                 }
                             }
-                            let _ = st.tunnel.restart_after_revoke(Arc::clone(&st)).await;
+                            let _ = st.tunnel.restart_after_revoke(Arc::clone(&st), my_gen).await;
                         });
                     }
                     return;
@@ -638,6 +653,14 @@ impl Drop for TunnelManager {
         guard.generation = guard.generation.wrapping_add(1);
         guard.teardown_locked();
     }
+}
+
+fn should_reset_revoke_counter(
+    registered_at: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
+    registered_at
+        .is_some_and(|t| now.saturating_duration_since(t) >= std::time::Duration::from_secs(60))
 }
 
 #[cfg(test)]
@@ -1030,7 +1053,7 @@ mod tests {
 
         let _ = state
             .tunnel
-            .start_inner(Arc::clone(&state), Some(cmd), true, false)
+            .start_inner(Arc::clone(&state), Some(cmd), true, false, None)
             .await;
 
         let mut saw_revoked = false;
@@ -1054,5 +1077,36 @@ mod tests {
             final_snap.state, "off",
             "explicit stop() during revoke backoff must prevent tunnel restart: {final_snap:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn restart_after_revoke_with_stale_generation_does_not_override_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().to_path_buf(), None).unwrap());
+        let old_gen = {
+            let guard = state.tunnel.inner.lock().unwrap();
+            guard.generation
+        };
+        let stopped = state.tunnel.stop();
+        assert_eq!(stopped.state, "off");
+
+        let snap = state
+            .tunnel
+            .start_inner(Arc::clone(&state), None, true, true, Some(old_gen))
+            .await;
+        assert_eq!(
+            snap.state, "off",
+            "stale restart_after_revoke generation must not override stop()"
+        );
+    }
+
+    #[test]
+    fn revoke_counter_resets_after_healthy_uptime() {
+        let now = std::time::Instant::now();
+        let old = now - std::time::Duration::from_secs(65);
+        assert!(should_reset_revoke_counter(Some(old), now));
+        let fresh = now - std::time::Duration::from_secs(10);
+        assert!(!should_reset_revoke_counter(Some(fresh), now));
+        assert!(!should_reset_revoke_counter(None, now));
     }
 }

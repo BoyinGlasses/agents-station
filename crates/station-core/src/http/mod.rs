@@ -98,6 +98,7 @@ pub struct AppState {
     pub lan_fixed: AtomicBool,
     pub lan_gen: AtomicU64,
     pub lan_listeners: Mutex<HashMap<String, watch::Sender<bool>>>,
+    pub lan_sync_lock: tokio::sync::Mutex<()>,
 }
 
 impl AppState {
@@ -204,6 +205,7 @@ impl AppState {
             lan_fixed: AtomicBool::new(false),
             lan_gen: AtomicU64::new(0),
             lan_listeners: Mutex::new(HashMap::new()),
+            lan_sync_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -242,6 +244,7 @@ impl AppState {
     /// Synchronizes active LAN HTTP listeners to match `want_on` (binds specific non-loopback
     /// private IPv4 interface addresses rather than `0.0.0.0`, closing listeners when disabled).
     pub async fn sync_lan(self: &Arc<Self>, want_on: bool) -> Vec<String> {
+        let _sync_guard = self.lan_sync_lock.lock().await;
         if self.lan_fixed.load(Ordering::Relaxed) {
             return self.lan_bound_addrs();
         }

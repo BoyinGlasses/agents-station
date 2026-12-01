@@ -69,11 +69,11 @@ fn run_git(args: &[&str], cwd: &Path) -> Option<String> {
             }
         }
     };
-    let bytes = reader.join().unwrap_or_default();
     let st = status?;
     if !st.success() {
         return None;
     }
+    let bytes = reader.join().unwrap_or_default();
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 

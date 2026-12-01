@@ -1005,20 +1005,26 @@ pub async fn post_sys_action(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
     require_local_post(peer, via_tunnel, &headers)?;
-    let action = body.get("action").and_then(Value::as_str).unwrap_or("");
+    let action = body
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let target = body.get("target").cloned();
     let force = body.get("force").and_then(Value::as_bool).unwrap_or(false);
     let start = body.get("start").and_then(Value::as_u64);
     let live_sids: HashSet<String> = {
         let office = state.office.lock().unwrap_or_else(|e| e.into_inner());
         office.sessions.keys().cloned().collect()
     };
-    Ok(Json(state.sys.action_with_sids(
-        action,
-        body.get("target"),
-        force,
-        start,
-        &live_sids,
-    )))
+    let st = Arc::clone(&state);
+    let out = tokio::task::spawn_blocking(move || {
+        st.sys
+            .action_with_sids(&action, target.as_ref(), force, start, &live_sids)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(out))
 }
 
 pub async fn post_sys_auto(
@@ -1043,7 +1049,7 @@ pub async fn get_panel(
 ) -> Result<Json<Value>, StatusCode> {
     let local = require_auth(&state, peer, via_tunnel, &headers, &q)?;
     let now = now_ms();
-    let (sessions, perms, claude_accts, mac_snap, otel_today, tasks_list, bg_probe, phone_bg) = {
+    let (sessions, perms, claude_accts, otel_today, tasks_list, bg_probe, phone_bg) = {
         let mut office = state.office.lock().unwrap_or_else(|e| e.into_inner());
         if local {
             office.bar_last_seen_ms = now;
@@ -1071,7 +1077,6 @@ pub async fn get_panel(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .burn_summary("today", now);
-        let mac_snap = state.sys.snapshot();
         let (tasks_list, bg_probe) = {
             let tm = state.tasks.lock().unwrap_or_else(|e| e.into_inner());
             (
@@ -1086,8 +1091,12 @@ pub async fn get_panel(
             .get("phoneTasksBg")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        (sessions, perms, accts, mac_snap, otel_today, tasks_list, bg_probe, phone_bg)
+        (sessions, perms, accts, otel_today, tasks_list, bg_probe, phone_bg)
     };
+    let st_sys = Arc::clone(&state);
+    let mac_snap = tokio::task::spawn_blocking(move || st_sys.sys.snapshot())
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let (plan, accounts, codex, ag) = if let Some(accts) = claude_accts {
         let codex = state
             .codex_accounts
