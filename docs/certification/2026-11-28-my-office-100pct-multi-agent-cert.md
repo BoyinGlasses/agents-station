@@ -117,7 +117,7 @@ Final pre-audit closure plan (**Tasks 1–8**, 14 re-review findings closed acro
 
 ## 8. v0.1.0 Re-Deep-Review Release Gate & Standalone Verification (2026-12-01)
 
-All **11 Must-Fix findings** and **all three accompanying Should-Fix groups** are closed on top of `cfa06e8`; executable source ends at `5076cfd`. A follow-up test-only commit explicitly exercises Codex `shell_command` and `apply_patch` on both permission/denied HTTP routes, including null command/path aliases, and the full core gate was rerun afterward. The changes preserve the existing architecture and add no dependencies. Independent core/app review findings were fixed and their scoped re-reviews passed.
+All **11 Must-Fix findings** and **all three accompanying Should-Fix groups** are closed on top of `cfa06e8`; executable source ends at `f816cc7` after decoupling `fetch_remote_telemetry` snapshot updates and extending `/api/sys` & `/api/vault` timeouts, followed by `bda5c7a` isolating `claude_dir` in the attached refresh telemetry test. A follow-up test-only commit (`3127639`) explicitly exercises Codex `shell_command` and `apply_patch` on both permission/denied HTTP routes, including null command/path aliases, and the full core gate was rerun afterward. The changes preserve the existing architecture and add no dependencies. Independent core/app review findings were fixed and their scoped re-reviews passed.
 
 - Permission policy now normalizes hook/RPC aliases, skips null aliases, preserves MCP/file-tool classification, checks every MultiEdit path and Codex `changes`/`fileChanges` source plus `move_path` destination, and catches Windows drive-relative sensitive paths.
 - Successful PIN changes durably rotate pairing tokens and invalidate cookies, including independently loaded CLI/server stores. Token-storage errors fail closed; QR exchanges set a cookie then redirect to a clean URL.
@@ -138,9 +138,9 @@ Every coordinator Cargo invocation used `$env:CARGO_TARGET_DIR="D:/mystation/car
 | 3 | `station-canvas2d` | `cargo test -j 1 -p station-canvas2d --lib -- --test-threads=1` | **28 / 28 PASS** |
 | 4 | `station-3d` | `cargo check -j 1 -p station-3d --lib` + `cargo rustc -j 1 -p station-3d --lib --profile test -- -C codegen-units=64` + `station_3d-9f80379af7e830fb.exe --test-threads=1` | **194 / 194 PASS** |
 | 5 | `station-ui` | `cargo test -j 1 -p station-ui --lib -- --test-threads=1` | **103 / 103 PASS** |
-| 6 | `station-app` (bin) | `cargo test -j 1 -p station-app --bin agents-station -- --test-threads=1` | **114 / 114 PASS** |
+| 6 | `station-app` (bin) | `cargo test -j 1 -p station-app --bin agents-station -- --test-threads=1` | **115 / 115 PASS** |
 | 7 | `station-app` (integration) | `cargo test -j 1 -p station-app --test capture_smoke -- --test-threads=1` | **2 / 2 PASS** (`capture_scene_smoke` + `587/587` parity ledger) |
-| **Total** | **All 6 crates** | Final source, `0` failed, `0` ignored, `0` filtered | **789 unit + 2 smoke PASS (791 total)** |
+| **Total** | **All 6 crates** | Final source, `0` failed, `0` ignored, `0` filtered | **790 unit + 2 smoke PASS (792 total)** |
 
 Baseline regression runs observed **23 core failures** and **6 desktop failures** before their fixes. The additional real Codex `fileChanges`/rename bypass also failed a focused Cargo regression before remediation. All final gates above pass. An early RTK-filtered run was excluded; `rtk proxy cargo` preserved the exact requested test arguments for certification.
 
@@ -148,13 +148,13 @@ No `station-3d` source changed; its check, fresh constrained test build and all 
 
 ### Release Build, Package & Standalone Smoke
 
-- `cargo build -j 1 --release -p station-app --bin agents-station` -> **PASS**, `D:/mystation/cargo-target/release/agents-station.exe` (**69,905,920 bytes**).
+- `cargo build -j 1 --release -p station-app --bin agents-station` -> **PASS**, `D:/mystation/cargo-target/release/agents-station.exe` (**69,924,352 bytes**).
 - Staged EXE is byte-identical to the release build: `D:/mystation/release-v0.1.0/agents-station-v0.1.0-windows-x86_64/agents-station.exe`.
 - PE: x64 (`0x8664`), PE32+ (`0x20B`), GUI subsystem `2`, `.rsrc` present; **33** static DLL imports, **0** static `mfplat.dll`/`mfreadwrite.dll` imports.
-- ZIP: `D:/mystation/release-v0.1.0/agents-station-v0.1.0-windows-x86_64.zip` (**24,005,278 bytes**), CRC-verified; includes EXE, README, LICENSE and **44** asset files matching the repository. Runtime `data/` is excluded.
+- ZIP: `D:/mystation/release-v0.1.0/agents-station-v0.1.0-windows-x86_64.zip` (**25,047,437 bytes**), CRC-verified; includes EXE, README, LICENSE and **44** asset files matching the repository. Runtime `data/` is excluded.
 - SHA-256, also recorded in `D:/mystation/release-v0.1.0/SHA256SUMS.txt`:
-  - ZIP: `088f697f9ac73824e17cbd4b6a8b9f3bdf0431ede2ffd5315123bf4e58efc81f`
-  - EXE: `68f6319061213e986208c57eb1d71f268a0ce9c08cede590906dafb99ae39c1a`
+  - ZIP: `5cce5f5c0a2ae95fbc26e2ae0b56b3dec53229923bc5ba6a71d5c34bf9303fd9`
+  - EXE: `ebff260749266a2be18eb856759f94eb2b901d2d1c9c86d72d04ac88b76ede0a`
 
 Standalone checks used CWD `%TEMP%`, isolated temporary `OFFICE_DATA_DIR`, and the staged release EXE:
 
@@ -163,7 +163,7 @@ Standalone checks used CWD `%TEMP%`, isolated temporary `OFFICE_DATA_DIR`, and t
 | `--version` | Exit `0`, `agents-station 0.1.0` |
 | `gui --help` | Exit `0`, GUI usage text |
 | `doctor` | Exit `0`, doctor diagnostics |
-| `--capture-scene smoke --out <temp>/release-smoke.png` | Exit `0`, valid **1280x720** PNG, **590,239 bytes**, **921,600 / 921,600** non-black pixels |
+| `--capture-scene smoke --out <temp>/release-smoke.png` | Exit `0`, valid **1280x720** PNG, **588,510 bytes**, **921,600 / 921,600** non-black pixels |
 | Isolated EXE without assets, `--capture-scene timelapse-mp4` | Exit `1`, clear required-assets error, no MP4 created |
 
 ### Concern Commits
@@ -188,5 +188,8 @@ Each code commit includes regression coverage. The following commits precede thi
 | `cc0e3b4` | fix(app): honor global LAN and bypass doctor proxies |
 | `5076cfd` | fix(app): align prompt steering and remote action results |
 | `3127639` | test(core): cover Codex hook approval aliases |
+| `7ed5bb9` | docs(cert): certify re-deep-review fixes and refreshed v0.1.0 |
+| `f816cc7` | fix(app): decouple attached telemetry updates and extend sys timeout |
+| `bda5c7a` | test(app): isolate claude_dir in attached refresh telemetry test |
 
 **Release verdict:** requested fixes, automated gates, release build and standalone checks **PASS**. Local work is ready for `git push` and `git tag v0.1.0`; neither operation was performed as part of this refresh.
