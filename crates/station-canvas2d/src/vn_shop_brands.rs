@@ -227,6 +227,13 @@ pub fn brand_cell_rects(brand: VnShopBrand) -> ShopCellRects {
 }
 
 pub fn crop_surface(src: &RgbaSurface, rx: u32, ry: u32, rw: u32, rh: u32) -> RgbaSurface {
+    if !src.has_valid_len() || rx >= src.width || ry >= src.height {
+        return RgbaSurface {
+            width: 1,
+            height: 1,
+            rgba: vec![0, 0, 0, 0],
+        };
+    }
     let rw = rw.min(src.width.saturating_sub(rx)).max(1);
     let rh = rh.min(src.height.saturating_sub(ry)).max(1);
     let mut out = vec![0u8; (rw * rh * 4) as usize];

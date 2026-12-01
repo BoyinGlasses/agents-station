@@ -404,7 +404,7 @@ fn blit_cover_rounded(
     dh: u32,
     radius: f32,
 ) {
-    if src.width == 0 || src.height == 0 || dw == 0 || dh == 0 {
+    if !src.has_valid_len() || dw == 0 || dh == 0 {
         return;
     }
     let scale = (dw as f32 / src.width as f32).max(dh as f32 / src.height as f32);

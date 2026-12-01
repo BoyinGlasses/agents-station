@@ -13,6 +13,15 @@ pub struct RgbaSurface {
 }
 
 impl RgbaSurface {
+    pub fn has_valid_len(&self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && (self.width as usize)
+                .checked_mul(self.height as usize)
+                .and_then(|px| px.checked_mul(4))
+                .is_some_and(|need| self.rgba.len() >= need)
+    }
+
     pub fn data(&self) -> &[u8] {
         &self.rgba
     }
@@ -57,6 +66,13 @@ impl RgbaSurface {
         let sw = self.width as usize;
         let sh = self.height as usize;
         let mut out = vec![0u8; (nw as usize) * (nh as usize) * 4];
+        if !self.has_valid_len() {
+            return Self {
+                width: nw,
+                height: nh,
+                rgba: out,
+            };
+        }
         for y in 0..nh as usize {
             let sy0 = (y * 2).min(sh.saturating_sub(1));
             let sy1 = (sy0 + 1).min(sh.saturating_sub(1));
@@ -87,6 +103,7 @@ impl RgbaSurface {
 pub fn hex_rgba(hex: &str, alpha: u8) -> [u8; 4] {
     let s = hex.trim().trim_start_matches('#');
     if s.len() == 6
+        && s.is_ascii()
         && let (Ok(r), Ok(g), Ok(b)) = (
             u8::from_str_radix(&s[0..2], 16),
             u8::from_str_radix(&s[2..4], 16),
@@ -112,7 +129,8 @@ pub struct Canvas2d {
 
 impl Canvas2d {
     pub fn new(width: u32, height: u32) -> Self {
-        let pixmap = Pixmap::new(width.max(1), height.max(1)).expect("valid pixmap size");
+        let pixmap = Pixmap::new(width.clamp(1, 16384), height.clamp(1, 16384))
+            .expect("valid pixmap size");
         Self { pixmap }
     }
 
@@ -353,7 +371,7 @@ impl Canvas2d {
 
     /// Blits a straight-RGBA surface into destination rectangle `(dx, dy, dw, dh)` with bilinear-ish nearest scaling.
     pub fn blit_rgba(&mut self, src: &RgbaSurface, dx: i32, dy: i32, dw: u32, dh: u32) {
-        if src.width == 0 || src.height == 0 || dw == 0 || dh == 0 {
+        if !src.has_valid_len() || dw == 0 || dh == 0 {
             return;
         }
         for oy in 0..dh {
@@ -428,4 +446,33 @@ fn build_round_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_
     pb.cubic_to(x, y + rr - c, x + rr - c, y, x + rr, y);
     pb.close();
     pb.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_rgba_and_surfaces_handle_non_ascii_and_oob_safely() {
+        assert_eq!(hex_rgba("Việt", 255), [255, 255, 255, 255]);
+        let empty = RgbaSurface {
+            width: 0,
+            height: 0,
+            rgba: vec![],
+        };
+        let cropped = crate::vn_shop_brands::crop_surface(&empty, 10, 10, 4, 4);
+        assert_eq!(cropped.width, 1);
+        assert_eq!(cropped.height, 1);
+
+        let truncated = RgbaSurface {
+            width: 8,
+            height: 8,
+            rgba: vec![255; 4],
+        };
+        let half = truncated.downsample_half();
+        assert_eq!(half.rgba.len(), (half.width * half.height * 4) as usize);
+
+        let mut c = Canvas2d::new(8, 8);
+        c.blit_rgba(&truncated, 0, 0, 4, 4);
+    }
 }
