@@ -66,7 +66,7 @@ pub fn resolve_agent_cli(agent: &str) -> Option<ResolvedCli> {
     if let Some(k) = env_key
         && let Ok(v) = std::env::var(k)
     {
-        let trimmed = v.trim();
+        let trimmed = crate::store::cli_command::unquote_env_path(&v);
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
             let mut resolved = crate::store::cli_command::resolve_cli_command(&p, 0)?;

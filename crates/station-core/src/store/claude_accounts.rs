@@ -18,7 +18,7 @@ pub(crate) fn find_cli_on_path(
     candidates: &[&str],
 ) -> Option<crate::store::cli_command::ResolvedCli> {
     if let Ok(explicit) = std::env::var(env_override) {
-        let trimmed = explicit.trim();
+        let trimmed = crate::store::cli_command::unquote_env_path(&explicit);
         if !trimmed.is_empty() {
             return crate::store::cli_command::resolve_cli_command(Path::new(trimmed), 0);
         }

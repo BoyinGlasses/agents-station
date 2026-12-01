@@ -36,18 +36,35 @@ fn is_windows_pe_executable(path: &Path) -> bool {
     }
 }
 
+pub(crate) fn unquote_env_path(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    }
+}
+
 fn find_node_exe(shim_dir: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     let node_name = "node.exe";
     #[cfg(not(windows))]
     let node_name = "node";
 
-    let local = shim_dir.join(node_name);
-    if is_windows_pe_executable(&local) {
-        return Some(local);
+    if shim_dir.is_absolute() {
+        let local = shim_dir.join(node_name);
+        if is_windows_pe_executable(&local) {
+            return Some(local);
+        }
     }
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
+        if !dir.is_absolute() {
+            continue;
+        }
         let candidate = dir.join(node_name);
         if is_windows_pe_executable(&candidate) {
             return Some(candidate);
@@ -105,10 +122,15 @@ fn expand_dp0(raw: &str, dir: &str) -> String {
 }
 
 pub fn resolve_cli_command(file: &Path, depth: u8) -> Option<ResolvedCli> {
-    if depth > 4 || !file.is_file() {
+    let abs_file = if file.is_absolute() {
+        file.to_path_buf()
+    } else {
+        std::path::absolute(file).ok()?
+    };
+    if depth > 4 || !abs_file.is_file() {
         return None;
     }
-    let ext = file
+    let ext = abs_file
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
@@ -116,8 +138,8 @@ pub fn resolve_cli_command(file: &Path, depth: u8) -> Option<ResolvedCli> {
     if matches!(ext.as_str(), "cmd" | "bat") {
         static QUOTED: OnceLock<Regex> = OnceLock::new();
         let re = QUOTED.get_or_init(|| Regex::new(r#""([^"\r\n]+)""#).unwrap());
-        let text = std::fs::read_to_string(file).ok()?;
-        let shim_dir = file.parent()?;
+        let text = std::fs::read_to_string(&abs_file).ok()?;
+        let shim_dir = abs_file.parent()?;
         let dir_str = shim_dir.to_string_lossy();
         let mut targets: Vec<String> = Vec::new();
         for caps in re.captures_iter(&text) {
@@ -130,7 +152,6 @@ pub fn resolve_cli_command(file: &Path, depth: u8) -> Option<ResolvedCli> {
             }
             targets.push(target);
         }
-        let has_script_target = targets.iter().any(|t| is_js_script(Path::new(t)));
         for target in &targets {
             let p = Path::new(target);
             if is_js_script(p) && p.is_file() {
@@ -144,7 +165,7 @@ pub fn resolve_cli_command(file: &Path, depth: u8) -> Option<ResolvedCli> {
         }
         for target in &targets {
             let p = Path::new(target);
-            if is_js_script(p) || (has_script_target && is_bare_node(p)) {
+            if is_js_script(p) || is_bare_node(p) {
                 continue;
             }
             if let Some(found) = resolve_cli_command(p, depth + 1) {
@@ -154,16 +175,16 @@ pub fn resolve_cli_command(file: &Path, depth: u8) -> Option<ResolvedCli> {
         return None;
     }
     if matches!(ext.as_str(), "js" | "mjs" | "cjs") {
-        let node = find_node_exe(file.parent()?)?;
+        let node = find_node_exe(abs_file.parent()?)?;
         return Some(ResolvedCli {
             file: node,
-            args: vec![file.to_string_lossy().into_owned()],
+            args: vec![abs_file.to_string_lossy().into_owned()],
             protocol: None,
         });
     }
-    if is_windows_pe_executable(file) {
+    if is_windows_pe_executable(&abs_file) {
         Some(ResolvedCli {
-            file: file.to_path_buf(),
+            file: abs_file,
             args: Vec::new(),
             protocol: None,
         })
@@ -175,6 +196,9 @@ pub fn resolve_cli_command(file: &Path, depth: u8) -> Option<ResolvedCli> {
 pub fn find_in_path(names: &[&str]) -> Option<ResolvedCli> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
+        if !dir.is_absolute() {
+            continue;
+        }
         for name in names {
             let candidate = dir.join(name);
             if candidate.is_file()
@@ -355,5 +379,74 @@ mod tests {
         let resolved = resolve_cli_command(&mjs, 0).expect("mjs must resolve to node");
         assert_eq!(resolved.file, node_bin);
         assert_eq!(resolved.args, vec![mjs.to_string_lossy().into_owned()]);
+    }
+
+    #[test]
+    fn cmd_shim_in_node_dir_without_js_target_does_not_return_bare_node() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let node_bin = dir.path().join("node.exe");
+        #[cfg(not(windows))]
+        let node_bin = dir.path().join("node");
+        std::fs::write(&node_bin, b"MZ").unwrap();
+
+        let shim = dir.path().join("tool.cmd");
+        std::fs::write(
+            &shim,
+            "IF EXIST \"%dp0%\\node.exe\" (\r\n\
+               \"%dp0%\\node.exe\" \"%dp0%\\node_modules\\pkg\\bin\\cli\" %*\r\n\
+             )\r\n",
+        )
+        .unwrap();
+        assert!(resolve_cli_command(&shim, 0).is_none());
+    }
+
+    #[test]
+    fn relative_cmd_and_js_resolve_to_absolute_paths() {
+        struct CwdGuard(PathBuf);
+        impl Drop for CwdGuard {
+            fn drop(&mut self) {
+                let _ = std::env::set_current_dir(&self.0);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let orig = std::env::current_dir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let _guard = CwdGuard(orig);
+
+        #[cfg(windows)]
+        let node_bin = dir.path().join("node.exe");
+        #[cfg(not(windows))]
+        let node_bin = dir.path().join("node");
+        std::fs::write(&node_bin, b"MZ").unwrap();
+        let js_file = dir.path().join("codex.js");
+        std::fs::write(&js_file, b"console.log('hi');").unwrap();
+        let cmd_file = dir.path().join("codex.cmd");
+        std::fs::write(&cmd_file, "\"%dp0%\\codex.js\" %*\r\n").unwrap();
+
+        let from_cmd = resolve_cli_command(Path::new(".\\codex.cmd"), 0)
+            .expect("relative .cmd must resolve");
+        assert!(from_cmd.file.is_absolute());
+        assert!(Path::new(&from_cmd.args[0]).is_absolute());
+        assert!(from_cmd.args[0].ends_with("codex.js"));
+
+        let from_js = resolve_cli_command(Path::new("codex.js"), 0)
+            .expect("bare relative .js must resolve");
+        assert!(from_js.file.is_absolute());
+        assert!(Path::new(&from_js.args[0]).is_absolute());
+    }
+
+    #[test]
+    fn unquote_env_path_strips_matching_quotes() {
+        assert_eq!(
+            unquote_env_path("  \"C:\\Program Files\\nodejs\\codex.cmd\"  "),
+            "C:\\Program Files\\nodejs\\codex.cmd"
+        );
+        assert_eq!(
+            unquote_env_path("'D:\\tools\\claude.exe'"),
+            "D:\\tools\\claude.exe"
+        );
+        assert_eq!(unquote_env_path("\"unmatched"), "\"unmatched");
     }
 }
