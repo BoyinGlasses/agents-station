@@ -110,6 +110,9 @@ pub fn build_command_for_cli(cli: &ResolvedCli, req: &TaskStartRequest) -> Optio
     if prompt.is_empty() {
         return None;
     }
+    if !req.model.is_empty() && !valid_model_id(&req.model) {
+        return None;
+    }
     let mut args = cli.args.clone();
     let mut stdin_payload = None;
     match req.agent.as_str() {
@@ -865,7 +868,7 @@ impl TaskManager {
             .is_some();
         let bg_job_id = self.bg_watcher.untrack(id);
         self.bg_callbacks.remove(id);
-        let done_cb = if take_done_cb || !had_kill {
+        let done_cb = if take_done_cb || (!had_kill && bg_job_id.is_some()) {
             self.done_callbacks.remove(id)
         } else {
             None
@@ -1011,24 +1014,28 @@ impl TaskManager {
             (has_ov, proto)
         };
         if let Some((proto_kind, rpc_subcmd)) = interactive_proto {
-            let (res, task_id, cli, dir, timeout, prompt, model, resume_sid, data_dir_opt, thread_key) = {
+            let (res, task_id, cli, dir, timeout, model, resume_sid, data_dir_opt, thread_key) = {
                 let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
                 let reg = guard.validate_and_register(simple.clone(), now_ms);
                 if reg.get("ok").and_then(Value::as_bool) != Some(true) {
                     return reg;
                 }
                 let id = reg["task"]["id"].as_str().unwrap_or("").to_owned();
+                if let Some(s) = req.resume_sid.as_deref().filter(|s| !s.is_empty())
+                    && !is_valid_resume_sid(s)
+                {
+                    guard.running.remove(&id);
+                    guard.recent.pop_back();
+                    return json!({ "ok": false, "code": "badSid" });
+                }
                 let Some(cli) = resolve_agent_cli(&req.agent) else {
                     guard.running.remove(&id);
                     guard.recent.pop_back();
                     return json!({ "ok": false, "code": "noAgent" });
                 };
-                let saved_imgs = req
-                    .data_dir
-                    .as_deref()
-                    .map(|dd| save_task_images(dd, &id, &req.images))
-                    .unwrap_or_default();
-                let full_prompt = prompt_with_saved_images(&req.text, &saved_imgs);
+                if let Some(cb) = on_done {
+                    guard.done_callbacks.insert(id.clone(), cb);
+                }
                 let valid_resume = req
                     .resume_sid
                     .clone()
@@ -1039,13 +1046,17 @@ impl TaskManager {
                     cli,
                     req.dir.clone(),
                     guard.timeout,
-                    full_prompt,
                     req.model.clone(),
                     valid_resume,
                     req.data_dir.clone(),
                     req.thread_key.clone(),
                 )
             };
+            let saved_imgs = data_dir_opt
+                .as_deref()
+                .map(|dd| save_task_images(dd, &task_id, &req.images))
+                .unwrap_or_default();
+            let prompt = prompt_with_saved_images(&req.text, &saved_imgs);
             let (events_tx, mut events_rx) = tokio::sync::mpsc::channel::<RpcSessionEvent>(64);
             let mut rpc_args = cli.args.clone();
             rpc_args.push(rpc_subcmd.into());
@@ -1062,6 +1073,7 @@ impl TaskManager {
                     let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
                     guard.running.remove(&task_id);
                     guard.recent.pop_back();
+                    guard.done_callbacks.remove(&task_id);
                     return json!({
                         "ok": false,
                         "code": "noAgent",
@@ -1070,17 +1082,32 @@ impl TaskManager {
                 }
             };
             let (kill_tx, kill_rx) = oneshot::channel::<()>();
-            {
+            let stopped_during_spawn = {
                 let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
-                guard.kill_handles.insert(task_id.clone(), kill_tx);
-                if let Some(cb) = on_done {
-                    guard.done_callbacks.insert(task_id.clone(), cb);
+                if !guard.running.contains_key(&task_id) {
+                    Some((
+                        guard.take_recently_stopped(&task_id),
+                        guard.take_done_callback(&task_id),
+                    ))
+                } else {
+                    guard.kill_handles.insert(task_id.clone(), kill_tx);
+                    None
                 }
+            };
+            if let Some((stopped_rec, stopped_cb)) = stopped_during_spawn {
+                drop(rpc);
+                if let (Some(rec), Some(cb)) = (stopped_rec, stopped_cb) {
+                    tokio::spawn(async move {
+                        cb(rec);
+                    });
+                }
+                return res;
             }
             let tasks_bg = Arc::clone(&tasks);
             let id_bg = task_id.clone();
             let tasks_sid = Arc::clone(&tasks);
             let id_sid = task_id.clone();
+            let agent_sid = req.agent.clone();
             let id_step = task_id.clone();
             let step_cb = on_step.clone();
             let perm_cb = on_permission.expect("checked is_some");
@@ -1109,7 +1136,7 @@ impl TaskManager {
                                 .running
                                 .get_mut(&id_sid)
                             {
-                                rec.sid = Some(sid);
+                                rec.sid = Some(normalize_task_sid(&agent_sid, &sid));
                             }
                         },
                         move |step| {
@@ -1125,7 +1152,9 @@ impl TaskManager {
                     Some(Ok(out_s)) => {
                         let (rec, cb) = {
                             let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                            let rec = guard.complete(&id_bg, true, &out_s, "");
+                            let rec = guard
+                                .complete(&id_bg, true, &out_s, "")
+                                .or_else(|| guard.take_recently_stopped(&id_bg));
                             let cb = guard.take_done_callback(&id_bg);
                             (rec, cb)
                         };
@@ -1135,7 +1164,9 @@ impl TaskManager {
                     Some(Err(err)) => {
                         let err_s = err.to_string();
                         let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                        let rec = guard.complete(&id_bg, false, "", &err_s);
+                        let rec = guard
+                            .complete(&id_bg, false, "", &err_s)
+                            .or_else(|| guard.take_recently_stopped(&id_bg));
                         let cb = guard.take_done_callback(&id_bg);
                         (rec, cb)
                     }
@@ -1153,42 +1184,53 @@ impl TaskManager {
             return res;
         }
         let _ = has_override;
-        let (res, task_id, spec, dir, timeout, cfg_dir, data_dir_opt, thread_key) = {
+        let (res, task_id, cmd_override, dir, timeout, cfg_dir, data_dir_opt, thread_key) = {
             let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
             let reg = guard.validate_and_register(simple.clone(), now_ms);
             if reg.get("ok").and_then(Value::as_bool) != Some(true) {
                 return reg;
             }
             let id = reg["task"]["id"].as_str().unwrap_or("").to_owned();
-            req.task_id = Some(id.clone());
-            if req.station_exe.is_none() {
-                req.station_exe = std::env::current_exe().ok();
-            }
-            let saved_imgs = req
-                .data_dir
-                .as_deref()
-                .map(|dd| save_task_images(dd, &id, &req.images))
-                .unwrap_or_default();
-            let spec = if let Some(f) = &guard.command_override {
-                f(&simple, &id)
-            } else {
-                resolve_agent_cli(&req.agent).and_then(|cli| build_work_command(&cli, &req, &saved_imgs))
-            };
-            let Some(spec) = spec else {
+            if let Some(s) = req.resume_sid.as_deref().filter(|s| !s.is_empty())
+                && !is_valid_resume_sid(s)
+            {
                 guard.running.remove(&id);
                 guard.recent.pop_back();
-                return json!({ "ok": false, "code": "noAgent" });
-            };
+                return json!({ "ok": false, "code": "badSid" });
+            }
+            if let Some(cb) = on_done {
+                guard.done_callbacks.insert(id.clone(), cb);
+            }
             (
                 reg,
                 id,
-                spec,
+                guard.command_override.clone(),
                 req.dir.clone(),
                 guard.timeout,
                 req.claude_config_dir.clone(),
                 req.data_dir.clone(),
                 req.thread_key.clone(),
             )
+        };
+        req.task_id = Some(task_id.clone());
+        if req.station_exe.is_none() {
+            req.station_exe = std::env::current_exe().ok();
+        }
+        let saved_imgs = data_dir_opt
+            .as_deref()
+            .map(|dd| save_task_images(dd, &task_id, &req.images))
+            .unwrap_or_default();
+        let spec = if let Some(f) = cmd_override {
+            f(&simple, &task_id)
+        } else {
+            resolve_agent_cli(&req.agent).and_then(|cli| build_work_command(&cli, &req, &saved_imgs))
+        };
+        let Some(spec) = spec else {
+            let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
+            guard.running.remove(&task_id);
+            guard.recent.pop_back();
+            guard.done_callbacks.remove(&task_id);
+            return json!({ "ok": false, "code": "noAgent" });
         };
 
         let has_stdin = spec.stdin_payload.is_some();
@@ -1207,12 +1249,13 @@ impl TaskManager {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let child = match cmd.spawn() {
+        let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
                 let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
                 guard.running.remove(&task_id);
                 guard.recent.pop_back();
+                guard.done_callbacks.remove(&task_id);
                 return json!({
                     "ok": false,
                     "code": "noAgent",
@@ -1222,12 +1265,27 @@ impl TaskManager {
         };
 
         let (kill_tx, kill_rx) = oneshot::channel::<()>();
-        {
+        let stopped_during_spawn = {
             let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
-            guard.kill_handles.insert(task_id.clone(), kill_tx);
-            if let Some(cb) = on_done {
-                guard.done_callbacks.insert(task_id.clone(), cb);
+            if !guard.running.contains_key(&task_id) {
+                Some((
+                    guard.take_recently_stopped(&task_id),
+                    guard.take_done_callback(&task_id),
+                ))
+            } else {
+                guard.kill_handles.insert(task_id.clone(), kill_tx);
+                None
             }
+        };
+        if let Some((stopped_rec, stopped_cb)) = stopped_during_spawn {
+            let _ = child.start_kill();
+            drop(child);
+            if let (Some(rec), Some(cb)) = (stopped_rec, stopped_cb) {
+                tokio::spawn(async move {
+                    cb(rec);
+                });
+            }
+            return res;
         }
 
         let tasks_bg = Arc::clone(&tasks);
@@ -1340,12 +1398,24 @@ impl TaskManager {
                                     crate::state::bg_sessions::stop_claude_bg(&cli.file, &jid, &[]);
                                 }
                             });
+                            let (stopped_rec, stopped_cb) = {
+                                let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
+                                (
+                                    guard.take_recently_stopped(&id_bg),
+                                    guard.take_done_callback(&id_bg),
+                                )
+                            };
+                            if let (Some(rec), Some(cb)) = (stopped_rec, stopped_cb) {
+                                cb(rec);
+                            }
                         }
                         return;
                     }
                     let (finished, done_cb) = {
                         let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                        let rec = guard.complete(&id_bg, ok, &out_s, &err_s);
+                        let rec = guard
+                            .complete(&id_bg, ok, &out_s, &err_s)
+                            .or_else(|| guard.take_recently_stopped(&id_bg));
                         let cb = guard.take_done_callback(&id_bg);
                         (rec, cb)
                     };
@@ -1359,7 +1429,9 @@ impl TaskManager {
                     let _ = child.wait().await;
                     let (finished, done_cb) = {
                         let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                        let rec = guard.complete_with_status(&id_bg, "failed", "", "Task timed out");
+                        let rec = guard
+                            .complete_with_status(&id_bg, "failed", "", "Task timed out")
+                            .or_else(|| guard.take_recently_stopped(&id_bg));
                         let cb = guard.take_done_callback(&id_bg);
                         (rec, cb)
                     };
@@ -1403,11 +1475,15 @@ pub fn start_and_spawn(
             return reg;
         }
         let id = reg["task"]["id"].as_str().unwrap_or("").to_owned();
+        if let Some(cb) = on_done {
+            guard.done_callbacks.insert(id.clone(), cb);
+        }
         let spec = guard.resolve_spec(&req, &id);
         let Some(spec) = spec else {
             // Release slot immediately so manager never wedges!
             guard.running.remove(&id);
             guard.recent.pop_back();
+            guard.done_callbacks.remove(&id);
             return json!({ "ok": false, "code": "noAgent" });
         };
         (reg, id, spec, req.dir.clone(), guard.timeout)
@@ -1426,12 +1502,13 @@ pub fn start_and_spawn(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let child = match cmd.spawn() {
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
             guard.running.remove(&task_id);
             guard.recent.pop_back();
+            guard.done_callbacks.remove(&task_id);
             return json!({
                 "ok": false,
                 "code": "noAgent",
@@ -1441,12 +1518,27 @@ pub fn start_and_spawn(
     };
 
     let (kill_tx, kill_rx) = oneshot::channel::<()>();
-    {
+    let stopped_during_spawn = {
         let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
-        guard.kill_handles.insert(task_id.clone(), kill_tx);
-        if let Some(cb) = on_done {
-            guard.done_callbacks.insert(task_id.clone(), cb);
+        if !guard.running.contains_key(&task_id) {
+            Some((
+                guard.take_recently_stopped(&task_id),
+                guard.take_done_callback(&task_id),
+            ))
+        } else {
+            guard.kill_handles.insert(task_id.clone(), kill_tx);
+            None
         }
+    };
+    if let Some((stopped_rec, stopped_cb)) = stopped_during_spawn {
+        let _ = child.start_kill();
+        drop(child);
+        if let (Some(rec), Some(cb)) = (stopped_rec, stopped_cb) {
+            tokio::spawn(async move {
+                cb(rec);
+            });
+        }
+        return res;
     }
 
     let tasks_bg = Arc::clone(&tasks);
@@ -1507,7 +1599,9 @@ pub fn start_and_spawn(
                 let err_s = String::from_utf8_lossy(&err_buf);
                 let (finished, done_cb) = {
                     let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                    let rec = guard.complete(&id_bg, ok, &out_s, &err_s);
+                    let rec = guard
+                        .complete(&id_bg, ok, &out_s, &err_s)
+                        .or_else(|| guard.take_recently_stopped(&id_bg));
                     let cb = guard.take_done_callback(&id_bg);
                     (rec, cb)
                 };
@@ -1520,7 +1614,9 @@ pub fn start_and_spawn(
                 let _ = child.wait().await;
                 let (finished, done_cb) = {
                     let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                    let rec = guard.complete_with_status(&id_bg, "timeout", "", "task timed out");
+                    let rec = guard
+                        .complete_with_status(&id_bg, "timeout", "", "task timed out")
+                        .or_else(|| guard.take_recently_stopped(&id_bg));
                     let cb = guard.take_done_callback(&id_bg);
                     (rec, cb)
                 };
@@ -1565,6 +1661,37 @@ pub struct InteractiveTurnOpts {
     pub timeout: Duration,
 }
 
+fn normalize_task_sid(agent: &str, sid: &str) -> String {
+    if sid.is_empty() || agent == "claude" || sid.starts_with(&format!("{agent}:")) {
+        sid.to_owned()
+    } else {
+        format!("{agent}:{sid}")
+    }
+}
+
+async fn request_while_draining_events(
+    rpc: &AgentRpcClient,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+    events_rx: &mut tokio::sync::mpsc::Receiver<RpcSessionEvent>,
+) -> anyhow::Result<Value> {
+    let req_fut = rpc.request(method, params, Some(timeout));
+    tokio::pin!(req_fut);
+    loop {
+        tokio::select! {
+            biased;
+            res = &mut req_fut => return res,
+            ev = events_rx.recv() => {
+                if ev.is_none() {
+                    return req_fut.await;
+                }
+                // Discard historical replay notifications emitted during session/load or thread/resume.
+            }
+        }
+    }
+}
+
 /// Runs an interactive Codex (`app-server`) or ACP (`agy --acp`, `opencode acp`) turn
 /// over `AgentRpcClient`, bridging server permission requests through `on_permission`.
 pub async fn run_interactive_rpc_turn<F, Fut, S, P>(
@@ -1602,15 +1729,19 @@ where
                 .filter(|s| !s.is_empty())
                 .map(|s| s.strip_prefix("codex:").unwrap_or(s));
             let thread = if let Some(rsid) = bare_resume {
-                match rpc
-                    .request(
-                        "thread/resume",
-                        json!({ "threadId": rsid, "cwd": opts.cwd }),
-                        Some(Duration::from_secs(10)),
-                    )
-                    .await
+                match request_while_draining_events(
+                    rpc,
+                    "thread/resume",
+                    json!({ "threadId": rsid, "cwd": opts.cwd }),
+                    Duration::from_secs(10),
+                    events_rx,
+                )
+                .await
                 {
-                    Ok(v) => v,
+                    Ok(v) => {
+                        while events_rx.try_recv().is_ok() {}
+                        v
+                    }
                     Err(_) => {
                         rpc.request(
                             "thread/start",
@@ -1663,15 +1794,19 @@ where
                         .unwrap_or(s)
                 });
             let sess = if let Some(rsid) = bare_resume {
-                match rpc
-                    .request(
-                        "session/load",
-                        json!({ "sessionId": rsid, "cwd": opts.cwd, "mcpServers": [] }),
-                        Some(Duration::from_secs(10)),
-                    )
-                    .await
+                match request_while_draining_events(
+                    rpc,
+                    "session/load",
+                    json!({ "sessionId": rsid, "cwd": opts.cwd, "mcpServers": [] }),
+                    Duration::from_secs(10),
+                    events_rx,
+                )
+                .await
                 {
-                    Ok(v) => v,
+                    Ok(v) => {
+                        while events_rx.try_recv().is_ok() {}
+                        v
+                    }
                     Err(_) => {
                         rpc.request(
                             "session/new",
@@ -2716,5 +2851,167 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert_eq!(hits.lock().unwrap().as_slice(), &[(tid, "stopped".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn acp_session_load_drains_over_64_replay_events_without_deadlock_or_pollution() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let (client_in, mut server_out) = tokio::io::duplex(65536);
+        let (server_in, client_out) = tokio::io::duplex(65536);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let rpc = AgentRpcClient::from_streams(RpcProtocolKind::Acp, client_out, client_in, tx);
+
+        let peer = tokio::spawn(async move {
+            let mut reader = BufReader::new(server_in);
+            let mut line = String::new();
+
+            reader.read_line(&mut line).await.unwrap();
+            let init_req: Value = serde_json::from_str(line.trim()).unwrap();
+            server_out
+                .write_all(
+                    format!("{}\n", json!({ "jsonrpc": "2.0", "id": init_req["id"], "result": {} }))
+                        .as_bytes(),
+                )
+                .await
+                .unwrap();
+            server_out.flush().await.unwrap();
+
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let load_req: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(load_req["method"], "session/load");
+            for i in 0..100 {
+                let replay = json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": { "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": format!("OLD {i} ") } } }
+                });
+                server_out
+                    .write_all(format!("{replay}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            server_out.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let load_resp = json!({
+                "jsonrpc": "2.0",
+                "id": load_req["id"],
+                "result": { "sessionId": "acp-load-1" }
+            });
+            server_out
+                .write_all(format!("{load_resp}\n").as_bytes())
+                .await
+                .unwrap();
+            server_out.flush().await.unwrap();
+
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let prompt_req: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(prompt_req["method"], "session/prompt");
+            let new_chunk = json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": { "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "NEW" } } }
+            });
+            let done_resp = json!({
+                "jsonrpc": "2.0",
+                "id": prompt_req["id"],
+                "result": { "stopReason": "end_turn" }
+            });
+            server_out
+                .write_all(format!("{new_chunk}\n{done_resp}\n").as_bytes())
+                .await
+                .unwrap();
+            server_out.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        });
+
+        let turn_res = tokio::time::timeout(
+            Duration::from_secs(3),
+            run_interactive_rpc_turn(
+                &rpc,
+                InteractiveTurnOpts {
+                    kind: RpcProtocolKind::Acp,
+                    cwd: "C:/repo".into(),
+                    prompt: "new prompt".into(),
+                    model: String::new(),
+                    resume_sid: Some("acp-load-1".into()),
+                    timeout: Duration::from_secs(3),
+                },
+                &mut rx,
+                |_req_id, _method, _tool, _input, _opts| async { ApprovalReply::Allow },
+                |_sid| {},
+                |_step| {},
+            ),
+        )
+        .await
+        .expect("session/load must not deadlock when >64 replay updates arrive")
+        .expect("session/load turn must succeed");
+
+        assert_eq!(turn_res, "NEW");
+        assert!(!turn_res.contains("OLD"));
+        peer.abort();
+    }
+
+    #[test]
+    fn stop_vs_finished_race_fires_on_done_exactly_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut guard = TaskManager::new();
+        let reg = guard.validate_and_register(
+            TaskStartRequest {
+                dir: dir.path().to_string_lossy().into_owned(),
+                text: "race test".into(),
+                agent: "claude".into(),
+                model: String::new(),
+                fork: false,
+            },
+            1_000,
+        );
+        let id = reg["task"]["id"].as_str().unwrap().to_owned();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = Arc::clone(&hits);
+        guard.done_callbacks.insert(
+            id.clone(),
+            Arc::new(move |_| {
+                hits_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+
+        assert!(guard.stop(&id));
+        let rec = guard
+            .complete(&id, true, "ok", "")
+            .or_else(|| guard.take_recently_stopped(&id));
+        let cb = guard.take_done_callback(&id);
+        if let (Some(r), Some(f)) = (rec, cb) {
+            f(r);
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn build_command_for_cli_rejects_flag_model() {
+        let cli = ResolvedCli {
+            file: PathBuf::from("claude"),
+            args: vec![],
+            protocol: None,
+        };
+        let req = TaskStartRequest {
+            dir: ".".into(),
+            text: "hi".into(),
+            agent: "claude".into(),
+            model: "--dangerously-skip-permissions".into(),
+            fork: false,
+        };
+        assert!(build_command_for_cli(&cli, &req).is_none());
+    }
+
+    #[test]
+    fn interactive_rpc_prefixes_non_claude_rec_sid() {
+        assert_eq!(normalize_task_sid("codex", "019c-abc"), "codex:019c-abc");
+        assert_eq!(normalize_task_sid("codex", "codex:019c-abc"), "codex:019c-abc");
+        assert_eq!(normalize_task_sid("claude", "uuid-1"), "uuid-1");
     }
 }
