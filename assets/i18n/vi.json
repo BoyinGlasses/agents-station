@@ -724,6 +724,7 @@
     "yesterday": "Hôm qua",
     "date": "{dd}/{mm}",
     "chatEmpty": "Chưa có hội thoại nào để hiện.",
+    "todosEmpty": "Chưa có việc nào",
     "steps": "{n} bước",
     "step": {
       "read": "{n} đọc",
@@ -4167,7 +4168,7 @@
     "remindGoing": "{n} người tham gia",
     "remindDone": "Đã tới giờ",
     "cancel": "Huỷ",
-    "reply": {
+    "replies": {
       "done": [
         "Giỏi quá 👏",
         "Nhanh ghê",
@@ -4443,6 +4444,7 @@
         "Clip đẹp đó, đăng TikTok đi"
       ]
     },
+    "reply": "Trả lời",
     "replyTo": "Trả lời {name}",
     "everyone": "Tất cả",
     "you": "Bạn",

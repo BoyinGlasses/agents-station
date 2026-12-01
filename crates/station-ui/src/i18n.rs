@@ -524,4 +524,20 @@ mod tests {
             "ministop.svg brand logo must exist"
         );
     }
+
+    #[test]
+    fn chat_reply_and_drawer_todos_empty_exist_across_en_vi_th() {
+        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut store = I18nStore::load_from_assets(&assets, "en");
+        for lang in ["en", "vi", "th"] {
+            store.set_lang(lang);
+            for key in ["chat.reply", "drawer.todosEmpty"] {
+                let val = store.tr(key);
+                assert!(
+                    !val.is_empty() && val != key,
+                    "lang={lang} must define scalar translation for '{key}', got '{val}'"
+                );
+            }
+        }
+    }
 }

@@ -781,6 +781,7 @@
     "yesterday": "Yesterday",
     "date": "{mon} {d}",
     "chatEmpty": "No conversation to show yet.",
+    "todosEmpty": "No tasks yet",
     "steps": {
       "one": "{n} step",
       "other": "{n} steps"
@@ -4443,7 +4444,7 @@
     "remindGoing": "{n} going",
     "remindDone": "It’s time",
     "cancel": "Cancel",
-    "reply": {
+    "replies": {
       "done": [
         "Nice one 👏",
         "That was quick",
@@ -4719,6 +4720,7 @@
         "Nice clip, post it"
       ]
     },
+    "reply": "Reply",
     "replyTo": "Replying to {name}",
     "everyone": "Everyone",
     "you": "You",
