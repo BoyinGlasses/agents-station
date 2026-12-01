@@ -264,7 +264,7 @@ pub async fn get_log(
             )
         };
         let is_antigravity = sess_agent == "antigravity" || sid.starts_with("antigravity:");
-        let is_opencode = sess_agent == "opencode";
+        let is_opencode = sess_agent == "opencode" || sid.starts_with("opencode:");
         let is_non_claude = is_antigravity
             || is_opencode
             || (!sess_agent.is_empty() && sess_agent != "claude");

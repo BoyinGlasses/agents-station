@@ -750,8 +750,8 @@ fn normalize_hook_sid(body: &Value) -> (String, String) {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("claude")
-        .to_owned();
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "claude".to_owned());
     let raw_sid = body
         .get("session_id")
         .and_then(Value::as_str)
@@ -1997,14 +1997,26 @@ mod tests {
             .unwrap();
             accts.mutate("save", &json!({ "name": "backup" }));
             accts.mutate("switch", &json!({ "name": "primary" }));
+            accts.mutate("auto", &json!({ "on": true }));
             *state.claude_accounts.lock().unwrap() = accts;
         }
         state
             .tasks
             .lock()
             .unwrap()
-            .set_command_override(Arc::new(|_, _| None));
+            .set_command_override(Arc::new(|_, _| {
+                Some(crate::state::tasks::TaskCommandSpec {
+                    program: std::path::PathBuf::from(if cfg!(windows) { "cmd" } else { "sh" }),
+                    args: if cfg!(windows) {
+                        vec!["/C".into(), "echo".into(), "%CLAUDE_CONFIG_DIR%".into()]
+                    } else {
+                        vec!["-c".into(), "printf '%s' \"$CLAUDE_CONFIG_DIR\"".into()]
+                    },
+                    stdin_payload: None,
+                })
+            }));
 
+        let sid = "11111111-2222-3333-4444-555555555555";
         let app = crate::http::build_router(state.clone());
         let req = Request::builder()
             .method("POST")
@@ -2014,7 +2026,7 @@ mod tests {
             .body(Body::from(
                 json!({
                     "agent": "claude",
-                    "session_id": "sess-quota",
+                    "session_id": sid,
                     "hook_event_name": "StopFailure",
                     "error": "rate_limit",
                     "cwd": work_dir.to_string_lossy()
@@ -2025,16 +2037,48 @@ mod tests {
         assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::OK);
 
         let expected_dir = state.claude_accounts.lock().unwrap().active_dir();
-        assert!(expected_dir.is_some(), "StopFailure must switch onto secondary seat dir");
-        let resume_req = super::build_stop_failure_resume_request(
-            &state,
-            "claude".to_owned(),
-            "sess-quota".to_owned(),
-            work_dir.to_string_lossy().into_owned(),
+        let expected_str = expected_dir
+            .as_ref()
+            .expect("StopFailure must switch onto secondary seat dir")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            expected_str.ends_with(".claude-backup"),
+            "StopFailure must rotate from primary to backup, got: {expected_str}"
         );
-        assert_eq!(
-            resume_req.claude_config_dir, expected_dir,
-            "StopFailure auto-resume must pass switched seat claude_config_dir"
+        let mut spawned_result = None;
+        for _ in 0..80 {
+            let tasks = state.tasks.lock().unwrap();
+            if let Some(done) = tasks
+                .recent_completed()
+                .into_iter()
+                .find(|r| r.text.contains("Continue where you left off."))
+            {
+                spawned_result = Some(done.result.clone());
+                break;
+            }
+            drop(tasks);
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let result_str = spawned_result.expect("post_event must spawn StopFailure auto-resume task");
+        assert!(
+            result_str.contains(&expected_str),
+            "spawned task CLAUDE_CONFIG_DIR '{result_str}' must match active seat '{expected_str}'"
         );
+        let cred_in_seat = std::path::Path::new(&expected_str).join(".credentials.json");
+        assert!(
+            cred_in_seat.is_file(),
+            "active secondary seat CLAUDE_CONFIG_DIR must contain .credentials.json"
+        );
+    }
+
+    #[test]
+    fn normalize_hook_sid_lowercases_agent_name() {
+        let (sid, agent) = super::normalize_hook_sid(&json!({
+            "agent": "Claude",
+            "session_id": "s1"
+        }));
+        assert_eq!(agent, "claude");
+        assert_eq!(sid, "s1");
     }
 }

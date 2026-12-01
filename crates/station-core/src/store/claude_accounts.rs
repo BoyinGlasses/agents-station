@@ -233,13 +233,36 @@ impl ClaudeAccounts {
         let _ = write_json_atomic(&self.state_file, &self.data);
     }
 
+    fn live_cred_paths_newest_first(&self, name: &str) -> Vec<PathBuf> {
+        let main_path = self.main_dir.join(CREDENTIALS_FILE);
+        let seat_path = (!name.is_empty()).then(|| self.dir_for(name).join(CREDENTIALS_FILE));
+        let mut live: Vec<(std::time::SystemTime, bool, PathBuf)> = Vec::with_capacity(2);
+        if main_path.is_file() {
+            let mt = std::fs::metadata(&main_path)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            live.push((mt, true, main_path));
+        }
+        if let Some(sp) = seat_path
+            && sp.is_file()
+        {
+            let mt = std::fs::metadata(&sp)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            live.push((mt, false, sp));
+        }
+        live.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        live.into_iter().map(|(_, _, p)| p).collect()
+    }
+
     fn copy_seat_to_snapshot(&self, name: &str) -> bool {
-        let src = self.main_dir.join(CREDENTIALS_FILE);
-        let Ok(bytes) = std::fs::read(&src) else {
-            return false;
-        };
         let dst = self.snapshot_cred_path(name);
-        write_bytes_atomic(&dst, &bytes).is_ok()
+        for src in self.live_cred_paths_newest_first(name) {
+            if let Ok(bytes) = std::fs::read(&src) {
+                return write_bytes_atomic(&dst, &bytes).is_ok();
+            }
+        }
+        false
     }
 
     /// Returns the custom `CLAUDE_CONFIG_DIR` for the active secondary seat (`None` for main).
@@ -348,6 +371,14 @@ impl ClaudeAccounts {
         }
 
         let saved_cred = self.copy_seat_to_snapshot(&target);
+        if saved_cred
+            && !target.is_empty()
+            && let Ok(bytes) = std::fs::read(self.snapshot_cred_path(&target))
+        {
+            let target_dir = self.dir_for(&target);
+            let _ = std::fs::create_dir_all(&target_dir);
+            let _ = write_bytes_atomic(&target_dir.join(CREDENTIALS_FILE), &bytes);
+        }
         if let Some(slot) = self.data.accounts.iter_mut().find(|a| a.name == target) {
             if saved_cred {
                 slot.has_credentials = true;
@@ -403,6 +434,28 @@ impl ClaudeAccounts {
 
             if write_bytes_atomic(&self.main_dir.join(CREDENTIALS_FILE), &bytes).is_err() {
                 return json!({ "ok": false, "code": "seatFailed" });
+            }
+            if !target.is_empty() {
+                let target_dir = self.dir_for(&target);
+                if std::fs::create_dir_all(&target_dir).is_err()
+                    || write_bytes_atomic(&target_dir.join(CREDENTIALS_FILE), &bytes).is_err()
+                {
+                    return json!({ "ok": false, "code": "seatFailed" });
+                }
+            }
+        } else if !target.is_empty() {
+            let target_dir = self.dir_for(&target);
+            let target_cred = target_dir.join(CREDENTIALS_FILE);
+            let snap = self.snapshot_cred_path(&target);
+            if !target_cred.is_file() && snap.is_file() {
+                let Ok(bytes) = std::fs::read(&snap) else {
+                    return json!({ "ok": false, "code": "readFailed" });
+                };
+                if std::fs::create_dir_all(&target_dir).is_err()
+                    || write_bytes_atomic(&target_cred, &bytes).is_err()
+                {
+                    return json!({ "ok": false, "code": "seatFailed" });
+                }
             }
         }
 
@@ -876,25 +929,7 @@ impl ClaudeAccounts {
                 .map(str::to_owned)
         }
         let active = &self.data.active;
-        let main_path = self.main_dir.join(CREDENTIALS_FILE);
-        let seat_path = (!active.is_empty()).then(|| self.dir_for(active).join(CREDENTIALS_FILE));
-        let mut live: Vec<(std::time::SystemTime, bool, PathBuf)> = Vec::with_capacity(2);
-        if main_path.is_file() {
-            let mt = std::fs::metadata(&main_path)
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-            live.push((mt, true, main_path));
-        }
-        if let Some(sp) = seat_path
-            && sp.is_file()
-        {
-            let mt = std::fs::metadata(&sp)
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-            live.push((mt, false, sp));
-        }
-        live.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-        for (_, _, p) in live {
+        for p in self.live_cred_paths_newest_first(active) {
             if let Some(tok) = read_token(&p) {
                 return Some(tok);
             }
@@ -1396,6 +1431,56 @@ exit 1\n",
             mgr.active_oauth_access_token().as_deref(),
             Some("tok-seat-refreshed"),
             "active_oauth_access_token must prefer newer refreshed credentials inside CLAUDE_CONFIG_DIR"
+        );
+    }
+
+    #[test]
+    fn secondary_seat_switch_writes_active_dir_credentials_and_preserves_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let main_dir = dir.path().join(".claude");
+        std::fs::create_dir_all(&main_dir).unwrap();
+        std::fs::write(
+            main_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"tok-main"}}"#,
+        )
+        .unwrap();
+
+        let mut mgr = ClaudeAccounts::load(&data_dir, &main_dir);
+        assert_eq!(mgr.mutate("save", &json!({ "name": "" }))["ok"], true);
+        assert_eq!(mgr.mutate("prepare", &json!({ "name": "work" }))["ok"], true);
+        std::fs::write(
+            main_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"tok-work-a"}}"#,
+        )
+        .unwrap();
+        assert_eq!(mgr.mutate("save", &json!({ "name": "work" }))["ok"], true);
+        let work_cred = mgr.dir_for("work").join(CREDENTIALS_FILE);
+        assert!(
+            work_cred.is_file(),
+            "save_seat must write credentials into dir_for('work')"
+        );
+        assert!(
+            std::fs::read_to_string(&work_cred)
+                .unwrap()
+                .contains("tok-work-a")
+        );
+
+        assert_eq!(mgr.mutate("switch", &json!({ "name": "" }))["ok"], true);
+        let _ = std::fs::remove_file(&work_cred);
+        assert_eq!(mgr.mutate("switch", &json!({ "name": "work" }))["ok"], true);
+        assert!(
+            work_cred.is_file(),
+            "switch_to must populate dir_for('work')/.credentials.json"
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(&work_cred, r#"{"claudeAiOauth":{"accessToken":"tok-work-b"}}"#).unwrap();
+        assert_eq!(mgr.mutate("switch", &json!({ "name": "" }))["ok"], true);
+        let snap = std::fs::read_to_string(mgr.snapshot_cred_path("work")).unwrap();
+        assert!(
+            snap.contains("tok-work-b"),
+            "switching away from secondary seat must snapshot refreshed dir_for token, got: {snap}"
         );
     }
 }

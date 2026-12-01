@@ -485,7 +485,9 @@ impl VaultStore {
                 .unwrap_or(0);
 
             seen.insert(sid.to_owned());
-            let gz_path = self.archive_dir.join(format!("{sid}.jsonl.gz"));
+            let Some(gz_path) = self.archive_path(sid) else {
+                continue;
+            };
             if let Some(existing) = self.data.entries.get(sid)
                 && existing.scanned
                 && existing.size == size
