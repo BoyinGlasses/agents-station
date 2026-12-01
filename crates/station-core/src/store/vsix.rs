@@ -246,11 +246,39 @@ pub fn install_vsix_to_ide(ide_home: &Path, port: u16) -> Result<PathBuf> {
     Ok(ext_dir)
 }
 
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn create_isolated_vsix_dir_in(base: &Path) -> Result<TempDirGuard> {
+    let dir_name = format!(
+        "agents-station-vsix-{}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    );
+    let tmp_dir = base.join(dir_name);
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut db = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        db.mode(0o700);
+    }
+    db.create(&tmp_dir)?;
+    Ok(TempDirGuard(tmp_dir))
+}
+
 /// Installs the Agents Station panel extension via `<cli> --install-extension <vsix>` when an IDE CLI
 /// is available, falling back to direct unpacked installation into `<ide_home>/extensions`.
 pub fn install_vsix_via_cli(cli_bin: Option<&str>, ide_home: &Path, port: u16) -> Result<PathBuf> {
-    if let Some(bin) = cli_bin {
-        let vsix_path = std::env::temp_dir().join(format!("agents-station-panel-{port}.vsix"));
+    if let Some(bin) = cli_bin
+        && let Ok(guard) = create_isolated_vsix_dir_in(&std::env::temp_dir())
+    {
+        let vsix_path = guard.0.join("agents-station-panel.vsix");
         if let Ok(bytes) = build_vsix_archive(port)
             && crate::atomic::write_bytes_atomic(&vsix_path, &bytes).is_ok()
         {
@@ -265,9 +293,7 @@ pub fn install_vsix_via_cli(cli_bin: Option<&str>, ide_home: &Path, port: u16) -
                 use std::os::windows::process::CommandExt;
                 cmd.creation_flags(0x0800_0000);
             }
-            let ok = cmd.status().is_ok_and(|s| s.success());
-            let _ = std::fs::remove_file(&vsix_path);
-            if ok {
+            if cmd.status().is_ok_and(|s| s.success()) {
                 return Ok(ide_home
                     .join("extensions")
                     .join("agents-station.agents-station-panel-0.1.0"));
@@ -299,5 +325,24 @@ mod tests {
         assert!(installed.join("package.json").is_file());
         let js = std::fs::read_to_string(installed.join("extension.js")).unwrap();
         assert!(js.contains("http://127.0.0.1:4310/panel?embed=ide"));
+    }
+
+    #[test]
+    fn isolated_vsix_temp_dir_is_unique_and_cleaned_up_on_drop() {
+        let base = tempfile::tempdir().unwrap();
+        let path_a;
+        let path_b;
+        {
+            let guard_a = create_isolated_vsix_dir_in(base.path()).unwrap();
+            let guard_b = create_isolated_vsix_dir_in(base.path()).unwrap();
+            path_a = guard_a.0.clone();
+            path_b = guard_b.0.clone();
+            assert_ne!(path_a, path_b);
+            assert!(path_a.is_dir());
+            assert!(path_b.is_dir());
+            std::fs::write(path_a.join("agents-station-panel.vsix"), b"zip").unwrap();
+        }
+        assert!(!path_a.exists(), "temp vsix dir must be removed on drop");
+        assert!(!path_b.exists(), "temp vsix dir must be removed on drop");
     }
 }

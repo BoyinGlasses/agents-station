@@ -1,4 +1,4 @@
-use crate::atomic::write_json_atomic;
+use crate::atomic::{write_bytes_atomic, write_json_atomic};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
@@ -172,11 +172,19 @@ impl ImageStore {
         if mime_for_ext(&probe).is_none() {
             anyhow::bail!("unsupported image extension");
         }
+        if has_any_symlink(&self.dir) {
+            anyhow::bail!("symlink dir rejected");
+        }
         std::fs::create_dir_all(&self.dir)?;
         let digest = Sha256::digest(bytes);
         let id: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
         let target = self.dir.join(format!("{id}.{clean_ext}"));
-        std::fs::write(&target, bytes)?;
+        if has_any_symlink(&target)
+            || std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink())
+        {
+            anyhow::bail!("symlink target rejected");
+        }
+        write_bytes_atomic(&target, bytes)?;
         let abs = std::fs::canonicalize(&target)?;
         if has_any_symlink(&abs) {
             anyhow::bail!("symlink target rejected");
@@ -297,5 +305,39 @@ mod tests {
         std::fs::write(&big, vec![0u8; 64]).unwrap();
         assert_eq!(read_image_bytes_bounded(&big, 32), Err(ImageResolveError::TooLarge));
         assert_eq!(read_image_bytes_bounded(&big, 64).unwrap().len(), 64);
+    }
+
+    #[test]
+    fn save_bytes_writes_atomically_and_rejects_symlink_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ImageStore::load(dir.path());
+        let img_dir = dir.path().join("images");
+        let payload = b"PNGDATA_ATOMIC";
+        let id = store.save_bytes("png", payload).unwrap();
+        let (path, mime) = store.lookup(&id).unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(std::fs::read(&path).unwrap(), payload);
+
+        let stray_tmp = std::fs::read_dir(&img_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().contains(".tmp"));
+        assert!(!stray_tmp, "save_bytes must leave no temp files behind");
+
+        // Pre-existing symlink at the target digest path must be rejected before writing.
+        let payload2 = b"PNGDATA_SYM";
+        let digest = Sha256::digest(payload2);
+        let id2: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let target2 = img_dir.join(format!("{id2}.png"));
+        let real = dir.path().join("outside.png");
+        std::fs::write(&real, b"OUTSIDE").unwrap();
+        #[cfg(windows)]
+        let sym_ok = std::os::windows::fs::symlink_file(&real, &target2).is_ok();
+        #[cfg(unix)]
+        let sym_ok = std::os::unix::fs::symlink(&real, &target2).is_ok();
+        if sym_ok {
+            assert!(store.save_bytes("png", payload2).is_err());
+            assert_eq!(std::fs::read(&real).unwrap(), b"OUTSIDE");
+        }
     }
 }

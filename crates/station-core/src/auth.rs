@@ -141,7 +141,7 @@ impl AuthStore {
     pub fn current_pin(&self) -> String {
         if let Ok(raw) = std::fs::read_to_string(&self.pin_file) {
             let trimmed = raw.trim();
-            if is_valid_pin_format(trimmed) {
+            if !pin_weak(trimmed) {
                 return trimmed.to_owned();
             }
         }
@@ -343,5 +343,15 @@ mod tests {
             let pin = store.current_pin();
             assert!(!pin_weak(&pin), "generated weak initial pin: {pin}");
         }
+    }
+
+    #[test]
+    fn current_pin_regenerates_persisted_weak_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::load_or_init(dir.path()).unwrap();
+        std::fs::write(&store.pin_file, "123456").unwrap();
+        let pin = store.current_pin();
+        assert_ne!(pin, "123456");
+        assert!(!pin_weak(&pin), "current_pin returned weak pin: {pin}");
     }
 }
