@@ -620,7 +620,8 @@ pub struct TaskManager {
     binds: HashMap<String, (String, String)>,
     bg_probe: BgProbeResult,
     bg_watcher: BgSessionWatcher,
-    bg_callbacks: HashMap<String, (OnTaskDone, Option<PathBuf>, Option<String>, u64)>,
+    bg_callbacks: HashMap<String, (Option<PathBuf>, Option<String>, u64)>,
+    done_callbacks: HashMap<String, OnTaskDone>,
     command_override: Option<CommandOverride>,
     timeout: Duration,
     seq: u64,
@@ -643,6 +644,7 @@ impl TaskManager {
             bg_probe: BgProbeResult::default(),
             bg_watcher: BgSessionWatcher::default(),
             bg_callbacks: HashMap::new(),
+            done_callbacks: HashMap::new(),
             command_override: None,
             timeout: DEFAULT_TASK_TIMEOUT,
             seq: 0,
@@ -661,16 +663,25 @@ impl TaskManager {
         on_done: Option<OnTaskDone>,
         data_dir: Option<PathBuf>,
         thread_key: Option<String>,
-    ) {
+    ) -> bool {
+        let Some(rec) = self.running.get_mut(task_id) else {
+            return false;
+        };
         self.kill_handles.remove(task_id);
-        if let Some(rec) = self.running.get_mut(task_id) {
-            rec.mode = "bg".to_owned();
-        }
+        rec.mode = "bg".to_owned();
         self.bg_watcher.track(task_id.to_owned(), job_id, started_at);
         if let Some(cb) = on_done {
-            self.bg_callbacks
-                .insert(task_id.to_owned(), (cb, data_dir, thread_key, started_at));
+            self.done_callbacks
+                .entry(task_id.to_owned())
+                .or_insert(cb);
         }
+        self.bg_callbacks
+            .insert(task_id.to_owned(), (data_dir, thread_key, started_at));
+        true
+    }
+
+    pub fn take_done_callback(&mut self, id: &str) -> Option<OnTaskDone> {
+        self.done_callbacks.remove(id)
     }
 
     pub fn has_tracked_bg_jobs(&self) -> bool {
@@ -698,11 +709,12 @@ impl TaskManager {
                 BgWatcherEvent::Ended { task_id, status, error } => {
                     let err = error.as_deref().unwrap_or("");
                     let finished = self.complete_with_status(task_id, status, "", err);
-                    if let Some((cb, dd, tk, _)) = self.bg_callbacks.remove(task_id) {
+                    let cb = self.done_callbacks.remove(task_id);
+                    if let Some((dd, tk, _)) = self.bg_callbacks.remove(task_id) {
                         persist_finished_thread(&dd, &tk, &finished, now_ms);
-                        if let Some(rec) = finished {
-                            completions.push((rec, cb));
-                        }
+                    }
+                    if let (Some(rec), Some(cb)) = (finished, cb) {
+                        completions.push((rec, cb));
                     }
                 }
                 BgWatcherEvent::Phase { .. } => {}
@@ -826,18 +838,35 @@ impl TaskManager {
     }
 
     pub fn stop(&mut self, id: &str) -> bool {
-        self.stop_with_meta(id).0
+        self.stop_inner(id, false).0
     }
 
     pub fn stop_with_meta(
         &mut self,
         id: &str,
     ) -> (bool, Option<String>, Option<TaskRecord>, Option<OnTaskDone>) {
-        if let Some(tx) = self.kill_handles.remove(id) {
-            let _ = tx.send(());
-        }
+        self.stop_inner(id, true)
+    }
+
+    fn stop_inner(
+        &mut self,
+        id: &str,
+        take_done_cb: bool,
+    ) -> (bool, Option<String>, Option<TaskRecord>, Option<OnTaskDone>) {
+        let had_kill = self
+            .kill_handles
+            .remove(id)
+            .map(|tx| {
+                let _ = tx.send(());
+            })
+            .is_some();
         let bg_job_id = self.bg_watcher.untrack(id);
-        let bg_cb = self.bg_callbacks.remove(id).map(|(cb, _, _, _)| cb);
+        self.bg_callbacks.remove(id);
+        let done_cb = if take_done_cb || !had_kill {
+            self.done_callbacks.remove(id)
+        } else {
+            None
+        };
         self.binds.remove(id);
         let mut stopped_rec = if let Some(mut rec) = self.running.remove(id) {
             rec.status = "stopped".to_owned();
@@ -855,7 +884,7 @@ impl TaskManager {
                 .find(|r| r.id == id && r.status == "stopped")
                 .cloned();
         }
-        (was_stopped, bg_job_id, stopped_rec, bg_cb)
+        (was_stopped, bg_job_id, stopped_rec, done_cb)
     }
 
     pub fn take_recently_stopped(&mut self, id: &str) -> Option<TaskRecord> {
@@ -1041,6 +1070,9 @@ impl TaskManager {
             {
                 let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
                 guard.kill_handles.insert(task_id.clone(), kill_tx);
+                if let Some(cb) = on_done {
+                    guard.done_callbacks.insert(task_id.clone(), cb);
+                }
             }
             let tasks_bg = Arc::clone(&tasks);
             let id_bg = task_id.clone();
@@ -1086,26 +1118,32 @@ impl TaskManager {
                     _ = kill_rx => None,
                 };
                 drop(rpc);
-                let finished = match outcome {
+                let (finished, done_cb) = match outcome {
                     Some(Ok(out_s)) => {
-                        let rec = {
+                        let (rec, cb) = {
                             let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                            guard.complete(&id_bg, true, &out_s, "")
+                            let rec = guard.complete(&id_bg, true, &out_s, "");
+                            let cb = guard.take_done_callback(&id_bg);
+                            (rec, cb)
                         };
                         persist_finished_thread(&data_dir_opt, &thread_key, &rec, now_ms);
-                        rec
+                        (rec, cb)
                     }
                     Some(Err(err)) => {
                         let err_s = err.to_string();
                         let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.complete(&id_bg, false, "", &err_s)
+                        let rec = guard.complete(&id_bg, false, "", &err_s);
+                        let cb = guard.take_done_callback(&id_bg);
+                        (rec, cb)
                     }
                     None => {
                         let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.take_recently_stopped(&id_bg)
+                        let rec = guard.take_recently_stopped(&id_bg);
+                        let cb = guard.take_done_callback(&id_bg);
+                        (rec, cb)
                     }
                 };
-                if let (Some(rec), Some(cb)) = (finished, on_done) {
+                if let (Some(rec), Some(cb)) = (finished, done_cb) {
                     cb(rec);
                 }
             });
@@ -1184,6 +1222,9 @@ impl TaskManager {
         {
             let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
             guard.kill_handles.insert(task_id.clone(), kill_tx);
+            if let Some(cb) = on_done {
+                guard.done_callbacks.insert(task_id.clone(), cb);
+            }
         }
 
         let tasks_bg = Arc::clone(&tasks);
@@ -1278,47 +1319,61 @@ impl TaskManager {
                         && req.use_bg
                         && let Some(bg_info) = crate::state::bg_sessions::parse_backgrounded(&out_s)
                     {
-                        tasks_bg
+                        let jid = bg_info.id;
+                        let marked = tasks_bg
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .mark_backgrounded(
                                 &id_bg,
-                                bg_info.id,
+                                jid.clone(),
                                 now_ms,
-                                on_done,
+                                None,
                                 data_dir_opt,
                                 thread_key,
                             );
+                        if !marked {
+                            tokio::task::spawn_blocking(move || {
+                                if let Some(cli) = resolve_agent_cli("claude") {
+                                    crate::state::bg_sessions::stop_claude_bg(&cli.file, &jid, &[]);
+                                }
+                            });
+                        }
                         return;
                     }
-                    let finished = {
+                    let (finished, done_cb) = {
                         let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.complete(&id_bg, ok, &out_s, &err_s)
+                        let rec = guard.complete(&id_bg, ok, &out_s, &err_s);
+                        let cb = guard.take_done_callback(&id_bg);
+                        (rec, cb)
                     };
                     persist_finished_thread(&data_dir_opt, &thread_key, &finished, now_ms);
-                    if let (Some(rec), Some(cb)) = (finished, on_done) {
+                    if let (Some(rec), Some(cb)) = (finished, done_cb) {
                         cb(rec);
                     }
                 }
                 SubOutcome::TimedOut => {
                     let _ = child.kill().await;
                     let _ = child.wait().await;
-                    let finished = {
+                    let (finished, done_cb) = {
                         let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.complete_with_status(&id_bg, "failed", "", "Task timed out")
+                        let rec = guard.complete_with_status(&id_bg, "failed", "", "Task timed out");
+                        let cb = guard.take_done_callback(&id_bg);
+                        (rec, cb)
                     };
-                    if let (Some(rec), Some(cb)) = (finished, on_done) {
+                    if let (Some(rec), Some(cb)) = (finished, done_cb) {
                         cb(rec);
                     }
                 }
                 SubOutcome::Killed => {
                     let _ = child.kill().await;
                     let _ = child.wait().await;
-                    let finished = {
+                    let (finished, done_cb) = {
                         let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.take_recently_stopped(&id_bg)
+                        let rec = guard.take_recently_stopped(&id_bg);
+                        let cb = guard.take_done_callback(&id_bg);
+                        (rec, cb)
                     };
-                    if let (Some(rec), Some(cb)) = (finished, on_done) {
+                    if let (Some(rec), Some(cb)) = (finished, done_cb) {
                         cb(rec);
                     }
                 }
@@ -1386,6 +1441,9 @@ pub fn start_and_spawn(
     {
         let mut guard = tasks.lock().unwrap_or_else(|e| e.into_inner());
         guard.kill_handles.insert(task_id.clone(), kill_tx);
+        if let Some(cb) = on_done {
+            guard.done_callbacks.insert(task_id.clone(), cb);
+        }
     }
 
     let tasks_bg = Arc::clone(&tasks);
@@ -1444,30 +1502,41 @@ pub fn start_and_spawn(
                 let ok = status.map(|s| s.success()).unwrap_or(false);
                 let out_s = String::from_utf8_lossy(&out_buf);
                 let err_s = String::from_utf8_lossy(&err_buf);
-                let finished = {
+                let (finished, done_cb) = {
                     let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.complete(&id_bg, ok, &out_s, &err_s)
+                    let rec = guard.complete(&id_bg, ok, &out_s, &err_s);
+                    let cb = guard.take_done_callback(&id_bg);
+                    (rec, cb)
                 };
-                if let (Some(rec), Some(cb)) = (finished, on_done) {
+                if let (Some(rec), Some(cb)) = (finished, done_cb) {
                     cb(rec);
                 }
             }
             Outcome::TimedOut => {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
-                let finished = {
+                let (finished, done_cb) = {
                     let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.complete_with_status(&id_bg, "timeout", "", "task timed out")
+                    let rec = guard.complete_with_status(&id_bg, "timeout", "", "task timed out");
+                    let cb = guard.take_done_callback(&id_bg);
+                    (rec, cb)
                 };
-                if let (Some(rec), Some(cb)) = (finished, on_done) {
+                if let (Some(rec), Some(cb)) = (finished, done_cb) {
                     cb(rec);
                 }
             }
             Outcome::Killed => {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
-                let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
-                guard.stop(&id_bg);
+                let (finished, done_cb) = {
+                    let mut guard = tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
+                    let rec = guard.take_recently_stopped(&id_bg);
+                    let cb = guard.take_done_callback(&id_bg);
+                    (rec, cb)
+                };
+                if let (Some(rec), Some(cb)) = (finished, done_cb) {
+                    cb(rec);
+                }
             }
         }
     });
@@ -2555,5 +2624,94 @@ mod tests {
         assert_eq!(got_sid.as_deref(), Some("acp-resp-1"));
         assert!(!got_steps.is_empty(), "on_step must receive RPC tool steps");
         peer.abort();
+    }
+
+    #[test]
+    fn stop_before_mark_backgrounded_does_not_leak_bg_watcher_and_fires_on_done_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tm = TaskManager::new();
+        let reg = tm.validate_and_register(
+            TaskStartRequest {
+                dir: dir.path().to_string_lossy().into_owned(),
+                text: "bg race".into(),
+                agent: "claude".into(),
+                model: String::new(),
+                fork: false,
+            },
+            1_000,
+        );
+        let id = reg["task"]["id"].as_str().unwrap().to_owned();
+        let hits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let hits_cb = Arc::clone(&hits);
+        let cb: OnTaskDone = Arc::new(move |rec| {
+            hits_cb.lock().unwrap().push(rec.status);
+        });
+
+        let (ok, _, stopped_rec, _) = tm.stop_with_meta(&id);
+        assert!(ok);
+        if let Some(r) = stopped_rec {
+            cb(r);
+        }
+
+        let marked = tm.mark_backgrounded(&id, "deadbg99".into(), 1_500, Some(cb), None, None);
+        assert!(!marked, "mark_backgrounded must return false after stop");
+        assert!(
+            !tm.has_tracked_bg_jobs(),
+            "stopped task must not leak into bg_watcher on late mark_backgrounded"
+        );
+        let (_, completions) = tm.poll_bg_rows_with_completions(
+            &[json!({ "id": "deadbg99", "state": "done" })],
+            3_000,
+        );
+        for (rec, c) in completions {
+            c(rec);
+        }
+        assert_eq!(hits.lock().unwrap().as_slice(), &["stopped".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn start_and_spawn_invokes_on_done_when_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let tm = Arc::new(Mutex::new(TaskManager::new()));
+        {
+            let mut g = tm.lock().unwrap();
+            g.set_timeout(Duration::from_secs(10));
+            g.set_command_override(Arc::new(|_, _| {
+                Some(TaskCommandSpec {
+                    program: PathBuf::from(if cfg!(windows) { "ping" } else { "sleep" }),
+                    args: if cfg!(windows) {
+                        vec!["-n".into(), "6".into(), "127.0.0.1".into()]
+                    } else {
+                        vec!["5".into()]
+                    },
+                    stdin_payload: None,
+                })
+            }));
+        }
+        let hits: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let hits_cb = Arc::clone(&hits);
+        let res = start_and_spawn(
+            Arc::clone(&tm),
+            TaskStartRequest {
+                dir: dir.path().to_string_lossy().into_owned(),
+                text: "kill me".into(),
+                agent: "claude".into(),
+                model: String::new(),
+                fork: false,
+            },
+            1_000,
+            Some(Arc::new(move |rec| {
+                hits_cb.lock().unwrap().push((rec.id, rec.status));
+            })),
+        );
+        let tid = res["task"]["id"].as_str().unwrap().to_owned();
+        assert!(tm.lock().unwrap().stop(&tid));
+        for _ in 0..60 {
+            if !hits.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(hits.lock().unwrap().as_slice(), &[(tid, "stopped".to_owned())]);
     }
 }
