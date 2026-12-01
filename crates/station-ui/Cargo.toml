@@ -17,4 +17,11 @@ station-core = { path = "../station-core" }
 station-launcher = { path = "../station-launcher" }
 ttf-parser.workspace = true
 unicode-normalization.workspace = true
-woff2-patched = "0.4"
+woff2-patched = { version = "0.4", optional = true }
+
+[features]
+woff2-tool = ["dep:woff2-patched"]
+
+[[bin]]
+name = "woff2_to_ttf"
+required-features = ["woff2-tool"]
